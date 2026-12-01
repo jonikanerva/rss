@@ -25,6 +25,22 @@ nonisolated func foregroundSyncAction(
   }
 }
 
+/// The periodic sync of `SyncEngine` behind a seam. Each start clears
+/// credential residue from the shared URL cache, so a test passes its own
+/// control and never reaches that cache.
+struct PeriodicSyncControl {
+  let isActive: @MainActor () -> Bool
+  let start: @MainActor () -> Void
+  let stop: @MainActor () -> Void
+
+  static func live(_ syncEngine: SyncEngine) -> PeriodicSyncControl {
+    PeriodicSyncControl(
+      isActive: { syncEngine.isPeriodicSyncActive },
+      start: { syncEngine.startPeriodicSync() },
+      stop: { syncEngine.stopPeriodicSync() })
+  }
+}
+
 /// Owns the Feedbin work of the iPhone scene (`STACK.md § 9`): the periodic
 /// sync, a sync that the user starts, and the read-state routine. All of it
 /// stops when the app goes to the background. An inactive scene keeps it.
@@ -38,6 +54,8 @@ final class ForegroundSession {
   @ObservationIgnored
   private let syncEngine: SyncEngine
   @ObservationIgnored
+  private let periodicSync: PeriodicSyncControl
+  @ObservationIgnored
   private var scenePhase: ScenePhase?
   /// The sync of Try Again or of a new sign-in.
   @ObservationIgnored
@@ -48,8 +66,9 @@ final class ForegroundSession {
   @ObservationIgnored
   private var readStateRoutine: Task<Void, Never>?
 
-  init(syncEngine: SyncEngine) {
+  init(syncEngine: SyncEngine, periodicSync: PeriodicSyncControl? = nil) {
     self.syncEngine = syncEngine
+    self.periodicSync = periodicSync ?? .live(syncEngine)
   }
 
   // MARK: - Scene and sign-in
@@ -78,13 +97,13 @@ final class ForegroundSession {
   private func applyForegroundSync() {
     let action = foregroundSyncAction(
       scenePhase: scenePhase ?? .inactive, isSignedIn: syncEngine.account.isSignedIn,
-      isPeriodicSyncActive: syncEngine.isPeriodicSyncActive)
+      isPeriodicSyncActive: periodicSync.isActive())
     switch action {
     case .start:
-      syncEngine.startPeriodicSync()
+      periodicSync.start()
       sessionStartCount += 1
     case .stop:
-      syncEngine.stopPeriodicSync()
+      periodicSync.stop()
     case .keep:
       break
     }

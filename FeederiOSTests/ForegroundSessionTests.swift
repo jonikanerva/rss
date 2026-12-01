@@ -4,9 +4,25 @@ import Testing
 
 @testable import Feeder
 
-/// Pins the Feedbin work of the iPhone scene (`STACK.md § 9`). Each start of
-/// the periodic sync reads the shared URL cache for credential residue; that
-/// cache belongs to the simulator device of the run.
+/// Records the periodic-sync starts and stops of a session, so no test starts
+/// the real periodic sync and its read of the shared URL cache.
+@MainActor
+private final class RecordingPeriodicSync {
+  private(set) var isActive = false
+  private(set) var startCount = 0
+
+  var control: PeriodicSyncControl {
+    PeriodicSyncControl(
+      isActive: { self.isActive },
+      start: {
+        self.isActive = true
+        self.startCount += 1
+      },
+      stop: { self.isActive = false })
+  }
+}
+
+/// Pins the Feedbin work of the iPhone scene (`STACK.md § 9`).
 @MainActor
 @Suite("Foreground session", .serialized)
 struct ForegroundSessionTests {
@@ -36,59 +52,55 @@ struct ForegroundSessionTests {
 
   @Test("An active scene starts the periodic sync, an inactive scene keeps it, and the background stops it")
   func periodicSyncFollowsTheScene() async throws {
-    let client = FakeFeedbinClient()
-    let (engine, _) = try await makeEngine(client: client)
-    let session = ForegroundSession(syncEngine: engine)
+    let (engine, _) = try await makeEngine(client: FakeFeedbinClient())
+    let periodicSync = RecordingPeriodicSync()
+    let session = ForegroundSession(syncEngine: engine, periodicSync: periodicSync.control)
 
     session.sceneChanged(to: .active)
-    #expect(engine.isPeriodicSyncActive)
+    #expect(periodicSync.isActive)
     #expect(session.sessionStartCount == 1)
 
     session.sceneChanged(to: .inactive)
-    #expect(engine.isPeriodicSyncActive)
+    #expect(periodicSync.isActive)
 
     session.sceneChanged(to: .background)
-    #expect(!engine.isPeriodicSyncActive)
+    #expect(!periodicSync.isActive)
 
     session.sceneChanged(to: .active)
-    #expect(engine.isPeriodicSyncActive)
+    #expect(periodicSync.isActive)
+    #expect(periodicSync.startCount == 2)
     #expect(session.sessionStartCount == 2)
-    session.sceneChanged(to: .background)
   }
 
   @Test("A sign-in starts the periodic sync only in an active scene")
   func signInStartsTheSyncWhileActive() async throws {
-    let client = FakeFeedbinClient()
-    let (engine, _) = try await makeEngine(client: client)
-    let session = ForegroundSession(syncEngine: engine)
+    let (engine, _) = try await makeEngine(client: FakeFeedbinClient())
+    let periodicSync = RecordingPeriodicSync()
+    let session = ForegroundSession(syncEngine: engine, periodicSync: periodicSync.control)
 
     session.sceneChanged(to: .background)
     session.signInChanged()
-    #expect(!engine.isPeriodicSyncActive)
+    #expect(!periodicSync.isActive)
 
     session.sceneChanged(to: .active)
-    #expect(engine.isPeriodicSyncActive)
-    session.sceneChanged(to: .background)
+    #expect(periodicSync.isActive)
   }
 
-  @Test("Each activation runs the read-state routine, also while the periodic sync waits")
+  @Test("Each activation runs the read-state routine, also while the periodic sync runs")
   func activationRunsTheReadStateRoutine() async throws {
     let client = FakeFeedbinClient()
     let (engine, _) = try await makeEngine(client: client)
-    let session = ForegroundSession(syncEngine: engine)
-    session.sceneChanged(to: .active)
-    try await waitUntil("the first sync ends") { await MainActor.run { engine.lastSyncDate != nil } }
-    let pullsBefore = await client.unreadIDsCallCount
-    let syncsBefore = await client.fetchSubscriptionsCallCount
+    let periodicSync = RecordingPeriodicSync()
+    let session = ForegroundSession(syncEngine: engine, periodicSync: periodicSync.control)
 
+    session.sceneChanged(to: .active)
+    try await waitUntil("the first routine pulls the unread IDs") { await client.unreadIDsCallCount == 1 }
     session.sceneChanged(to: .inactive)
     session.sceneChanged(to: .active)
 
-    try await waitUntil("the routine pulls the unread IDs") {
-      await client.unreadIDsCallCount > pullsBefore
-    }
-    #expect(await client.fetchSubscriptionsCallCount == syncsBefore)
-    session.sceneChanged(to: .background)
+    try await waitUntil("the second routine pulls the unread IDs") { await client.unreadIDsCallCount == 2 }
+    #expect(periodicSync.startCount == 1)
+    #expect(await client.fetchSubscriptionsCallCount == 0)
   }
 
   @Test("Pull to refresh applies the unread state of Feedbin")
@@ -97,7 +109,7 @@ struct ForegroundSessionTests {
     let (engine, writer) = try await makeEngine(client: client)
     try await seedUnreadEntries([1, 2], in: writer)
     await client.setUnreadIDsResponse([2])
-    let session = ForegroundSession(syncEngine: engine)
+    let session = ForegroundSession(syncEngine: engine, periodicSync: RecordingPeriodicSync().control)
 
     await session.refreshReadState()
 
@@ -114,7 +126,7 @@ struct ForegroundSessionTests {
     await client.setEntryPagesResponse([FeedbinFixtures.entriesPage([])])
     await client.holdEntryPages(until: gate)
     let (engine, _) = try await makeEngine(client: client)
-    let session = ForegroundSession(syncEngine: engine)
+    let session = ForegroundSession(syncEngine: engine, periodicSync: RecordingPeriodicSync().control)
 
     session.requestSync()
     try await waitUntil("the sync waits for its first page") { await client.fetchEntryPagesCallCount == 1 }
