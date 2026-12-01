@@ -56,6 +56,26 @@ private actor FeedbinRequestRecorder {
   }
 }
 
+/// Answers the first request with HTTP 200 and `firstBody`, and fails every
+/// later request with a lost connection.
+private actor BatchAnswers {
+  private(set) var requestCount = 0
+  private let firstBody: Data
+
+  init(firstBody: String) {
+    self.firstBody = Data(firstBody.utf8)
+  }
+
+  func send(_ request: URLRequest) throws -> (Data, URLResponse) {
+    requestCount += 1
+    guard requestCount == 1 else { throw URLError(.networkConnectionLost) }
+    guard let url = request.url,
+      let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)
+    else { throw URLError(.badURL) }
+    return (firstBody, response)
+  }
+}
+
 @Suite("Feedbin client requests")
 struct FeedbinClientRequestTests {
   nonisolated private static let basicAuthorization = "Basic dXNlckBleGFtcGxlLmNvbTpmYWtlLXBhc3N3b3Jk"
@@ -85,13 +105,13 @@ struct FeedbinClientRequestTests {
       authorization: basicAuthorization,
       call: { _ = try await $0.fetchEntries(since: Date(timeIntervalSince1970: 0), page: 2) }),
     FeedbinRequestCase(
-      testDescription: "deleteUnreadEntries", responseBody: "", method: "DELETE",
+      testDescription: "deleteUnreadEntries", responseBody: "[1,2]", method: "DELETE",
       url: "https://api.feedbin.com/v2/unread_entries.json", authorization: basicAuthorization,
-      call: { try await $0.deleteUnreadEntries([1, 2]) }),
+      call: { _ = try await $0.deleteUnreadEntries([1, 2]) }),
     FeedbinRequestCase(
-      testDescription: "createUnreadEntries", responseBody: "", method: "POST",
+      testDescription: "createUnreadEntries", responseBody: "[1,2]", method: "POST",
       url: "https://api.feedbin.com/v2/unread_entries.json", authorization: basicAuthorization,
-      call: { try await $0.createUnreadEntries([1, 2]) }),
+      call: { _ = try await $0.createUnreadEntries([1, 2]) }),
     FeedbinRequestCase(
       testDescription: "fetchExtractedContent", responseBody: #"{"content":"<p>Full</p>"}"#, method: "GET",
       url: extractURL, authorization: nil,
@@ -169,12 +189,12 @@ struct FeedbinClientRequestTests {
 
   @Test(arguments: ["DELETE", "POST"])
   func readStatePushSendsAtMostOneThousandIDsPerRequest(method: String) async throws {
-    let recorder = FeedbinRequestRecorder(body: "")
+    let recorder = FeedbinRequestRecorder(body: "[]")
     let client = Self.client(sendingTo: recorder)
     if method == "DELETE" {
-      try await client.deleteUnreadEntries(Array(1...1001))
+      _ = try await client.deleteUnreadEntries(Array(1...1001))
     } else {
-      try await client.createUnreadEntries(Array(1...1001))
+      _ = try await client.createUnreadEntries(Array(1...1001))
     }
     let requests = await recorder.requests
     #expect(requests.count == 2)
@@ -189,5 +209,57 @@ struct FeedbinClientRequestTests {
       return try JSONDecoder().decode([String: [Int]].self, from: body)
     }
     #expect(bodies == [["unread_entries": Array(1...1000)], ["unread_entries": [1001]]])
+  }
+
+  /// Feedbin answers each request with the IDs that it applied. A request for
+  /// an entry that the account no longer reaches leaves that ID out.
+  @Test(arguments: ["DELETE", "POST"])
+  func readStatePushReturnsTheAppliedIDs(method: String) async throws {
+    let client = Self.client(sendingTo: FeedbinRequestRecorder(body: "[1,3]"))
+
+    let applied =
+      method == "DELETE"
+      ? try await client.deleteUnreadEntries([1, 2, 3]) : try await client.createUnreadEntries([1, 2, 3])
+
+    #expect(applied == [1, 3])
+  }
+
+  /// The second batch fails after the first batch applied IDs. The error
+  /// carries the applied IDs, so the caller retires them and keeps the rest.
+  @Test(arguments: ["DELETE", "POST"])
+  func failedLaterBatchKeepsTheAppliedIDsOfTheEarlierBatch(method: String) async throws {
+    let answers = BatchAnswers(firstBody: "[1,2]")
+    let client = FeedbinClient(
+      username: "user@example.com", password: "fake-password", send: { try await answers.send($0) })
+
+    do {
+      _ =
+        method == "DELETE"
+        ? try await client.deleteUnreadEntries(Array(1...1001)) : try await client.createUnreadEntries(Array(1...1001))
+      Issue.record("The push must throw")
+    } catch let partial as PartialReadStatePush {
+      #expect(partial.appliedIDs == [1, 2])
+      #expect((partial.cause as? URLError)?.code == .networkConnectionLost)
+    }
+    #expect(await answers.requestCount == 2)
+  }
+
+  /// A failure of the first batch applied nothing, so it throws the cause.
+  @Test
+  func failedFirstBatchThrowsTheCause() async {
+    let client = FeedbinClient(
+      username: "user@example.com", password: "fake-password",
+      send: { _ in throw URLError(.networkConnectionLost) })
+
+    await #expect(throws: URLError.self) { try await client.deleteUnreadEntries(Array(1...1001)) }
+  }
+
+  /// An answer that is not a list of IDs throws, so no ID retires.
+  @Test(arguments: ["", "{}", #"{"unread_entries":[1]}"#])
+  func readStatePushWithoutAnIDListThrows(body: String) async {
+    let client = Self.client(sendingTo: FeedbinRequestRecorder(body: body))
+
+    await #expect(throws: (any Error).self) { try await client.deleteUnreadEntries([1]) }
+    await #expect(throws: (any Error).self) { try await client.createUnreadEntries([1]) }
   }
 }

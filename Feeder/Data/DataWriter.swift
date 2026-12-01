@@ -351,11 +351,14 @@ actor DataWriter: ModelActor {
 
   /// Set `isRead` on every entry in the store: an ID in `queuedReadIDs` is
   /// read, an ID in `queuedUnreadIDs` is unread, and any other ID is read
-  /// unless `unreadIDs` lists it. The two queues hold disjoint IDs. Returns the
-  /// number of rows that actually flipped so callers can tell whether a sync
-  /// changed anything (cross-device read-state propagation), not just whether
-  /// new entries were inserted.
-  func updateReadState(unreadIDs: Set<Int>, queuedReadIDs: Set<Int>, queuedUnreadIDs: Set<Int>) throws -> Int {
+  /// unless `unreadIDs` lists it. The two queues hold disjoint IDs, and an ID
+  /// in `heldIDs` keeps its stored state. Returns the number of rows that
+  /// actually flipped so callers can tell whether a sync changed anything
+  /// (cross-device read-state propagation), not just whether new entries were
+  /// inserted.
+  func updateReadState(
+    unreadIDs: Set<Int>, queuedReadIDs: Set<Int>, queuedUnreadIDs: Set<Int>, heldIDs: Set<Int>
+  ) throws -> Int {
     dispatchPrecondition(condition: .notOnQueue(.main))
     let descriptor = FetchDescriptor<Entry>()
     let allEntries = try modelContext.fetch(descriptor)
@@ -363,6 +366,9 @@ actor DataWriter: ModelActor {
     var updatedCount = 0
     for entry in allEntries {
       let id = entry.feedbinEntryID
+      // A window shows a held ID as read and writes it at its next flush. An
+      // earlier write would remove its row from the list that the user reads.
+      if heldIDs.contains(id) { continue }
       let shouldBeRead = queuedReadIDs.contains(id) || (!unreadIDs.contains(id) && !queuedUnreadIDs.contains(id))
       if entry.isRead != shouldBeRead {
         entry.isRead = shouldBeRead

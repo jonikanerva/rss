@@ -13,8 +13,10 @@ protocol FeedbinClientProtocol: Actor {
   func fetchSubscriptions() async throws -> [FeedbinSubscription]
   func fetchIcons() async throws -> [FeedbinIcon]
   func fetchUnreadEntryIDs() async throws -> [Int]
-  func deleteUnreadEntries(_ ids: [Int]) async throws
-  func createUnreadEntries(_ ids: [Int]) async throws
+  /// Returns the IDs that Feedbin applied.
+  func deleteUnreadEntries(_ ids: [Int]) async throws -> [Int]
+  /// Returns the IDs that Feedbin applied.
+  func createUnreadEntries(_ ids: [Int]) async throws -> [Int]
   func verifyCredentials() async throws -> Bool
   func fetchExtractedContent(from extractedContentURL: String) async throws(ExtractedContentFailure) -> String
 

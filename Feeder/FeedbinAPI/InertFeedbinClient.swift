@@ -13,14 +13,14 @@ actor InertFeedbinClient: FeedbinClientProtocol {
 
   func fetchUnreadEntryIDs() async throws -> [Int] { [] }
 
-  // Must throw: a push that succeeds removes its IDs from the `SyncEngine` read
+  // Must throw: a push that succeeds retires its IDs from the `SyncEngine` read
   // queue, and a headless launch shares that queue with the owner's launches.
-  func deleteUnreadEntries(_ ids: [Int]) async throws {
+  func deleteUnreadEntries(_ ids: [Int]) async throws -> [Int] {
     throw URLError(.notConnectedToInternet)
   }
 
   // Must throw, for the same reason as `deleteUnreadEntries(_:)`.
-  func createUnreadEntries(_ ids: [Int]) async throws {
+  func createUnreadEntries(_ ids: [Int]) async throws -> [Int] {
     throw URLError(.notConnectedToInternet)
   }
 

@@ -24,6 +24,10 @@ nonisolated let pendingReadIDsUserDefaultsKey = "pendingReadIDsToSync"
 /// queue. Start Over keeps this key. A switch to another Feedbin account
 /// clears it.
 nonisolated let pendingUnreadIDsUserDefaultsKey = "pendingUnreadIDsToSync"
+/// Entry IDs that a window showed as read at the quit while the store still
+/// held them as unread. The launch writes them as read and removes the key.
+/// Start Over keeps this key. A switch to another Feedbin account clears it.
+nonisolated let unflushedReadIDsUserDefaultsKey = "unflushedReadIDs"
 
 /// Maximum age for articles, in days. Nothing older is fetched or persisted,
 /// and an older row is purged.
@@ -282,12 +286,15 @@ final class SyncEngine {
     set { defaults.set(newValue?.newestCreatedAt, forKey: entryCoverageCursorUserDefaultsKey) }
   }
 
-  /// `UserDefaults` behind `lastSyncDate`, `entryCoverageCursor`, and
-  /// `pendingReadIDsToSync`. A test passes an isolated suite, or parallel
-  /// suites race on the shared keys.
+  /// `UserDefaults` behind `lastSyncDate`, `entryCoverageCursor`, and the
+  /// read-state queues. A test passes an isolated suite, or parallel suites
+  /// race on the shared keys.
   private let defaults: UserDefaults
   /// The Mac clock behind `lastSyncDate`.
   private let now: @MainActor () -> Date
+  /// The longest wait from a queued intent to the start of its push.
+  private let readPushDelay: Duration
+  private let sleep: @Sendable (Duration) async throws -> Void
 
   /// Call it only through the account methods, so the phase matches the store.
   let credentialStore: any FeedbinCredentialStore
@@ -301,9 +308,33 @@ final class SyncEngine {
   private var periodicSyncTask: Task<Void, Never>?
   /// The running `sync()` body. An account switch cancels it and waits for it.
   private var syncRun: Task<Void, Never>?
-  /// The running read push. An account switch waits for it and does not cancel
-  /// it: the queued reads belong to the previous account.
+  /// The newest read push. Each push waits for the push before it. An account
+  /// switch waits for it and does not cancel it: the queued reads belong to the
+  /// previous account.
   private var readPush: Task<Void, Never>?
+  /// Runs one push `readPushDelay` after the first intent that no push or armed
+  /// timer covers. A later intent does not move the deadline.
+  @ObservationIgnored
+  private var scheduledReadPush: Task<Void, Never>?
+  /// The running read-state routine (`refreshReadState()`).
+  @ObservationIgnored
+  private var readStateRefresh: Task<Void, Never>?
+  @ObservationIgnored
+  private var readStateRefreshID: UUID?
+  /// The IDs whose intent changed while a push request runs, or `nil` while no
+  /// request runs. A push does not retire such an ID.
+  @ObservationIgnored
+  private var intentChangesDuringPushRequest: Set<Int>?
+  /// The number of unread-ID pulls between their request and their apply.
+  @ObservationIgnored
+  private var pullsInFlight = 0
+  /// Applied IDs that a push retires once no pull is in flight. Until then the
+  /// queue keeps them, so a pulled list that predates the push cannot undo
+  /// them. An intent change removes the ID from these sets.
+  @ObservationIgnored
+  private var deferredReadRetirements: Set<Int> = []
+  @ObservationIgnored
+  private var deferredUnreadRetirements: Set<Int> = []
   private var backfillTask: Task<Void, Never>?
   private var extractedContentTask: Task<Void, Never>?
   private var extractedContentTaskID: UUID?
@@ -331,10 +362,10 @@ final class SyncEngine {
     }
   }
 
+  /// The read overlay of each window. `updateReadState` keeps the stored state
+  /// of these IDs, and the quit step records them for the launch.
   @ObservationIgnored
   private var pendingReadsByWindow: [UUID: Set<Int>] = [:]
-  @ObservationIgnored
-  private var readIDsQueuedThisLaunch: Set<Int> = []
   /// The window reads of the previous account at an account switch. The read
   /// queue never takes these IDs. An ID leaves the set when no window records
   /// it any more.
@@ -373,12 +404,16 @@ final class SyncEngine {
       FeedbinClient(username: $0.username, password: $0.password)
     },
     now: @escaping @MainActor () -> Date = { Date() },
+    readPushDelay: Duration = .seconds(5),
+    sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
     deletePreviousAccountData: @escaping @Sendable (DataWriter) async throws -> AccountDataDeletion = SyncEngine
       .deleteAccountData
   ) {
     self.defaults = defaults
     self.deletePreviousAccountData = deletePreviousAccountData
     self.now = now
+    self.readPushDelay = readPushDelay
+    self.sleep = sleep
     self.credentialStore = credentialStore
     self.account = account
     self.makeClient = makeClient
@@ -548,8 +583,11 @@ final class SyncEngine {
     defer { resumeDependentWork(writer) }
     syncRun?.cancel()
     backfillTask?.cancel()
+    readStateRefresh?.cancel()
+    cancelScheduledReadPush()
     await syncRun?.value
     await backfillTask?.value
+    await readStateRefresh?.value
     extractedContentTask?.cancel()
     await extractedContentTask?.value
     await readPush?.value
@@ -563,8 +601,10 @@ final class SyncEngine {
     entryCoverageCursor = nil
     defaults.removeObject(forKey: pendingReadIDsUserDefaultsKey)
     defaults.removeObject(forKey: pendingUnreadIDsUserDefaultsKey)
+    defaults.removeObject(forKey: unflushedReadIDsUserDefaultsKey)
+    deferredReadRetirements = []
+    deferredUnreadRetirements = []
     previousAccountWindowReadIDs = Set(pendingReadsByWindow.values.joined())
-    readIDsQueuedThisLaunch = []
     extractedContentRetry = ExtractedContentRetrySchedule()
     lastError = nil
     lastSyncChangedEntryCount = 0
@@ -586,29 +626,53 @@ final class SyncEngine {
     case failed(queuedIDs: Set<Int>)
   }
 
-  /// Queue entry IDs to push to Feedbin as read. Until a push succeeds,
-  /// `DataWriter.updateReadState` keeps a queued ID read, and
-  /// `applyQueuedReads()` writes a queued ID to the store as read at launch.
-  /// Also record the IDs, so that `queueRecordedPendingReads()` does not queue
-  /// them again. The IDs leave the unread queue.
+  /// Queue entry IDs to push to Feedbin as read, and arm the push timer. The
+  /// queue lives in `UserDefaults`, so it outlasts the window and the launch.
+  /// Until a push retires an ID, `DataWriter.updateReadState` keeps it read,
+  /// and `applyQueuedReads()` writes it to the store as read at launch. The IDs
+  /// leave the unread queue.
   func queueReadIDs(_ ids: Set<Int>) {
-    let ids = ids.subtracting(previousAccountWindowReadIDs)
-    guard !ids.isEmpty else { return }
-    pendingUnreadIDsToSync.subtract(ids)
-    pendingReadIDsToSync.formUnion(ids)
-    readIDsQueuedThisLaunch.formUnion(ids)
+    let signpost = perfSignposter.beginInterval(PerformanceSignpostName.readIntentQueue)
+    defer { perfSignposter.endInterval(PerformanceSignpostName.readIntentQueue, signpost) }
+    var read = pendingReadIDsToSync
+    let changed = ids.subtracting(previousAccountWindowReadIDs).subtracting(read)
+    guard !changed.isEmpty else { return }
+    var unread = pendingUnreadIDsToSync
+    if !unread.isDisjoint(with: changed) {
+      unread.subtract(changed)
+      pendingUnreadIDsToSync = unread
+    }
+    read.formUnion(changed)
+    pendingReadIDsToSync = read
+    noteIntentChange(changed)
+    scheduleReadPush()
   }
 
-  /// Queue entry IDs to push to Feedbin as unread. The IDs leave the read
-  /// queue. Until a push succeeds, `DataWriter.updateReadState` keeps a queued
-  /// ID unread, and `applyQueuedReads()` writes it to the store as unread at
-  /// launch. A later read of the same ID in a window is a new read, so the
-  /// quit step queues it again.
+  /// Queue entry IDs to push to Feedbin as unread, and arm the push timer. The
+  /// IDs leave the read queue. Until a push retires an ID,
+  /// `DataWriter.updateReadState` keeps it unread, and `applyQueuedReads()`
+  /// writes it to the store as unread at launch.
   func queueUnreadIDs(_ ids: Set<Int>) {
-    guard !ids.isEmpty else { return }
-    pendingReadIDsToSync.subtract(ids)
-    readIDsQueuedThisLaunch.subtract(ids)
-    pendingUnreadIDsToSync.formUnion(ids)
+    let signpost = perfSignposter.beginInterval(PerformanceSignpostName.readIntentQueue)
+    defer { perfSignposter.endInterval(PerformanceSignpostName.readIntentQueue, signpost) }
+    var unread = pendingUnreadIDsToSync
+    let changed = ids.subtracting(unread)
+    guard !changed.isEmpty else { return }
+    var read = pendingReadIDsToSync
+    if !read.isDisjoint(with: changed) {
+      read.subtract(changed)
+      pendingReadIDsToSync = read
+    }
+    unread.formUnion(changed)
+    pendingUnreadIDsToSync = unread
+    noteIntentChange(changed)
+    scheduleReadPush()
+  }
+
+  private func noteIntentChange(_ ids: Set<Int>) {
+    intentChangesDuringPushRequest?.formUnion(ids)
+    deferredReadRetirements.subtract(ids)
+    deferredUnreadRetirements.subtract(ids)
   }
 
   /// Mark every unread entry in `scope` that matches `search` as read, and
@@ -641,10 +705,9 @@ final class SyncEngine {
     }
   }
 
-  /// Keep a copy of the pending reads of one window for the quit step. An
-  /// empty set removes the copy. Remove a copy only after
-  /// `queueReadIDs(_:)` queued its IDs: the quit step must also see the reads
-  /// of a window that went away without a flush.
+  /// Keep a copy of the read overlay of one window. An empty set removes the
+  /// copy. `updateReadState` keeps the stored state of these IDs, so a pull
+  /// does not remove their rows from the list, and the quit step records them.
   func recordPendingReads(_ ids: Set<Int>, forWindow window: UUID) {
     pendingReadsByWindow[window] = ids.isEmpty ? nil : ids
     if !previousAccountWindowReadIDs.isEmpty {
@@ -652,24 +715,29 @@ final class SyncEngine {
     }
   }
 
-  /// Add the pending reads of every window to the read queue, except the IDs
-  /// that `queueReadIDs(_:)` queued earlier in this launch. A push can have
-  /// sent those IDs already, and a second push would undo a later mark-unread
-  /// on another device.
-  func queueRecordedPendingReads() {
+  /// Record the read overlay of every window for the next launch. Every overlay
+  /// ID is already in the read queue or retired by a push, but the store can
+  /// still hold it as unread. The record is not a push intent: a second push
+  /// would undo a later mark-unread on another device.
+  func recordUnflushedReads() {
     // Keep this method synchronous:
     // `FeederAppDelegate.applicationWillTerminate(_:)` calls it.
-    let ids = Set(pendingReadsByWindow.values.joined()).subtracting(readIDsQueuedThisLaunch)
-    queueReadIDs(ids)
-    logger.info("Quit: queued \(ids.count, privacy: .public) pending reads")
+    let ids = Set(pendingReadsByWindow.values.joined()).subtracting(previousAccountWindowReadIDs)
+    if ids.isEmpty {
+      defaults.removeObject(forKey: unflushedReadIDsUserDefaultsKey)
+    } else {
+      defaults.set(Array(ids), forKey: unflushedReadIDsUserDefaultsKey)
+    }
+    logger.info("Quit: recorded \(ids.count, privacy: .public) unflushed reads")
   }
 
-  /// Write the queued reads to the store as read, and the queued unreads as
-  /// unread. It needs the attached writer, and it is safe to call more than
-  /// once.
+  /// Write the queued reads and the unflushed reads of the last quit to the
+  /// store as read, and the queued unreads as unread. It needs the attached
+  /// writer, and it is safe to call more than once.
   func applyQueuedReads() async {
     guard let writer else { return }
-    let ids = pendingReadIDsToSync
+    let unflushedIDs = Set(defaults.array(forKey: unflushedReadIDsUserDefaultsKey) as? [Int] ?? [])
+    let ids = pendingReadIDsToSync.union(unflushedIDs)
     let unreadIDs = pendingUnreadIDsToSync
     do {
       try await writer.markEntriesRead(feedbinEntryIDs: ids)
@@ -678,54 +746,188 @@ final class SyncEngine {
       logger.error("Launch: failed to apply queued read state: \(error.localizedDescription)")
       return
     }
+    defaults.removeObject(forKey: unflushedReadIDsUserDefaultsKey)
     logger.info(
       "Launch: applied \(ids.count, privacy: .public) queued reads and \(unreadIDs.count, privacy: .public) queued unreads"
     )
   }
 
-  /// Push the queued read and unread IDs to Feedbin. Only the pushed IDs leave
-  /// their queue, and a failed push keeps all IDs of that queue. A call while `isSyncing` is true does
-  /// nothing, and the IDs stay queued for a later push, such as the next
-  /// `sync()`.
+  /// Push the queued read and unread IDs to Feedbin. A push retires only the
+  /// IDs that Feedbin reports as applied and whose intent did not change during
+  /// the request. A failed request keeps every ID of its queue. A call during an
+  /// account save does nothing.
   func pushPendingReads() async {
-    guard !isSyncing else { return }
+    guard accountSave == nil else { return }
     await runReadPush()
   }
 
   /// The push runs in its own task, so a cancelled caller does not cancel it.
+  /// Each push starts after the push before it ends.
   private func runReadPush() async {
-    if let readPush { await readPush.value }
-    let push = Task { await pushQueuedReads() }
+    let previous = readPush
+    let push = Task {
+      await previous?.value
+      await pushQueuedReads()
+    }
     readPush = push
     await push.value
     if readPush == push { readPush = nil }
+  }
+
+  private func scheduleReadPush() {
+    guard scheduledReadPush == nil else { return }
+    let delay = readPushDelay
+    let sleep = sleep
+    scheduledReadPush = Task {
+      try? await sleep(delay)
+      guard !Task.isCancelled else { return }
+      // Disarm before the push, so an intent that the push misses arms a new
+      // timer.
+      scheduledReadPush = nil
+      await pushPendingReads()
+    }
+  }
+
+  private func cancelScheduledReadPush() {
+    scheduledReadPush?.cancel()
+    scheduledReadPush = nil
   }
 
   private func pushQueuedReads() async {
     guard let client else { return }
     // Subtract, never clear: an ID queued during a request is not pushed yet.
     // Log only, and set no `lastError`: a failed push keeps its IDs queued for
-    // the next push.
-    let ids = pendingReadIDsToSync
+    // the next push. A deferred retirement is applied already, and a second
+    // send would undo a later change on another device.
+    let ids = pendingReadIDsToSync.subtracting(deferredReadRetirements)
     if !ids.isEmpty {
-      do {
-        try await client.deleteUnreadEntries(Array(ids))
-        pendingReadIDsToSync.subtract(ids)
-      } catch {
-        logger.error("Failed to push read state: \(error.localizedDescription)")
+      let retired = await retirableIDs(sent: ids, state: "read") { try await client.deleteUnreadEntries(Array(ids)) }
+      if pullsInFlight > 0 {
+        deferredReadRetirements.formUnion(retired)
+      } else if !retired.isEmpty {
+        pendingReadIDsToSync.subtract(retired)
       }
     }
     // Read the unread queue after the read push: a read queued during that
     // request removed its ID from this queue.
-    let unreadIDs = pendingUnreadIDsToSync
+    let unreadIDs = pendingUnreadIDsToSync.subtracting(deferredUnreadRetirements)
     if !unreadIDs.isEmpty {
-      do {
+      let retired = await retirableIDs(sent: unreadIDs, state: "unread") {
         try await client.createUnreadEntries(Array(unreadIDs))
-        pendingUnreadIDsToSync.subtract(unreadIDs)
-      } catch {
-        logger.error("Failed to push unread state: \(error.localizedDescription)")
+      }
+      if pullsInFlight > 0 {
+        deferredUnreadRetirements.formUnion(retired)
+      } else if !retired.isEmpty {
+        pendingUnreadIDsToSync.subtract(retired)
       }
     }
+  }
+
+  /// Runs one push request and returns the IDs that it may retire. A request
+  /// that fails after some batches applied returns those batches' IDs.
+  private func retirableIDs(
+    sent: Set<Int>, state: String, request: () async throws -> [Int]
+  ) async -> Set<Int> {
+    intentChangesDuringPushRequest = []
+    defer { intentChangesDuringPushRequest = nil }
+    let applied: [Int]
+    do {
+      applied = try await request()
+    } catch let partial as PartialReadStatePush {
+      logger.error("Partly failed to push \(state, privacy: .public) state: \(partial.localizedDescription)")
+      applied = partial.appliedIDs
+    } catch {
+      logger.error("Failed to push \(state, privacy: .public) state: \(error.localizedDescription)")
+      return []
+    }
+    return retiredIDs(sent: sent, applied: applied)
+  }
+
+  private func retiredIDs(sent: Set<Int>, applied: [Int]) -> Set<Int> {
+    let retired = sent.intersection(applied).subtracting(intentChangesDuringPushRequest ?? [])
+    if retired.count < sent.count {
+      logger.info("Push: \(sent.count - retired.count, privacy: .public) IDs stay queued")
+    }
+    return retired
+  }
+
+  // MARK: - Read-state routine
+
+  /// Push the queued intents, fetch the unread IDs, and apply them. Every
+  /// platform and trigger calls this entry point; it needs no window. A call
+  /// during a routine returns that routine. It returns `nil` with no signed-in
+  /// account, during a sync or an account save, or with no client or writer.
+  /// Cancel the returned task to stop it; a push that started still ends.
+  @discardableResult
+  func refreshReadState() -> Task<Void, Never>? {
+    if let readStateRefresh { return readStateRefresh }
+    // An inert client pulls an empty unread list, which would mark every
+    // entry read: the headless launch and previews have no signed-in account.
+    guard account.isSignedIn, !isSyncing, accountSave == nil, let client, let writer else { return nil }
+    let id = UUID()
+    readStateRefreshID = id
+    let run = Task {
+      defer {
+        if readStateRefreshID == id {
+          readStateRefresh = nil
+          readStateRefreshID = nil
+        }
+      }
+      await runReadStateRefresh(using: client, writer: writer)
+    }
+    readStateRefresh = run
+    return run
+  }
+
+  private func runReadStateRefresh(using client: any FeedbinClientProtocol, writer: DataWriter) async {
+    let signpost = perfSignposter.beginInterval(PerformanceSignpostName.readStateRefresh)
+    defer { perfSignposter.endInterval(PerformanceSignpostName.readStateRefresh, signpost) }
+    let generation = accountGeneration
+    await runReadPush()
+    beginPull()
+    defer { endPull() }
+    let unreadIDs: Set<Int>
+    do {
+      unreadIDs = Set(try await client.fetchUnreadEntryIDs())
+    } catch {
+      logger.error("Read-state refresh: failed to fetch unread IDs: \(error.localizedDescription)")
+      return
+    }
+    guard !Task.isCancelled, generation == accountGeneration else { return }
+    do {
+      let flips = try await applyPulledReadState(unreadIDs: unreadIDs, writer: writer)
+      logger.info("Read-state refresh: \(flips, privacy: .public) read-state flips")
+    } catch {
+      logger.error("Read-state refresh: failed to apply: \(error.localizedDescription)")
+    }
+  }
+
+  /// Call it before the unread-IDs request starts, and pair it with
+  /// `endPull()` after the apply.
+  private func beginPull() {
+    pullsInFlight += 1
+  }
+
+  private func endPull() {
+    pullsInFlight -= 1
+    guard pullsInFlight == 0 else { return }
+    if !deferredReadRetirements.isEmpty {
+      pendingReadIDsToSync.subtract(deferredReadRetirements)
+      deferredReadRetirements = []
+    }
+    if !deferredUnreadRetirements.isEmpty {
+      pendingUnreadIDsToSync.subtract(deferredUnreadRetirements)
+      deferredUnreadRetirements = []
+    }
+  }
+
+  /// The queues are read in the same main-actor step that enqueues the write.
+  private func applyPulledReadState(unreadIDs: Set<Int>, writer: DataWriter) async throws -> Int {
+    let flips = try await writer.updateReadState(
+      unreadIDs: unreadIDs, queuedReadIDs: pendingReadIDsToSync, queuedUnreadIDs: pendingUnreadIDsToSync,
+      heldIDs: Set(pendingReadsByWindow.values.joined()))
+    if flips > 0 { lastPersistedPageVersion &+= 1 }
+    return flips
   }
 
   // MARK: - Sync
@@ -769,7 +971,11 @@ final class SyncEngine {
     guard accountSave == nil, let client, let writer, !isSyncing else { return }
 
     isSyncing = true
-    let run = Task { await runSync(using: client, writer: writer) }
+    let run = Task {
+      // Two applies of different pulls must not interleave.
+      await readStateRefresh?.value
+      await runSync(using: client, writer: writer)
+    }
     syncRun = run
     await withTaskCancellationHandler {
       await run.value
@@ -855,6 +1061,8 @@ final class SyncEngine {
   private func fetchEntriesSince(
     _ since: Date, using client: any FeedbinClientProtocol, writer: DataWriter
   ) async throws -> EntryFetchResult {
+    beginPull()
+    defer { endPull() }
     let unreadIDs = try await client.fetchUnreadEntryIDs()
     let unreadIDSet = Set(unreadIDs)
 
@@ -885,9 +1093,7 @@ final class SyncEngine {
     }
     fetchedCount = totalFetched
 
-    let readStateFlips = try await writer.updateReadState(
-      unreadIDs: unreadIDSet, queuedReadIDs: pendingReadIDsToSync, queuedUnreadIDs: pendingUnreadIDsToSync)
-    if readStateFlips > 0 { lastPersistedPageVersion &+= 1 }
+    let readStateFlips = try await applyPulledReadState(unreadIDs: unreadIDSet, writer: writer)
 
     if totalNew > 0 || readStateFlips > 0 {
       logger.info("Entry fetch: \(totalNew) new + \(readStateFlips) read-state flips")
@@ -973,6 +1179,7 @@ final class SyncEngine {
 
       isSyncing = true
       defer { isSyncing = false }
+      await readStateRefresh?.value
 
       fetchedCount = 0
       totalToFetch = 0
