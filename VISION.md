@@ -44,7 +44,7 @@ Help the user read their feeds calmly every day: articles arrive already sorted 
 2. Feeder syncs subscriptions and full-content articles through the Feedbin API.
 3. Each device classifies each ingested article into exactly one user-defined main category (or the explicit fallback) without changing its timeline position. Both devices use the same folder and category definitions.
 4. The user browses category timelines and the unified timeline — always newest first — on the Mac from the sidebar with the keyboard, and on the iPhone by touch.
-5. The user reads articles in the article view; read state syncs through Feedbin, so both devices show the same read state.
+5. The user reads articles in the article view; read state syncs through Feedbin, so both devices show the same read state after a sync.
 
 ---
 
