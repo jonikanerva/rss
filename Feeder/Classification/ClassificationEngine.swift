@@ -73,6 +73,14 @@ final class ClassificationEngine {
   private var isContinuousModeActive = false
   /// While true, no entry point starts a task. An account switch sets it.
   private var isPausedForAccountSwitch = false
+  /// While true, no entry point starts a task. Only the iPhone scene sets it,
+  /// while the app is in the background (`STACK.md § 9`). It is independent of
+  /// the account-switch pause.
+  private var isSuspendedInBackground = false
+  /// The end of the current wait of the continuous loop. A past instant means
+  /// that no wait runs. Each new task clears it.
+  @ObservationIgnored
+  private var loopWaitDeadline: ContinuousClock.Instant?
   @ObservationIgnored
   private var continuousWriter: DataWriter?
   /// Set while a Sync or Reclassify All run owns the task. Its progress can
@@ -94,8 +102,10 @@ final class ClassificationEngine {
     self.sleep = sleep
   }
 
+  private var canStartTask: Bool { !isPausedForAccountSwitch && !isSuspendedInBackground }
+
   func startContinuousClassification(writer: DataWriter) {
-    guard !isPausedForAccountSwitch else { return }
+    guard canStartTask else { return }
     isContinuousModeActive = true
     continuousWriter = writer
     _ = replaceTask(writer: writer, operation: .continuous(nil))
@@ -130,9 +140,42 @@ final class ClassificationEngine {
   /// state returns without work, because this runs on every app activation.
   func applicationDidBecomeActive() {
     guard isContinuousModeActive, !isClassifying, oneShotTaskID == nil, let writer = continuousWriter,
-      lastAbortProvider == .appleFM, let lastAbort, !lastAbort.offersSettings
+      endsLoopWaitOnActivation
     else { return }
     _ = replaceTask(writer: writer, operation: .continuous(nil))
+  }
+
+  private var endsLoopWaitOnActivation: Bool {
+    guard lastAbortProvider == .appleFM, let lastAbort else { return false }
+    return !lastAbort.offersSettings
+  }
+
+  /// The iPhone app went to the background: stop every task, also a Sync or
+  /// Reclassify All run, and start none until `resumeInForeground(writer:)`.
+  /// Keeps the strikes and the banner. A cancelled drain records no skip.
+  func suspendInBackground() {
+    isSuspendedInBackground = true
+    stopContinuousClassification()
+  }
+
+  /// The iPhone scene became active. `writer` is nil while no account is
+  /// signed in: the engine then only ends the background hold. A running loop
+  /// keeps its state, as at a Mac activation. A stopped loop starts again and
+  /// first waits for the rest of the wait that the background stop cancelled,
+  /// so a blocked or transient stop keeps its wait (`STACK.md → Cloud
+  /// classification`).
+  func resumeInForeground(writer: DataWriter?) {
+    isSuspendedInBackground = false
+    guard let writer, canStartTask else { return }
+    guard !isContinuousModeActive else {
+      applicationDidBecomeActive()
+      return
+    }
+    let remaining = loopWaitDeadline.map { ContinuousClock.now.duration(to: $0) }
+    let initialWait = endsLoopWaitOnActivation ? nil : remaining.flatMap { $0 > .zero ? $0 : nil }
+    isContinuousModeActive = true
+    continuousWriter = writer
+    _ = replaceTask(writer: writer, operation: .continuous(nil, initialWait: initialWait))
   }
 
   /// Call synchronously after a committed provider, model, key, or category
@@ -142,6 +185,7 @@ final class ClassificationEngine {
     lastAbort = nil
     lastAbortProvider = nil
     entryFailures = TransientEntryFailures()
+    loopWaitDeadline = nil
     apply(.terminal, provider: nil)
     startContinuousClassification(writer: writer)
   }
@@ -155,7 +199,7 @@ final class ClassificationEngine {
   }
 
   private func runOneShot(writer: DataWriter, reset: Bool) async {
-    guard !isPausedForAccountSwitch else { return }
+    guard canStartTask else { return }
     if reset { entryFailures = TransientEntryFailures() }
     let (id, task) = replaceTask(writer: writer, operation: .once(reset: reset))
     oneShotTaskID = id
@@ -173,7 +217,7 @@ final class ClassificationEngine {
   }
 
   private enum Operation: Sendable {
-    case continuous(ClassificationBatchOutcome?)
+    case continuous(ClassificationBatchOutcome?, initialWait: Duration? = nil)
     case once(reset: Bool)
   }
 
@@ -184,6 +228,7 @@ final class ClassificationEngine {
     previous?.cancel()
     let id = UUID()
     classificationTaskID = id
+    loopWaitDeadline = nil
     let providerKind = ClassificationProviderKind.current
     let reporter: @Sendable (ProgressSnapshot) async -> Void = { snapshot in
       await MainActor.run {
@@ -197,6 +242,12 @@ final class ClassificationEngine {
         self.entryFailures = failures
       }
     }
+    let waitReporter: @Sendable (Duration) async -> Void = { delay in
+      await MainActor.run {
+        guard self.classificationTaskID == id else { return }
+        self.loopWaitDeadline = ContinuousClock.now.advanced(by: delay)
+      }
+    }
     let runner = ClassificationRunner(
       writer: writer,
       providerFactory: providerFactoryOverride ?? { Self.buildProvider() },
@@ -204,14 +255,15 @@ final class ClassificationEngine {
       sleep: sleep,
       entryFailures: entryFailures,
       reportEntryFailures: failureReporter,
-      reportCommittedResults: { await MainActor.run { self.unreportedCommitVersion &+= 1 } })
+      reportCommittedResults: { await MainActor.run { self.unreportedCommitVersion &+= 1 } },
+      reportLoopWait: waitReporter)
     // The engine owns this off-main task and waits for its predecessor before any work.
     let task = Task.detached(priority: .utility) {
       _ = await previous?.value
       guard !Task.isCancelled else { return ClassificationBatchOutcome.cancelled }
       switch operation {
-      case .continuous(let initialOutcome):
-        await runner.runContinuousLoop(initialOutcome: initialOutcome)
+      case .continuous(let initialOutcome, let initialWait):
+        await runner.runContinuousLoop(initialOutcome: initialOutcome, initialWait: initialWait)
         return .cancelled
       case .once(let reset):
         let cutoff = articleCutoffDate()
@@ -289,7 +341,8 @@ final class ClassificationEngine {
   /// user never triggers a Keychain read.
   nonisolated static func buildProvider(
     defaults: UserDefaults = AppDefaults.current,
-    keychainRead: (String) throws(KeychainError) -> String? = KeychainHelper.read(key:)
+    keychainRead: (String) throws(KeychainError) -> String? = KeychainHelper.read(key:),
+    appleFM: () -> AppleFMClassificationProvider = { AppleFMClassificationProvider() }
   ) -> any ClassificationProvider {
     let kind = ClassificationProviderKind.current(in: defaults)
     let apiKey: String
@@ -306,8 +359,15 @@ final class ClassificationEngine {
     case .vercel:
       return VercelClassificationProvider(apiKey: apiKey, model: VercelDecisionModel.current(in: defaults))
     case .appleFM:
-      return AppleFMClassificationProvider()
+      return appleFM()
     }
+  }
+
+  /// A headless launch gets the no-op provider, so it never reaches
+  /// `buildProvider()` or its Keychain read.
+  static func make(environment: [String: String]) -> ClassificationEngine {
+    guard HeadlessMode.isEnabled(in: environment) else { return ClassificationEngine() }
+    return ClassificationEngine(providerFactoryOverride: { HeadlessClassificationProvider() })
   }
 }
 
@@ -323,14 +383,24 @@ nonisolated struct ClassificationRunner: Sendable {
   /// task's progress reports do not reach the engine, so this report must not
   /// depend on the task.
   var reportCommittedResults: @Sendable () async -> Void = {}
+  /// Reports each wait of the loop before it starts.
+  var reportLoopWait: @Sendable (Duration) async -> Void = { _ in }
 
-  func runContinuousLoop(initialOutcome: ClassificationBatchOutcome? = nil) async {
+  /// `initialWait` delays the first batch: the rest of a wait that a stop
+  /// cancelled.
+  func runContinuousLoop(initialOutcome: ClassificationBatchOutcome? = nil, initialWait: Duration? = nil) async {
     var retryState = ClassificationRetryState()
     var outcome = initialOutcome
     var failures = entryFailures
+    var pendingWait = initialWait
     while !Task.isCancelled {
       if let previous = outcome {
         guard let delay = retryState.delay(after: previous) else { return }
+        pendingWait = delay
+      }
+      if let delay = pendingWait {
+        pendingWait = nil
+        await reportLoopWait(delay)
         do { try await sleep(delay) } catch { break }
       }
       guard !Task.isCancelled else { break }

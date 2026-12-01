@@ -58,7 +58,7 @@ nonisolated enum ClassificationAbortReason: Equatable, Sendable {
     case .keyRejected: "API key was rejected"
     case .offline: "Categorizing paused — offline"
     case .providerUnavailable: "Categorizing paused — provider unavailable"
-    case .appleIntelligenceUnavailable: "Apple Intelligence is not available — check System Settings"
+    case .appleIntelligenceUnavailable: "Apple Intelligence is not available — check \(Self.systemSettingsName)"
     case .needsKey: "Add an API key to start categorizing"
     case .keyUnreadable: "Could not read the API key from Keychain"
     case .invalidCategories: "The selected model needs unique category labels and at most 255 categories"
@@ -73,6 +73,15 @@ nonisolated enum ClassificationAbortReason: Equatable, Sendable {
       case .appleFM, nil: "Quota used up — check billing at the provider"
       }
     }
+  }
+
+  /// The name of the system settings app of the platform.
+  static var systemSettingsName: String {
+    #if os(macOS)
+      "System Settings"
+    #else
+      "Settings"
+    #endif
   }
 
   /// A timeout on a working network is not an offline Mac, so the banner names

@@ -779,12 +779,19 @@ struct CloudFailureDispositionPairingTests {
 /// of a batch abort.
 @Suite("ClassificationAbortReason copy")
 struct ClassificationAbortReasonCopyTests {
+  /// Each label names the settings app of its platform.
+  #if os(macOS)
+    private static let appleIntelligenceLabel = "Apple Intelligence is not available — check System Settings"
+  #else
+    private static let appleIntelligenceLabel = "Apple Intelligence is not available — check Settings"
+  #endif
+
   private static let providerIndependentLabels: [(ClassificationAbortReason, String)] = [
     (.modelRejected, "Model rejected the request"),
     (.keyRejected, "API key was rejected"),
     (.offline, "Categorizing paused — offline"),
     (.providerUnavailable, "Categorizing paused — provider unavailable"),
-    (.appleIntelligenceUnavailable, "Apple Intelligence is not available — check System Settings"),
+    (.appleIntelligenceUnavailable, ClassificationAbortReasonCopyTests.appleIntelligenceLabel),
     (.needsKey, "Add an API key to start categorizing"),
     (.keyUnreadable, "Could not read the API key from Keychain"),
     (.invalidCategories, "The selected model needs unique category labels and at most 255 categories"),
