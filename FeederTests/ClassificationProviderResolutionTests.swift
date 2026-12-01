@@ -132,6 +132,18 @@ struct ClassificationProviderResolutionTests {
     #expect((provider as? VercelClassificationProvider)?.model == model)
   }
 
+  /// The stored ID `microsoft/microsoft-decision-1` sends the article data to
+  /// Microsoft, never to the default vendor.
+  @Test
+  func buildProviderKeepsTheMicrosoftModelForAStoredReplacedMicrosoftID() {
+    ClassificationProviderKind.persist(.vercel, in: defaults)
+    defaults.set("microsoft/microsoft-decision-1", forKey: VercelDecisionModel.userDefaultsKey)
+
+    let provider = ClassificationEngine.buildProvider(defaults: defaults) { _ in "vercel-test-not-real" }
+
+    #expect((provider as? VercelClassificationProvider)?.model == .microsoftDecision)
+  }
+
   @Test
   func buildProviderDefaultsToJEVWhenNoDecisionModelStored() {
     ClassificationProviderKind.persist(.vercel, in: defaults)
