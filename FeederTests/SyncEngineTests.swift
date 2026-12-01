@@ -263,10 +263,7 @@ struct SyncEngineTests {
 
     // Poll the engine until the total lands from the first page. The gate keeps
     // the stream open until the asserts below have run.
-    let deadline = ContinuousClock.now.advanced(by: .seconds(2))
-    while engine.totalToFetch == 0 && ContinuousClock.now < deadline {
-      try await Task.sleep(for: .milliseconds(5))
-    }
+    try await waitUntil("the first page total lands") { await engine.totalToFetch != 0 }
 
     #expect(engine.totalToFetch == 1000, "totalToFetch (B) must be live from page 1's record-count total")
     #expect(

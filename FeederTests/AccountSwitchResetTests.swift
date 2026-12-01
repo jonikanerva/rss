@@ -249,12 +249,18 @@ struct ClassificationAccountSwitchPauseTests {
     }
     _ = try await writer.persistEntries(entries, unreadIDs: [])
     let provider = FakeClassificationProvider()
-    await provider.configureDelay(.milliseconds(20))
+    // The hold keeps the first request in flight until the pause cancels it, so
+    // the drain cannot finish before the pause and an article stays pending for
+    // the drain after resume.
+    await provider.configureHold(true)
     let engine = ClassificationEngine(providerFactoryOverride: { provider })
     engine.startContinuousClassification(writer: writer)
     try await waitUntil("the first request starts") { await provider.callCount >= 1 }
 
     await engine.pauseForAccountSwitch()
+    // Clear the hold before the starts below. A start that the pause fails to
+    // block then fails the count check and does not hang on a held call.
+    await provider.configureHold(false)
     let callsAtPause = await provider.callCount
     engine.startContinuousClassification(writer: writer)
     await engine.classifyUnclassified(writer: writer)

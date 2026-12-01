@@ -108,7 +108,7 @@ private struct Harness {
     let finishedBefore = delegate.finishedLoads
     coordinator.load(html, baseURL: baseURL)
     let delegate = delegate
-    try await waitUntil("the fixture load finishes", timeout: .seconds(10)) {
+    try await waitUntil("the fixture load finishes") {
       await MainActor.run { delegate.finishedLoads > finishedBefore }
     }
   }
@@ -181,7 +181,7 @@ struct ArticleWebResourcePolicyTests {
       """
     try await harness.loadAndFinish(render(body, policy: ArticleWebPolicyFixture.testPolicy))
     let handler = harness.handler
-    try await waitUntil("the allowed images load", timeout: .seconds(10)) {
+    try await waitUntil("the allowed images load") {
       await MainActor.run { handler.paths().contains("/allowed.png") }
     }
     let paths = handler.paths()
@@ -222,7 +222,7 @@ struct ArticleWebResourcePolicyTests {
       """
     try await harness.loadAndFinish(html)
     let delegate = harness.delegate
-    try await waitUntil("the meta refresh is decided", timeout: .seconds(10)) {
+    try await waitUntil("the meta refresh is decided") {
       await MainActor.run {
         delegate.decisions.contains { $0.url?.path == "/refreshed.html" }
       }
@@ -266,7 +266,7 @@ struct ArticleWebLoadQueueTests {
     let delegate = harness.delegate
     let webView = harness.webView
     let newest = urls[2]
-    try await waitUntil("the newest article finishes", timeout: .seconds(10)) {
+    try await waitUntil("the newest article finishes") {
       await MainActor.run { delegate.finishedLoads > 0 && webView.url == newest && !webView.isLoading }
     }
     #expect(webView.url == newest)
@@ -313,7 +313,7 @@ struct ArticleWebLoadQueueTests {
     let webView = harness.webView
     harness.coordinator.load(render("<p>Terminated</p>"), baseURL: urls[0])
     let first = urls[0]
-    try await waitUntil("the first load ends without a decision", timeout: .seconds(10)) {
+    try await waitUntil("the first load ends without a decision") {
       await MainActor.run { webView.url == first && !webView.isLoading }
     }
     harness.coordinator.load(render("<p>Waiting</p>"), baseURL: urls[1])
@@ -321,7 +321,7 @@ struct ArticleWebLoadQueueTests {
     harness.coordinator.webViewWebContentProcessDidTerminate(webView)
     let delegate = harness.delegate
     let waiting = urls[1]
-    try await waitUntil("the waiting load finishes", timeout: .seconds(10)) {
+    try await waitUntil("the waiting load finishes") {
       await MainActor.run { delegate.finishedLoads > 0 && webView.url == waiting && !webView.isLoading }
     }
     #expect(delegate.decisions.map(\.url) == [waiting])

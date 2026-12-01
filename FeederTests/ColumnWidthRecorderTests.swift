@@ -96,11 +96,11 @@ struct ColumnWidthRecorderTests {
   }
 
   /// Polls the suite until `key` holds `expected`, with a 5 ms sleep between
-  /// polls, and gives up after two seconds. Polling keeps the test independent
-  /// of run-loop timing on a loaded machine.
+  /// polls, and gives up after `asyncTestWaitLimit`. Polling keeps the test
+  /// independent of run-loop timing on a loaded machine.
   @MainActor
   private static func storedValue(in defaults: UserDefaults, key: String, becomes expected: Double) async throws -> Bool {
-    let deadline = ContinuousClock.now + .seconds(2)
+    let deadline = ContinuousClock.now + asyncTestWaitLimit
     while ContinuousClock.now < deadline {
       if defaults.object(forKey: key) as? Double == expected { return true }
       try await Task.sleep(for: .milliseconds(5))
