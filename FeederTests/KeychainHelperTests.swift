@@ -47,6 +47,43 @@ struct KeychainHelperTests {
     #expect(try !KeychainHelper.decodeExistsResult(status: errSecItemNotFound))
   }
 
+  // MARK: - Add query
+
+  @Test
+  func systemDefaultAddQueryHoldsOnlyTheItemIdentityAndTheValue() {
+    let query = KeychainHelper.addQuery(key: "test_account", value: "secret", accessibility: .systemDefault)
+
+    #expect(
+      Set(query.keys)
+        == [kSecClass as String, kSecAttrService as String, kSecAttrAccount as String, kSecValueData as String])
+    #expect(query[kSecClass as String] as? String == kSecClassGenericPassword as String)
+    #expect(query[kSecAttrService as String] as? String == "com.feeder.app")
+    #expect(query[kSecAttrAccount as String] as? String == "test_account")
+    #expect(query[kSecValueData as String] as? Data == Data("secret".utf8))
+  }
+
+  @Test
+  func deviceOnlyAddQueryIsReadableAfterTheFirstUnlockOnThisDeviceOnly() {
+    let query = KeychainHelper.addQuery(
+      key: "test_account", value: "secret", accessibility: .afterFirstUnlockThisDeviceOnly)
+    let base = KeychainHelper.addQuery(key: "test_account", value: "secret", accessibility: .systemDefault)
+
+    #expect(Set(query.keys) == Set(base.keys).union([kSecAttrAccessible as String]))
+    #expect(
+      query[kSecAttrAccessible as String] as? String == kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String)
+  }
+
+  /// The Mac add query stays without an accessibility attribute; the iPhone
+  /// keeps each item on the device.
+  @Test
+  func eachPlatformAddsItsOwnAccessibility() {
+    #if os(iOS)
+      #expect(KeychainAccessibility.platformDefault == .afterFirstUnlockThisDeviceOnly)
+    #else
+      #expect(KeychainAccessibility.platformDefault == .systemDefault)
+    #endif
+  }
+
   @Test(arguments: KeychainHelperTests.failedStatuses)
   func failedProbeIsNotAMissingItem(status: OSStatus) {
     #expect(throws: KeychainError.osStatus(status)) {
