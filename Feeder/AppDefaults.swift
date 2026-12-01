@@ -14,7 +14,7 @@ nonisolated enum AppDefaults {
   }()
 
   static func isolatedSuiteName(in environment: [String: String]) -> String? {
-    FeederApp.usesFeedbinAccount(in: environment) ? nil : isolatedSuiteDomain
+    HeadlessMode.usesFeedbinAccount(in: environment) ? nil : isolatedSuiteDomain
   }
 
   /// Resolved on each call: `UserDefaults` is not `Sendable`, so no global

@@ -60,6 +60,7 @@ Feeder maps the doctrine's interface / domain / infrastructure layers onto a two
 | Networking          | `URLSession` async / await                                                     |                                                                                                |
 | Persistence         | SwiftData (`@Model`, `ModelContainer`, `@Query`) via `DataWriter` (`@ModelActor`) | See §5                                                                                      |
 | Feedbin sync        | Custom `FeedbinClient` (`actor`)                                               | The only ingest source (`VISION.md → Non-Goals`)                                               |
+| HTML parsing        | macOS: `XMLDocument` with its tidy option. Other platforms: the libxml2 HTML parser of the SDK | libxml2 is an SDK system library, not a third-party package (§ 6); the iOS SDK has no `XMLDocument` |
 | Classification      | Apple Foundation Models (on-device); Vercel AI Gateway decision models: JEV, Decision-1.1, or GPT-6 Luna Decisions (user-supplied key) | Both first-class; the user chooses (`VISION.md → Core Principles`)                             |
 | Localization        | None — English-only UI in MVP                                                  |                                                                                                |
 | Logging             | `os.Logger` per subsystem / category; `OSSignposter` for hot paths             | No `print()` in shipped code                                                                   |

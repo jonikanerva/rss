@@ -1,0 +1,116 @@
+import Foundation
+import Testing
+
+@testable import Feeder
+
+/// Runs the libxml2 front end on hostile input, on a thread with the 512 KB
+/// stack of a dispatch worker thread, where `DataWriter` parses. A stack
+/// overflow stops the whole test host; it does not fail one test.
+@MainActor
+@Suite("libxml2 HTML robustness")
+struct LibXMLHTMLRobustnessTests {
+  @Test
+  func edgeInputGivesTheMacOutput() async throws {
+    let inputs = ["", "\0", "\0\0\0", "   ", "<", ">", "&", "<p", "</p>", "<!--", "<![CDATA[", "<?", "&#", "\u{1}"]
+    let results = try #require(await Self.onSmallStack { inputs.map(libXMLArticleBlocks) })
+    for (input, blocks) in zip(inputs, results) {
+      #expect(blocks == parseHTMLToBlocks(input), "input \(input.debugDescription)")
+    }
+  }
+
+  @Test(arguments: [127, 200, 5_000])
+  func deepNestingFallsBackToTheTextOfTheWholeInput(depth: Int) async throws {
+    let html = "<p>Before</p>" + Self.nested("div", depth, around: "<h2>Deep</h2>") + "<p>After</p>"
+    let blocks = try #require(await Self.onSmallStack { libXMLArticleBlocks(html) })
+    #expect(blocks == [.paragraph(text: "Before Deep After")])
+  }
+
+  @Test
+  func deepInlineNestingFallsBackToTheTextOfTheWholeInput() async throws {
+    let html = "<p>Before " + Self.nested("span", 5_000, around: "<strong>Deep</strong>") + "</p>"
+    let blocks = try #require(await Self.onSmallStack { libXMLArticleBlocks(html) })
+    #expect(blocks == [.paragraph(text: "Before Deep")])
+  }
+
+  /// The deepest element that the front end keeps is 127 levels below the
+  /// body. Each input reaches that level with another kind of nesting.
+  @Test
+  func nestingAtTheLimitKeepsTheBlocks() async throws {
+    let inputs = [
+      "<p>Before</p>" + Self.nested("div", 126, around: "<h2>Deep</h2>"),
+      "<p>Before " + Self.nested("span", 125, around: "<strong>Deep</strong>") + "</p>",
+      String(repeating: "<ul><li>", count: 63) + "Deep" + String(repeating: "</li></ul>", count: 63),
+    ]
+    let results = try #require(await Self.onSmallStack { inputs.map(libXMLArticleBlocks) })
+    #expect(
+      results == [
+        [.paragraph(text: "Before"), .heading(level: 2, text: "Deep")],
+        [.paragraph(text: "Before **Deep**")],
+        [.list(ordered: false, items: ["Deep"])],
+      ]
+    )
+  }
+
+  @Test
+  func randomMalformedInputGivesTheSameBlocksEachTime() async throws {
+    let inputs = Self.randomMalformedInputs(count: 500, seed: 351)
+    let first = try #require(await Self.onSmallStack { inputs.map(libXMLArticleBlocks) })
+    let second = try #require(await Self.onSmallStack { inputs.map(libXMLArticleBlocks) })
+    #expect(first.count == inputs.count)
+    #expect(first == second)
+  }
+
+  // MARK: - Helpers
+
+  private static func nested(_ tag: String, _ depth: Int, around content: String) -> String {
+    String(repeating: "<\(tag)>", count: depth) + content + String(repeating: "</\(tag)>", count: depth)
+  }
+
+  /// Run `work` on a new thread with a 512 KB stack, and return its result.
+  nonisolated private static func onSmallStack<Result: Sendable>(
+    _ work: @escaping @Sendable () -> Result
+  ) async -> Result? {
+    let (results, continuation) = AsyncStream.makeStream(of: Result.self)
+    let thread = Thread {
+      continuation.yield(work())
+      continuation.finish()
+    }
+    thread.stackSize = 512 * 1024
+    thread.start()
+    for await result in results {
+      return result
+    }
+    return nil
+  }
+
+  /// Fragments of broken markup, joined in a fixed pseudo-random order, so a
+  /// failure reproduces from the seed.
+  private static func randomMalformedInputs(count: Int, seed: UInt64) -> [String] {
+    let fragments = [
+      "<", ">", "</", "<p>", "</p>", "<div>", "</div>", "<ul>", "</ul>", "<li>", "<ol>", "<pre>", "</pre>",
+      "<b>", "</b>", "<i>", "<em>", "</em>", "<a href=\"", "\">", "</a>", "&", "&amp;", "&#", "&#x1F600;",
+      "&nbsp;", "<!--", "-->", "<![CDATA[", "]]>", "<br>", "</br>", "<hr>", "<table>", "<td>", "<tr>", "\0",
+      "\u{1}", "\r\n", "\r", "\t", " ", "word", "ä", "😀", "<script>", "</script>", "<style>", "<?", "?>",
+      "<!DOCTYPE html>", "<svg>", "<math>", "<select>", "<option>", "=", "\"", "'", "<img src=\"x\" alt=\"",
+      "<p", "<3", "< b", "<code>", "</code>", "<blockquote>", "<h2>", "<video>", "<nav>", "<font>",
+    ]
+    var generator = SplitMix64(state: seed)
+    return (0..<count).map { _ in
+      let length = Int.random(in: 1...40, using: &generator)
+      return (0..<length).map { _ in fragments[Int.random(in: 0..<fragments.count, using: &generator)] }.joined()
+    }
+  }
+}
+
+/// A fixed-seed generator, so the random inputs are the same in every run.
+nonisolated private struct SplitMix64: RandomNumberGenerator {
+  var state: UInt64
+
+  mutating func next() -> UInt64 {
+    state &+= 0x9E37_79B9_7F4A_7C15
+    var value = state
+    value = (value ^ (value >> 30)) &* 0xBF58_476D_1CE4_E5B9
+    value = (value ^ (value >> 27)) &* 0x94D0_49BB_1331_11EB
+    return value ^ (value >> 31)
+  }
+}
