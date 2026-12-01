@@ -1,0 +1,153 @@
+import Observation
+import SwiftUI
+
+/// What the iPhone does with the periodic sync after a change of the scene
+/// phase or of the sign-in.
+enum ForegroundSyncAction: Equatable {
+  case start
+  case stop
+  case keep
+}
+
+/// An active scene with a signed-in account starts the periodic sync, and a
+/// scene in the background stops it. An inactive scene, for example during an
+/// incoming call, keeps the current state.
+nonisolated func foregroundSyncAction(
+  scenePhase: ScenePhase, isSignedIn: Bool, isPeriodicSyncActive: Bool
+) -> ForegroundSyncAction {
+  switch scenePhase {
+  case .active:
+    isSignedIn && !isPeriodicSyncActive ? .start : .keep
+  case .background:
+    isPeriodicSyncActive ? .stop : .keep
+  default:
+    .keep
+  }
+}
+
+/// The periodic sync of `SyncEngine` behind a seam. Each start clears
+/// credential residue from the shared URL cache, so a test passes its own
+/// control and never reaches that cache.
+struct PeriodicSyncControl {
+  let isActive: @MainActor () -> Bool
+  let start: @MainActor () -> Void
+  let stop: @MainActor () -> Void
+
+  static func live(_ syncEngine: SyncEngine) -> PeriodicSyncControl {
+    PeriodicSyncControl(
+      isActive: { syncEngine.isPeriodicSyncActive },
+      start: { syncEngine.startPeriodicSync() },
+      stop: { syncEngine.stopPeriodicSync() })
+  }
+}
+
+/// Owns the Feedbin work of the iPhone scene (`STACK.md § 9`): the periodic
+/// sync, a sync that the user starts, and the read-state routine. All of it
+/// stops when the app goes to the background. An inactive scene keeps it.
+@MainActor
+@Observable
+final class ForegroundSession {
+  /// Bumps at each start of the periodic sync. The view runs the session
+  /// start work, the retention purge, once for each bump.
+  private(set) var sessionStartCount = 0
+
+  @ObservationIgnored
+  private let syncEngine: SyncEngine
+  @ObservationIgnored
+  private let periodicSync: PeriodicSyncControl
+  @ObservationIgnored
+  private var scenePhase: ScenePhase?
+  /// The sync of Try Again or of a new sign-in.
+  @ObservationIgnored
+  private var userSync: Task<Void, Never>?
+  @ObservationIgnored
+  private var userSyncID: UUID?
+  /// The newest read-state routine that this session started.
+  @ObservationIgnored
+  private var readStateRoutine: Task<Void, Never>?
+
+  init(syncEngine: SyncEngine, periodicSync: PeriodicSyncControl? = nil) {
+    self.syncEngine = syncEngine
+    self.periodicSync = periodicSync ?? .live(syncEngine)
+  }
+
+  // MARK: - Scene and sign-in
+
+  /// Each activation runs the read-state routine first. A periodic sync that
+  /// starts in the same step waits for the routine before its first sync.
+  func sceneChanged(to phase: ScenePhase) {
+    let previous = scenePhase
+    scenePhase = phase
+    switch phase {
+    case .active where previous != .active:
+      startReadStateRoutine()
+      applyForegroundSync()
+    case .background:
+      enterBackground()
+    default:
+      break
+    }
+  }
+
+  /// A sign-in that lands while the scene is active starts the periodic sync.
+  func signInChanged() {
+    applyForegroundSync()
+  }
+
+  private func applyForegroundSync() {
+    let action = foregroundSyncAction(
+      scenePhase: scenePhase ?? .inactive, isSignedIn: syncEngine.account.isSignedIn,
+      isPeriodicSyncActive: periodicSync.isActive())
+    switch action {
+    case .start:
+      periodicSync.start()
+      sessionStartCount += 1
+    case .stop:
+      periodicSync.stop()
+    case .keep:
+      break
+    }
+  }
+
+  /// iOS suspends the app soon after this step. The read and unread intents
+  /// are already queued, so the next activation pushes them.
+  private func enterBackground() {
+    userSync?.cancel()
+    userSync = nil
+    userSyncID = nil
+    readStateRoutine?.cancel()
+    readStateRoutine = nil
+    applyForegroundSync()
+  }
+
+  // MARK: - User actions
+
+  /// Try Again and a new sign-in start one sync. A second request while that
+  /// sync runs does nothing.
+  func requestSync() {
+    guard userSync == nil else { return }
+    let id = UUID()
+    userSyncID = id
+    userSync = Task {
+      await syncEngine.sync()
+      if userSyncID == id {
+        userSync = nil
+        userSyncID = nil
+      }
+    }
+  }
+
+  /// Pull to refresh runs the read-state routine and returns when it ends. It
+  /// returns at once when the engine runs no routine, for example during a
+  /// sync, which pushes and pulls the read state itself.
+  func refreshReadState() async {
+    await startReadStateRoutine()?.value
+  }
+
+  @discardableResult
+  private func startReadStateRoutine() -> Task<Void, Never>? {
+    let routine = syncEngine.refreshReadState()
+    if let routine { readStateRoutine = routine }
+    return routine
+  }
+}

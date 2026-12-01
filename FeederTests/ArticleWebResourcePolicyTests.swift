@@ -37,11 +37,11 @@ private final class RecordingSchemeHandler: NSObject, WKURLSchemeHandler {
 /// test can wait for a cancelled navigation instead of sleeping.
 @MainActor
 private final class RecordingNavigationDelegate: NSObject, WKNavigationDelegate {
-  let coordinator: ArticleWebView.Coordinator
+  let coordinator: ArticleWebCoordinator
   private(set) var decisions: [(url: URL?, policy: WKNavigationActionPolicy)] = []
   private(set) var finishedLoads = 0
 
-  init(coordinator: ArticleWebView.Coordinator) {
+  init(coordinator: ArticleWebCoordinator) {
     self.coordinator = coordinator
   }
 
@@ -83,7 +83,7 @@ private struct Harness {
   let handler: RecordingSchemeHandler
   let delegate: RecordingNavigationDelegate
 
-  var coordinator: ArticleWebView.Coordinator { delegate.coordinator }
+  var coordinator: ArticleWebCoordinator { delegate.coordinator }
 
   init(attachesDelegate: Bool = true) {
     let config = ArticleWebConfiguration.make()
@@ -91,7 +91,7 @@ private struct Harness {
     config.setURLSchemeHandler(handler, forURLScheme: ArticleWebPolicyFixture.scheme)
     config.setURLSchemeHandler(handler, forURLScheme: ArticleWebPolicyFixture.blockedScheme)
     let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 800, height: 600), configuration: config)
-    let coordinator = ArticleWebView.Coordinator()
+    let coordinator = ArticleWebCoordinator(openLink: { _ in })
     coordinator.webView = webView
     let delegate = RecordingNavigationDelegate(coordinator: coordinator)
     if attachesDelegate { webView.navigationDelegate = delegate }

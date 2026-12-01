@@ -105,3 +105,23 @@ extension [String: Int] {
     return result
   }
 }
+
+// MARK: - Badge counts
+
+/// The unread badges of the sidebar scopes: the cached snapshot less the
+/// optimistic reads of the window. Build it from the snapshot that
+/// `TimelineState` caches, never by a new aggregation inside `body`.
+nonisolated struct SidebarBadgeCounts: Equatable, Sendable {
+  let allArticles: Int
+  let byFolder: [String: Int]
+  let byCategory: [String: Int]
+
+  init(snapshot: UnreadCountsSnapshot, pendingReadIDs: Set<Int>) {
+    allArticles = max(
+      0, snapshot.totalUnread - pendingReadCountAll(snapshot: snapshot, pending: pendingReadIDs))
+    byFolder = snapshot.folderCounts.subtractingPendingCounts(
+      pendingReadCountsByFolder(snapshot: snapshot, pending: pendingReadIDs))
+    byCategory = snapshot.categoryCounts.subtractingPendingCounts(
+      pendingReadCountsByCategory(snapshot: snapshot, pending: pendingReadIDs))
+  }
+}

@@ -57,10 +57,12 @@ struct BootstrapFailedScreen: View {
   let message: String
 
   var body: some View {
-    ContentUnavailableView {
-      Label("Couldn't open your feeds", systemImage: "exclamationmark.triangle")
-    } description: {
-      Text(message)
+    ScrollableUnavailableView {
+      ContentUnavailableView {
+        Label("Couldn't open your feeds", systemImage: "exclamationmark.triangle")
+      } description: {
+        Text(message)
+      }
     }
   }
 }
@@ -88,4 +90,9 @@ struct BootstrapFailedScreen: View {
 
 #Preview("Bootstrap Failed") {
   BootstrapFailedScreen(message: "The operation couldn’t be completed.")
+}
+
+#Preview("Bootstrap Failed - Largest Text") {
+  BootstrapFailedScreen(message: "The operation couldn’t be completed.")
+    .dynamicTypeSize(.accessibility5)
 }

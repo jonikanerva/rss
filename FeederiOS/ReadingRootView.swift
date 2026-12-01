@@ -1,0 +1,286 @@
+import SwiftData
+import SwiftUI
+
+/// The reading stack of the iPhone: the scope list, the article list of a
+/// scope, and one article. It owns the scene's `TimelineState` and sends it
+/// the accepted selections and read intents, as `ContentView` does on the Mac.
+struct ReadingRootView: View {
+  /// The scene reads and writes the store only through these actors.
+  let store: StoreActors
+  @Environment(SyncEngine.self)
+  private var syncEngine
+  @Environment(\.modelContext)
+  private var modelContext
+  @Environment(\.scenePhase)
+  private var scenePhase
+  @Query(sort: \Folder.sortOrder)
+  private var folders: [Folder]
+  @Query(sort: \Category.sortOrder)
+  private var allCategories: [Category]
+  @Query(filter: #Predicate<Category> { $0.folderLabel == nil }, sort: \Category.sortOrder)
+  private var rootCategories: [Category]
+  @State
+  private var timeline: TimelineState
+  @State
+  private var path: [ReadingRoute] = []
+  /// The live model of the open article. Only the article change of `path`
+  /// and the account switch reset write it.
+  @State
+  private var selectedEntry: Entry?
+  /// One filter for every list; it stays when the user goes back.
+  @State
+  private var filter: ArticleFilter = .unread
+  @State
+  private var isSignInPresented = false
+
+  init(store: StoreActors, readQueue: SyncEngine) {
+    self.store = store
+    _timeline = State(initialValue: TimelineState(store: store, readQueue: readQueue))
+  }
+
+  var body: some View {
+    NavigationStack(path: $path) {
+      ScopeListView(
+        badgeCounts: SidebarBadgeCounts(snapshot: timeline.unreadSnapshot, pendingReadIDs: timeline.pendingReadIDs),
+        folderGroups: folderGroups, rootCategories: rootCategoryRows,
+        onSignInAgain: { isSignInPresented = true }
+      )
+      .navigationDestination(for: ReadingRoute.self) { route in
+        destination(for: route)
+      }
+    }
+    .environment(\.pendingReadIDs, timeline.pendingReadIDs)
+    .environment(\.pendingUnreadIDs, timeline.pendingUnreadIDs)
+    .onChange(of: ReadingPath.scope(in: path)) {
+      // A new list fetches its own first page, so no list refresh.
+      timeline.flushPendingReads(.sidebarChange)
+    }
+    .onChange(of: ReadingPath.article(in: path)) { _, id in
+      selectArticle(id)
+    }
+    .onChange(of: filter) {
+      timeline.flushPendingReads(.filterChange)
+    }
+    .onChange(of: scenePhase) {
+      if scenePhase == .active {
+        timeline.sceneBecameActive()
+      } else {
+        timeline.flushPendingReads(.sceneInactive)
+      }
+    }
+    .modifier(
+      TimelineRefreshTasks(
+        timeline: timeline, cutoffDate: syncEngine.queryCutoffDate, folderCount: folders.count,
+        categoryCount: allCategories.count, selectedFeedbinEntryID: selectedEntry?.feedbinEntryID)
+    )
+    .modifier(
+      AccountSwitchWindowReset(timeline: timeline, selectedEntryID: articleBinding, selectedEntry: $selectedEntry)
+    )
+    .background(TimelineSyncSignalRouter(timeline: timeline))
+    .modifier(
+      CategoryFolderChangeTrigger(
+        categoryFolderLabels: allCategories.map(\.folderLabel), onChange: { timeline.categoryFoldersChanged() })
+    )
+    .sheet(isPresented: $isSignInPresented) {
+      SignInSheet(isPresented: $isSignInPresented)
+    }
+  }
+
+  // MARK: - Destinations
+
+  @ViewBuilder
+  private func destination(for route: ReadingRoute) -> some View {
+    switch route {
+    case .scope(let selection):
+      TimelineView(
+        selection: selection, title: title(of: selection),
+        query: TimelineQuery(
+          scope: selection.entryScope, showRead: filter == .read, cutoffDate: syncEngine.queryCutoffDate,
+          accountDataVersion: timeline.accountDataVersion),
+        refreshVersion: timeline.listVersion, pinnedFeedbinEntryID: selectedEntry?.feedbinEntryID,
+        filter: $filter, reader: store.reader, onToggleRead: toggleRowRead, onMarkAllRead: markAllAsRead,
+        onRenderedUnreadChange: { timeline.visibleEntriesChanged(renderedUnreadIDs: $0) },
+        onSignInAgain: { isSignInPresented = true })
+    case .article(let id):
+      if let selectedEntry, selectedEntry.persistentModelID == id {
+        ArticleReaderView(
+          entry: selectedEntry,
+          isRead: timeline.isRead(feedbinEntryID: selectedEntry.feedbinEntryID, storeIsRead: selectedEntry.isRead),
+          onToggleRead: { toggleRead(feedbinEntryID: selectedEntry.feedbinEntryID, storeIsRead: selectedEntry.isRead) })
+      } else {
+        ContentUnavailableView("Article Unavailable", systemImage: "doc.text")
+      }
+    }
+  }
+
+  private func title(of selection: SidebarSelection) -> String {
+    switch selection {
+    case .allArticles: "All Articles"
+    case .folder(let label): folders.first { $0.label == label }?.displayName ?? "Articles"
+    case .category(let label): allCategories.first { $0.label == label }?.displayName ?? "Articles"
+    }
+  }
+
+  // MARK: - Scope rows
+
+  /// Only folders that hold a category show, as on the Mac.
+  private var folderGroups: [ScopeFolderGroup] {
+    folders.compactMap { folder in
+      let categories = allCategories.inFolder(folder.label)
+      guard !categories.isEmpty else { return nil }
+      return ScopeFolderGroup(
+        label: folder.label, displayName: folder.displayName,
+        categories: categories.map { ScopeCategory(label: $0.label, displayName: $0.displayName) })
+    }
+  }
+
+  private var rootCategoryRows: [ScopeCategory] {
+    rootCategories.map { ScopeCategory(label: $0.label, displayName: $0.displayName) }
+  }
+
+  // MARK: - Selection
+
+  /// The article of `path` as an optional ID. Setting `nil` pops the article
+  /// and keeps the scope.
+  private var articleBinding: Binding<PersistentIdentifier?> {
+    Binding(
+      get: { ReadingPath.article(in: path) },
+      set: { id in
+        if id == nil { path = ReadingPath.closingArticle(path) }
+      })
+  }
+
+  /// The single writer of `selectedEntry` for a path change. A row of an entry
+  /// that an account switch deleted can stay until the list refreshes; its
+  /// model must not be read.
+  private func selectArticle(_ id: PersistentIdentifier?) {
+    let entry = id.flatMap { syncEngine.isDeletedEntry($0) ? nil : modelContext.model(for: $0) as? Entry }
+    selectedEntry = entry
+    if let entry {
+      timeline.entrySelected(feedbinEntryID: entry.feedbinEntryID, isRead: entry.isRead)
+    }
+  }
+
+  // MARK: - Read state
+
+  /// A row of a deleted entry belongs to the previous account, so its ID must
+  /// not reach the read queues.
+  private func toggleRowRead(_ row: EntryRowDTO) {
+    guard !syncEngine.isDeletedEntry(row.persistentID) else { return }
+    toggleRead(feedbinEntryID: row.feedbinEntryID, storeIsRead: row.isRead)
+  }
+
+  private func toggleRead(feedbinEntryID id: Int, storeIsRead: Bool) {
+    if timeline.isRead(feedbinEntryID: id, storeIsRead: storeIsRead) {
+      timeline.markUnread(feedbinEntryID: id)
+    } else {
+      timeline.markRead(feedbinEntryID: id)
+    }
+  }
+
+  private func markAllAsRead(_ target: SidebarSelection) {
+    guard filter == .unread else { return }
+    let plan = markAllReadPlan(
+      for: target, currentSelection: ReadingPath.scope(in: path), snapshot: timeline.unreadSnapshot)
+    timeline.markAllAsRead(plan)
+  }
+}
+
+/// The Feedbin sign-in in a sheet, for an expired sign-in. A saved account
+/// starts one sync.
+private struct SignInSheet: View {
+  @Binding
+  var isPresented: Bool
+  @Environment(SyncEngine.self)
+  private var syncEngine
+  @Environment(ForegroundSession.self)
+  private var session
+
+  var body: some View {
+    NavigationStack {
+      SignInView(title: "Feedbin Account", username: syncEngine.account.signedInUsername ?? "") {
+        isPresented = false
+        session.requestSync()
+      }
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) {
+          Button("Cancel") { isPresented = false }
+        }
+      }
+    }
+  }
+}
+
+// MARK: - Previews
+
+#Preview("Reading - Seeded") {
+  ReadingRootPreviewHost(seed: true)
+}
+
+#Preview("Reading - Empty Store") {
+  ReadingRootPreviewHost(seed: false)
+}
+
+/// Builds the store actors for a preview container before the stack exists,
+/// as the app does after its bootstrap.
+private struct ReadingRootPreviewHost: View {
+  let seed: Bool
+  @State
+  private var container = PreviewSupport.makeContainer()
+  @State
+  private var syncEngine = SyncEngine.preview()
+  @State
+  private var store: StoreActors?
+
+  var body: some View {
+    Group {
+      if let store {
+        ReadingRootView(store: store, readQueue: syncEngine)
+      } else {
+        ProgressView()
+      }
+    }
+    .task {
+      if seed { seedPreviewData(in: container.mainContext) }
+      let writer = await DataWriter.makeDetached(modelContainer: container)
+      let reader = await DataReader.makeDetached(modelContainer: container)
+      syncEngine.attachWriter(writer)
+      store = StoreActors(writer: writer, reader: reader)
+    }
+    .environment(syncEngine)
+    .environment(ForegroundSession(syncEngine: syncEngine))
+    .modelContainer(container)
+  }
+
+  private func seedPreviewData(in context: ModelContext) {
+    let folder = Folder(label: "technology", displayName: "Technology", sortOrder: 0)
+    let apple = Category(
+      label: "apple", displayName: "Apple", categoryDescription: "Apple", sortOrder: 0, folderLabel: "technology")
+    let world = Category(label: "world_news", displayName: "World News", categoryDescription: "World", sortOrder: 1)
+    let feed = Feed(
+      feedbinSubscriptionID: 1, feedbinFeedID: 1, title: "The Verge", feedURL: "https://theverge.com/rss",
+      siteURL: "https://theverge.com", createdAt: .now)
+    context.insert(folder)
+    context.insert(apple)
+    context.insert(world)
+    context.insert(feed)
+    for index in 1...5 {
+      let published = Date.now.addingTimeInterval(-Double(index) * 900)
+      let entry = Entry(
+        feedbinEntryID: index, title: "Sample story \(index)", author: "Feeder Bot",
+        url: "https://example.com/\(index)", content: "<p>Sample article \(index).</p>", summary: "Sample \(index)",
+        extractedContentURL: nil, publishedAt: published, createdAt: published)
+      entry.feed = feed
+      entry.primaryCategory = "apple"
+      entry.primaryFolder = "technology"
+      entry.isClassified = true
+      entry.isRead = index > 3
+      entry.formattedPublishedTime = formatEntryTime(published)
+      entry.displayDomain = "theverge.com"
+      entry.plainText = "Sample article \(index)."
+      entry.summaryPlainText = "Sample article \(index)."
+      context.insert(entry)
+    }
+    try? context.save()
+  }
+}
