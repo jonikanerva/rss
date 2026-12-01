@@ -247,18 +247,12 @@ struct CategoryManagementView: View {
 
   // MARK: - Mutations
 
-  /// Apply an `.onMove` index shuffle: rebuild the label order locally, then
-  /// ship only the `[String]` order across the actor boundary.
   private func reorder(
     children: [Category], inFolder folderLabel: String?, source: IndexSet, destination: Int
   ) {
     guard let writer = syncEngine.writer else { return }
-    var labels = children.map(\.label)
-    labels.move(fromOffsets: source, toOffset: destination)
-    operation.submit(
-      failure: .move("category"),
-      work: { try await writer.reorderCategories(inFolder: folderLabel, orderedLabels: labels) }
-    )
+    TaxonomyEditor(writer: writer, operation: operation).reorderCategories(
+      children.map(\.label), inFolder: folderLabel, source: source, destination: destination)
   }
 
   /// The folder-list sibling of the category reorder, shipping the folder label
@@ -311,11 +305,8 @@ struct CategoryManagementView: View {
       let newIndex = orderedLabels.firstIndex(of: label)
     else { return }
     let message = "Folder \(displayName), moved to position \(newIndex + 1) of \(orderedLabels.count)"
-    operation.submit(
-      failure: .move("folder"),
-      work: { try await writer.reorderFolders(orderedLabels: orderedLabels) },
-      onSuccess: { AccessibilityNotification.Announcement(message).post() }
-    )
+    TaxonomyEditor(writer: writer, operation: operation).saveFolderOrder(
+      orderedLabels, onSuccess: { AccessibilityNotification.Announcement(message).post() })
   }
 
   /// 1-indexed position of a folder for accessibility strings.
@@ -337,17 +328,9 @@ struct CategoryManagementView: View {
   /// sort order appends past the target's existing peers, as the edit sheet does.
   private func moveCategory(_ category: Category, toFolder folderLabel: String?) {
     guard !category.isSystem, let writer = syncEngine.writer else { return }
-    let peerCount: Int
-    if let folderLabel {
-      peerCount = allCategories.inFolder(folderLabel).count
-    } else {
-      peerCount = rootCategories.count
-    }
-    let label = category.label
-    operation.submit(
-      failure: .move("category"),
-      work: { try await writer.moveCategoryToFolder(label: label, folderLabel: folderLabel, sortOrder: peerCount) }
-    )
+    TaxonomyEditor(writer: writer, operation: operation).moveCategory(
+      label: category.label, toFolder: folderLabel,
+      sortOrder: TaxonomyEditor.appendedSortOrder(inFolder: folderLabel, among: allCategories))
   }
 }
 

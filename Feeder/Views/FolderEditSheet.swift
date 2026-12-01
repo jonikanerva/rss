@@ -105,7 +105,7 @@ struct FolderEditSheet: View {
         save()
       }
       .keyboardShortcut(.defaultAction)
-      .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || operation.isRunning)
+      .disabled(!TaxonomyEditor.isValidName(name) || operation.isRunning)
     }
     .padding()
   }
@@ -114,34 +114,17 @@ struct FolderEditSheet: View {
 
   private func save() {
     guard let writer = syncEngine.writer else { return }
-    let trimmedName = name.trimmingCharacters(in: .whitespaces)
-
+    let editor = TaxonomyEditor(writer: writer, operation: operation)
     if let folder {
-      let label = folder.label
-      operation.submit(
-        failure: .save("folder"),
-        work: { try await writer.updateFolderFields(label: label, displayName: trimmedName) },
-        onSuccess: { dismiss() }
-      )
+      editor.renameFolder(label: folder.label, name: name, onSuccess: { dismiss() })
     } else {
-      let label = makeUniqueLabel(from: trimmedName, fallbackPrefix: "folder")
-      let sortOrder = allFolders.count
-      operation.submit(
-        failure: .create("folder"),
-        work: { try await writer.addFolder(label: label, displayName: trimmedName, sortOrder: sortOrder) },
-        onSuccess: { dismiss() }
-      )
+      editor.createFolder(name: name, sortOrder: allFolders.count, onSuccess: { dismiss() })
     }
   }
 
   private func performDelete() {
     guard let writer = syncEngine.writer, let folder else { return }
-    let label = folder.label
-    operation.submit(
-      failure: .remove("folder"),
-      work: { try await writer.deleteFolder(label: label) },
-      onSuccess: { dismiss() }
-    )
+    TaxonomyEditor(writer: writer, operation: operation).removeFolder(label: folder.label, onSuccess: { dismiss() })
   }
 }
 

@@ -32,7 +32,11 @@ nonisolated let unflushedReadIDsUserDefaultsKey = "unflushedReadIDs"
 /// Maximum age for articles, in days. Nothing older is fetched or persisted,
 /// and an older row is purged.
 nonisolated var articleKeepDays: Int {
-  let stored = AppDefaults.current.integer(forKey: articleKeepDaysUserDefaultsKey)
+  storedArticleKeepDays(in: AppDefaults.current)
+}
+
+nonisolated func storedArticleKeepDays(in defaults: UserDefaults) -> Int {
+  let stored = defaults.integer(forKey: articleKeepDaysUserDefaultsKey)
   return stored > 0 ? stored : 7
 }
 
@@ -268,7 +272,7 @@ final class SyncEngine {
 
   /// Recalculate article cutoff from current keepDays setting.
   func refreshArticleCutoff() {
-    queryCutoffDate = articleCutoffDate()
+    queryCutoffDate = now().addingTimeInterval(-TimeInterval(storedArticleKeepDays(in: defaults)) * 86_400)
   }
 
   /// Last successful sync completion, shown to the user.
@@ -290,7 +294,7 @@ final class SyncEngine {
   /// read-state queues. A test passes an isolated suite, or parallel suites
   /// race on the shared keys.
   private let defaults: UserDefaults
-  /// The Mac clock behind `lastSyncDate`.
+  /// The device clock behind `lastSyncDate` and the read cutoff.
   private let now: @MainActor () -> Date
   /// The longest wait from a queued intent to the start of its push.
   private let readPushDelay: Duration
@@ -1208,6 +1212,16 @@ final class SyncEngine {
   }
 
   // MARK: - Retention
+
+  /// Store a new keep-days value and move the read cutoff. A longer window
+  /// starts the backfill, because the incremental fetch never reaches the
+  /// newly included older articles.
+  func changeArticleKeepDays(to days: Int) {
+    let previous = storedArticleKeepDays(in: defaults)
+    defaults.set(days, forKey: articleKeepDaysUserDefaultsKey)
+    refreshArticleCutoff()
+    if days > previous { refetchHistory() }
+  }
 
   /// Delete the entries older than the retention ceiling (`maxRetentionAge`),
   /// except `kept`. In the same main-actor step, the deleted entries join the

@@ -1,0 +1,199 @@
+import Foundation
+import SwiftUI
+
+/// The folder and category writes of the taxonomy screens of both apps. Each
+/// call submits one step to `operation`, so a refused or failed step never
+/// runs `onSuccess`. A name keeps its inner spaces; the editor trims spaces
+/// and tabs at both ends of a name and a description.
+@MainActor
+struct TaxonomyEditor {
+  let writer: DataWriter
+  let operation: TaxonomyOperation
+
+  /// True when `name` holds a character other than a space or a tab.
+  nonisolated static func isValidName(_ name: String) -> Bool {
+    !trimmed(name).isEmpty
+  }
+
+  /// The sort order of a category that joins `folderLabel` (`nil` is the
+  /// root): after the categories that are already there.
+  static func appendedSortOrder(inFolder folderLabel: String?, among categories: [Category]) -> Int {
+    if let folderLabel { return categories.inFolder(folderLabel).count }
+    return categories.atRoot.count
+  }
+
+  /// The categories that can take the articles of the removed `label`. The
+  /// removed category is excluded; the system fallback stays, because it is
+  /// the intended target.
+  static func reassignTargets(removing label: String, from categories: [Category]) -> [Category] {
+    categories.filter { $0.label != label }
+  }
+
+  /// The text of the removal confirmation for a category that holds
+  /// `articleCount` articles.
+  nonisolated static func reassignMessage(sourceDisplayName: String, articleCount: Int) -> String {
+    let noun = articleCount == 1 ? "article" : "articles"
+    return
+      "All \(articleCount) \(noun) will be moved to the category you choose below. \u{201C}\(sourceDisplayName)\u{201D} will then be removed. This can't be undone."
+  }
+
+  private nonisolated static func trimmed(_ text: String) -> String {
+    text.trimmingCharacters(in: .whitespaces)
+  }
+
+  // MARK: - Categories
+
+  func createCategory(
+    name: String, description: String, folderLabel: String?, sortOrder: Int, onSuccess: @escaping () -> Void
+  ) {
+    let displayName = Self.trimmed(name)
+    let description = Self.trimmed(description)
+    let label = makeUniqueLabel(from: displayName, fallbackPrefix: "category")
+    let writer = writer
+    operation.submit(
+      failure: .create("category"),
+      work: {
+        try await writer.addCategory(
+          label: label, displayName: displayName, description: description, sortOrder: sortOrder,
+          folderLabel: folderLabel)
+      },
+      onSuccess: { onSuccess() }
+    )
+  }
+
+  /// Two writes when the folder changes. When the folder move fails after the
+  /// field update, the fields stay saved; a retry repeats both writes, and the
+  /// field update is idempotent.
+  func updateCategory(
+    label: String, name: String, description: String, currentFolderLabel: String?, folderLabel: String?,
+    sortOrder: Int, onSuccess: @escaping () -> Void
+  ) {
+    let displayName = Self.trimmed(name)
+    let description = Self.trimmed(description)
+    let movesFolder = currentFolderLabel != folderLabel
+    let writer = writer
+    operation.submit(
+      failure: .save("category"),
+      work: {
+        try await writer.updateCategoryFields(label: label, displayName: displayName, description: description)
+        if movesFolder {
+          try await writer.moveCategoryToFolder(label: label, folderLabel: folderLabel, sortOrder: sortOrder)
+        }
+      },
+      onSuccess: { onSuccess() }
+    )
+  }
+
+  /// Count the articles of the category first. With none, the category goes
+  /// at once and `onRemoved` runs, because there is nothing to confirm. With
+  /// some, `onArticlesFound` gets the count and the caller asks for a move
+  /// target. A failed count stops the removal: it is no evidence of zero.
+  func beginCategoryRemoval(
+    label: String, onRemoved: @escaping () -> Void, onArticlesFound: @escaping (Int) -> Void
+  ) {
+    let writer = writer
+    let operation = operation
+    operation.submit(
+      failure: .countArticles,
+      work: { try await writer.countEntries(primaryCategoryLabel: label) },
+      onSuccess: { count in
+        guard count == 0 else {
+          onArticlesFound(count)
+          return
+        }
+        operation.submit(
+          failure: .remove("category"),
+          work: { try await writer.deleteCategory(label: label) },
+          onSuccess: { onRemoved() }
+        )
+      }
+    )
+  }
+
+  /// Move every article of `label` to `targetLabel` and remove `label`, in one
+  /// commit. A typed reassign error shows its own text.
+  func removeCategory(
+    label: String, movingArticlesTo targetLabel: String, onFailure: @escaping () -> Void,
+    onSuccess: @escaping () -> Void
+  ) {
+    let writer = writer
+    operation.submit(
+      failure: { error in
+        guard let error = error as? CategoryReassignError else { return .remove("category") }
+        return TaxonomyEditFailure(title: "Couldn't remove category", message: error.localizedDescription)
+      },
+      work: { _ = try await writer.removeCategoryAndReassignArticles(label, to: targetLabel) },
+      onFailure: { onFailure() },
+      onSuccess: { onSuccess() }
+    )
+  }
+
+  /// `labels` is the current order of the categories in `folderLabel`.
+  func reorderCategories(_ labels: [String], inFolder folderLabel: String?, source: IndexSet, destination: Int) {
+    var ordered = labels
+    ordered.move(fromOffsets: source, toOffset: destination)
+    let writer = writer
+    operation.submit(
+      failure: .move("category"),
+      work: { try await writer.reorderCategories(inFolder: folderLabel, orderedLabels: ordered) }
+    )
+  }
+
+  func moveCategory(label: String, toFolder folderLabel: String?, sortOrder: Int) {
+    let writer = writer
+    operation.submit(
+      failure: .move("category"),
+      work: { try await writer.moveCategoryToFolder(label: label, folderLabel: folderLabel, sortOrder: sortOrder) }
+    )
+  }
+
+  // MARK: - Folders
+
+  func createFolder(name: String, sortOrder: Int, onSuccess: @escaping () -> Void) {
+    let displayName = Self.trimmed(name)
+    let label = makeUniqueLabel(from: displayName, fallbackPrefix: "folder")
+    let writer = writer
+    operation.submit(
+      failure: .create("folder"),
+      work: { try await writer.addFolder(label: label, displayName: displayName, sortOrder: sortOrder) },
+      onSuccess: { onSuccess() }
+    )
+  }
+
+  func renameFolder(label: String, name: String, onSuccess: @escaping () -> Void) {
+    let displayName = Self.trimmed(name)
+    let writer = writer
+    operation.submit(
+      failure: .save("folder"),
+      work: { try await writer.updateFolderFields(label: label, displayName: displayName) },
+      onSuccess: { onSuccess() }
+    )
+  }
+
+  /// The categories of the folder move to the root.
+  func removeFolder(label: String, onSuccess: @escaping () -> Void) {
+    let writer = writer
+    operation.submit(
+      failure: .remove("folder"),
+      work: { try await writer.deleteFolder(label: label) },
+      onSuccess: { onSuccess() }
+    )
+  }
+
+  /// `labels` is the current folder order.
+  func reorderFolders(_ labels: [String], source: IndexSet, destination: Int) {
+    var ordered = labels
+    ordered.move(fromOffsets: source, toOffset: destination)
+    saveFolderOrder(ordered)
+  }
+
+  /// Store `orderedLabels` as the folder order.
+  func saveFolderOrder(_ orderedLabels: [String], onSuccess: @escaping () -> Void = {}) {
+    let writer = writer
+    operation.submit(
+      failure: .move("folder"),
+      work: { try await writer.reorderFolders(orderedLabels: orderedLabels) },
+      onSuccess: { onSuccess() }
+    )
+  }
+}
