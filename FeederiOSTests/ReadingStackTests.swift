@@ -65,7 +65,7 @@ struct ReadingStackTests {
     engine.attachWriter(writer)
     let path: [ReadingRoute] = [.scope(.allArticles), .article(open)]
 
-    let deleted = await engine.purgeExpiredEntries(keeping: [], now: now)
+    let deleted = await engine.purgeExpiredEntries(keeping: [])
 
     #expect(ReadingPath.closingArticle(path, deleted: deleted) == [.scope(.allArticles)])
     #expect(engine.isDeletedEntry(open))

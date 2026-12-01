@@ -45,7 +45,7 @@ struct RetentionPurgeTests {
     let expired = try #require(try await writer.fetchEntrySnapshot(feedbinEntryID: 1))
     let version = engine.lastPersistedPageVersion
 
-    let deleted = await engine.purgeExpiredEntries(keeping: [2], now: Self.now)
+    let deleted = await engine.purgeExpiredEntries(keeping: [2])
 
     #expect(deleted == [expired.persistentModelID])
     #expect(try await writer.fetchEntrySnapshot(feedbinEntryID: 1) == nil)
@@ -63,7 +63,7 @@ struct RetentionPurgeTests {
     let engine = makeEngine(writer: writer)
     let version = engine.lastPersistedPageVersion
 
-    let deleted = await engine.purgeExpiredEntries(keeping: [1, 2], now: Self.now)
+    let deleted = await engine.purgeExpiredEntries(keeping: [1, 2])
 
     #expect(deleted.isEmpty)
     #expect(engine.lastPersistedPageVersion == version)
