@@ -87,16 +87,10 @@ struct FeederApp: App {
     HeadlessMode.isEnabled(in: environment)
   }
 
-  /// False for exactly the launches that `ContentView.bootLaunchMode()` boots.
-  nonisolated static func usesFeedbinAccount(in environment: [String: String]) -> Bool {
-    !HeadlessMode.isEnabled(in: environment)
-      && environment["XCODE_RUNNING_FOR_PREVIEWS"] != "1"
-  }
-
   static func makeSyncEngine(environment: [String: String]) -> SyncEngine {
     let store: any FeedbinCredentialStore =
       usesInMemoryStores(in: environment) ? MemoryFeedbinCredentialStore() : KeychainFeedbinCredentialStore()
-    guard usesFeedbinAccount(in: environment) else {
+    guard HeadlessMode.usesFeedbinAccount(in: environment) else {
       return SyncEngine(credentialStore: store, account: .unused) { _ in InertFeedbinClient() }
     }
     return SyncEngine(credentialStore: store)

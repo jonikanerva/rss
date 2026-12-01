@@ -26,4 +26,10 @@ nonisolated enum HeadlessMode {
   static func isEnabled(in environment: [String: String]) -> Bool {
     environment["FEEDER_HEADLESS"] == "1"
   }
+
+  /// False for exactly the launches that `ContentView.bootLaunchMode()` boots.
+  static func usesFeedbinAccount(in environment: [String: String]) -> Bool {
+    !isEnabled(in: environment)
+      && environment["XCODE_RUNNING_FOR_PREVIEWS"] != "1"
+  }
 }

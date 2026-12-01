@@ -35,7 +35,7 @@ struct LaunchGateTests {
     ["XCODE_RUNNING_FOR_PREVIEWS": "1"],
   ])
   func headlessAndPreviewsUseNoAccount(environment: [String: String]) {
-    #expect(!FeederApp.usesFeedbinAccount(in: environment))
+    #expect(!HeadlessMode.usesFeedbinAccount(in: environment))
   }
 
   @Test(arguments: [
@@ -44,7 +44,7 @@ struct LaunchGateTests {
     ["XCTestConfigurationFilePath": "/x"],
   ])
   func everyOtherLaunchUsesAnAccount(environment: [String: String]) {
-    #expect(FeederApp.usesFeedbinAccount(in: environment))
+    #expect(HeadlessMode.usesFeedbinAccount(in: environment))
   }
 
   // MARK: - One engine per launch mode
