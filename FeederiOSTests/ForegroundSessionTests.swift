@@ -94,7 +94,10 @@ struct ForegroundSessionTests {
     let session = ForegroundSession(syncEngine: engine, periodicSync: periodicSync.control)
 
     session.sceneChanged(to: .active)
-    try await waitUntil("the first routine pulls the unread IDs") { await client.unreadIDsCallCount == 1 }
+    // A call during a routine joins that routine, so this waits until the
+    // first routine ends.
+    await session.refreshReadState()
+    #expect(await client.unreadIDsCallCount == 1)
     session.sceneChanged(to: .inactive)
     session.sceneChanged(to: .active)
 
