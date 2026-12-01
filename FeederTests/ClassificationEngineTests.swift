@@ -39,9 +39,9 @@ struct ClassificationEngineTests {
     return (engine, writer, provider)
   }
 
-  /// Waits at most two seconds for the engine's classification task to end.
-  /// On a timeout `waitUntil` records an issue, and the cancelled waiter
-  /// cancels the task, so a regression fails fast and cannot hang the run.
+  /// Waits at most `asyncTestWaitLimit` for the engine's classification task
+  /// to end. On a timeout `waitUntil` records an issue, and the cancelled waiter
+  /// cancels the task, so a regression fails and cannot hang the run.
   private func waitForClassificationTaskEnd(_ engine: ClassificationEngine) async throws {
     let ended = AtomicFlag()
     let waiter = Task {
@@ -129,10 +129,9 @@ struct ClassificationEngineTests {
     let (engine, writer, provider) = try await makeEngineAndWriter()
     try await seedEntries(writer, count: 10)
 
-    // The per-call delay keeps the whole batch far longer than the point where
-    // the test cancels, so the runner reaches its cancellation check with time
-    // to spare.
-    await provider.configureDelay(.milliseconds(100))
+    // The hold keeps the first call in flight until the stop cancels it, so the
+    // runner reaches its cancellation check before the batch can end.
+    await provider.configureHold(true)
 
     engine.startContinuousClassification(writer: writer)
 
@@ -286,9 +285,9 @@ struct ClassificationEngineTests {
     try await seedEntries(writer, count: 3)
 
     let provider = FakeClassificationProvider()
-    // The per-call delay keeps the first chunk in flight long enough for the
-    // mid-drain insert to land before the boundary re-count.
-    await provider.configureDelay(.milliseconds(80))
+    // The hold keeps the first chunk in flight until the mid-drain insert has
+    // landed, so the insert comes before the boundary re-count.
+    await provider.configureHold(true)
 
     let recorder = SnapshotRecorder()
     let runner = ClassificationRunner(
@@ -309,6 +308,7 @@ struct ClassificationEngineTests {
       try FeedbinFixtures.entry(id: 2002, title: "Late B"),
     ]
     _ = try await writer.persistEntries(extra, unreadIDs: Set([2001, 2002]))
+    await provider.configureHold(false)
 
     _ = await drain.value
 
