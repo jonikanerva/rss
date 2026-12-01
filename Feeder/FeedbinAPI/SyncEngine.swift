@@ -257,8 +257,8 @@ final class SyncEngine {
   private(set) var lastSyncChangedEntryCount: Int = 0
 
   /// Monotonic counter bumped after each persisted page, after a read-state
-  /// update that changed rows, and after an account switch deletes the
-  /// previous account's rows. `TimelineState` routes a deferred article-list
+  /// update that changed rows, after an account switch deletes the previous
+  /// account's rows, and after a retention purge deletes rows. `TimelineState` routes a deferred article-list
   /// refresh from it, also when the sync fails or is cancelled later. Additive
   /// to the terminal `lastSyncChangedEntryCount` signal, never a replacement.
   private(set) var lastPersistedPageVersion: Int = 0
@@ -383,9 +383,9 @@ final class SyncEngine {
   /// delete commits.
   @ObservationIgnored
   private var accountSwitchResetsByWindow: [UUID: AccountSwitchWindowCallbacks] = [:]
-  /// The entries that an account switch deleted in this launch. A list can
-  /// still show their rows until it refreshes, and a live model of a deleted
-  /// row must not be read.
+  /// The entries that an account switch or a retention purge deleted in this
+  /// launch. A list can still show their rows until it refreshes, and a live
+  /// model of a deleted row must not be read.
   @ObservationIgnored
   private var deletedEntryModelIDs: Set<PersistentIdentifier> = []
   /// Changes at each account switch, so work that started before a switch can
@@ -454,8 +454,8 @@ final class SyncEngine {
       beforeDelete: beforeDelete, afterDelete: afterDelete)
   }
 
-  /// True for an entry that an account switch deleted. Do not resolve or read
-  /// its model.
+  /// True for an entry that an account switch or a retention purge deleted.
+  /// Do not resolve or read its model.
   func isDeletedEntry(_ id: PersistentIdentifier) -> Bool {
     deletedEntryModelIDs.contains(id)
   }
@@ -1205,6 +1205,30 @@ final class SyncEngine {
       // `sync()`. A cancelled backfill starts none.
       if !Task.isCancelled { startExtractedContentFetch() }
     }
+  }
+
+  // MARK: - Retention
+
+  /// Delete the entries older than the retention ceiling (`maxRetentionAge`),
+  /// except `kept`. In the same main-actor step, the deleted entries join the
+  /// `isDeletedEntry(_:)` guard and the article lists get a refresh signal,
+  /// because a list can still show their rows. Returns the deleted model IDs:
+  /// a caller closes an article whose model is among them.
+  @discardableResult
+  func purgeExpiredEntries(keeping kept: Set<Int>, now: Date = .now) async -> Set<PersistentIdentifier> {
+    guard let writer else { return [] }
+    let days = Int(maxRetentionAge / 86_400)
+    let outcome: PurgeOutcome
+    do {
+      outcome = try await writer.purgeEntriesOlderThan(days, now: now, keeping: kept)
+    } catch {
+      logger.error("Purge failed: \(error.localizedDescription)")
+      return []
+    }
+    guard outcome.purgedCount > 0 else { return [] }
+    deletedEntryModelIDs.formUnion(outcome.entryModelIDs)
+    lastPersistedPageVersion &+= 1
+    return outcome.entryModelIDs
   }
 
   // MARK: - Preview / test seam

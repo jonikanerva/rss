@@ -29,14 +29,20 @@ struct ArticleReaderView: View {
   let onToggleRead: () -> Void
   @State
   private var mode: ArticleReaderMode
+  private let rendersWebArticle: Bool
   @Environment(\.openURL)
   private var openURL
 
-  /// `mode` seeds the previews of the native reader.
-  init(entry: Entry, isRead: Bool, onToggleRead: @escaping () -> Void, mode: ArticleReaderMode = .web) {
+  /// `mode` seeds the previews of the native reader. `rendersWebArticle` false
+  /// keeps the web reader at its spinner, for its preview.
+  init(
+    entry: Entry, isRead: Bool, onToggleRead: @escaping () -> Void, mode: ArticleReaderMode = .web,
+    rendersWebArticle: Bool = true
+  ) {
     self.entry = entry
     self.isRead = isRead
     self.onToggleRead = onToggleRead
+    self.rendersWebArticle = rendersWebArticle
     _mode = State(initialValue: mode)
   }
 
@@ -44,7 +50,7 @@ struct ArticleReaderView: View {
     Group {
       switch mode {
       case .web:
-        ArticleWebReaderContainer(entry: entry)
+        ArticleWebReaderContainer(entry: entry, rendersArticle: rendersWebArticle)
       case .native:
         ArticleNativeReader(entry: entry)
       }
@@ -86,6 +92,7 @@ struct ArticleReaderView: View {
 /// size renders the HTML again at the new scale.
 private struct ArticleWebReaderContainer: View {
   let entry: Entry
+  let rendersArticle: Bool
   @Environment(\.dynamicTypeSize)
   private var dynamicTypeSize
   @State
@@ -107,6 +114,7 @@ private struct ArticleWebReaderContainer: View {
       }
     }
     .task(id: "\(entry.feedbinEntryID)|\(dynamicTypeSize)") {
+      guard rendersArticle else { return }
       let html = await renderHTML(scaleFactor: articleWebScale(for: dynamicTypeSize))
       guard !Task.isCancelled else { return }
       renderedHTML = html
@@ -225,7 +233,9 @@ private struct ArticleNativeReader: View {
 // MARK: - Previews
 
 @MainActor
-private func readerPreview(content: String, isRead: Bool = false, mode: ArticleReaderMode = .web) -> some View {
+private func readerPreview(
+  content: String, isRead: Bool = false, mode: ArticleReaderMode = .web, rendersWebArticle: Bool = true
+) -> some View {
   let container = PreviewSupport.makeContainer()
   let feed = Feed(
     feedbinSubscriptionID: 1, feedbinFeedID: 1, title: "The Verge", feedURL: "https://theverge.com/rss",
@@ -240,7 +250,8 @@ private func readerPreview(content: String, isRead: Bool = false, mode: ArticleR
   entry.plainText = "Apple today announced a new chip."
   container.mainContext.insert(entry)
   return NavigationStack {
-    ArticleReaderView(entry: entry, isRead: isRead, onToggleRead: {}, mode: mode)
+    ArticleReaderView(
+      entry: entry, isRead: isRead, onToggleRead: {}, mode: mode, rendersWebArticle: rendersWebArticle)
   }
   .modelContainer(container)
 }
@@ -254,6 +265,10 @@ private let readerPreviewHTML = """
 
 #Preview("Reader - Web") {
   readerPreview(content: readerPreviewHTML)
+}
+
+#Preview("Reader - Web, Rendering") {
+  readerPreview(content: readerPreviewHTML, rendersWebArticle: false)
 }
 
 #Preview("Reader - Web, Read, Largest Text") {

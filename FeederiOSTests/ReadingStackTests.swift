@@ -33,6 +33,45 @@ struct ReadingStackTests {
     #expect(ReadingPath.closingArticle([.scope(.allArticles)]) == [.scope(.allArticles)])
   }
 
+  /// An article that the user opened while the purge ran is not in the kept
+  /// set, so the purge can delete it; the stack then closes it.
+  @Test("A purge that deleted the open article closes it, and only then")
+  func purgeClosesOnlyADeletedArticle() {
+    let ids = PreviewSupport.mintEntryIdentifiers(count: 2)
+    let path: [ReadingRoute] = [.scope(.allArticles), .article(ids[0])]
+
+    #expect(ReadingPath.closingArticle(path, deleted: [ids[0]]) == [.scope(.allArticles)])
+    #expect(ReadingPath.closingArticle(path, deleted: [ids[1]]) == path)
+    #expect(ReadingPath.closingArticle(path, deleted: []) == path)
+    #expect(ReadingPath.closingArticle([.scope(.allArticles)], deleted: [ids[0]]) == [.scope(.allArticles)])
+  }
+
+  /// The purge of the reading stack with the real engine and store: the
+  /// expired article that the user opened during the purge closes, and its row
+  /// opens nothing.
+  @Test("A purge of the open article closes it and guards its row")
+  func purgeOfTheOpenArticleClosesIt() async throws {
+    let now = Date(timeIntervalSince1970: 1_700_000_000)
+    let defaults = try IsolatedDefaults("ReadingStackPurge")
+    let writer = try await DataWriterTestSupport.makeWriter()
+    try await writer.syncFeeds([try FeedbinFixtures.subscription(id: 1, feedId: 100)])
+    let expired = try FeedbinFixtures.entry(
+      id: 1, feedId: 100, published: formatDateForFeedbin(now.addingTimeInterval(-40 * 86_400)))
+    _ = try await writer.persistEntries([expired], unreadIDs: [1])
+    let open = try #require(try await writer.fetchEntrySnapshot(feedbinEntryID: 1)).persistentModelID
+    let engine = SyncEngine(
+      defaults: defaults.defaults, credentialStore: MemoryFeedbinCredentialStore(), account: .unused,
+      makeClient: { _ in InertFeedbinClient() }, now: { now })
+    engine.attachWriter(writer)
+    let path: [ReadingRoute] = [.scope(.allArticles), .article(open)]
+
+    let deleted = await engine.purgeExpiredEntries(keeping: [], now: now)
+
+    #expect(ReadingPath.closingArticle(path, deleted: deleted) == [.scope(.allArticles)])
+    #expect(engine.isDeletedEntry(open))
+    withExtendedLifetime(defaults) {}
+  }
+
   // MARK: - Web reader
 
   /// A long-press link preview would show the link destination inside the

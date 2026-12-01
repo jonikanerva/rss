@@ -7,8 +7,6 @@ import SwiftUI
 /// account, such as the headless test host.
 struct AccountGate: View {
   let store: StoreActors
-  /// Runs in a task that this view owns, after each start of the periodic sync.
-  let startSession: () async -> Void
   @Environment(SyncEngine.self)
   private var syncEngine
   @Environment(ForegroundSession.self)
@@ -19,10 +17,6 @@ struct AccountGate: View {
   var body: some View {
     content
       .task { await syncEngine.loadAccountAtLaunch() }
-      .task(id: session.sessionStartCount) {
-        guard session.sessionStartCount > 0 else { return }
-        await startSession()
-      }
       .onChange(of: scenePhase, initial: true) { session.sceneChanged(to: scenePhase) }
       .onChange(of: syncEngine.account.isSignedIn) { session.signInChanged() }
   }
@@ -80,7 +74,7 @@ private struct AccountGatePreviewHost: View {
   var body: some View {
     Group {
       if let store {
-        AccountGate(store: store, startSession: {})
+        AccountGate(store: store)
       } else {
         ProgressView()
       }

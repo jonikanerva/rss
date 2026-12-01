@@ -34,4 +34,11 @@ nonisolated enum ReadingPath {
       return true
     }
   }
+
+  /// The path without its article when a purge deleted that article, so no
+  /// screen reads its model. Otherwise the path stays.
+  static func closingArticle(_ path: [ReadingRoute], deleted: Set<PersistentIdentifier>) -> [ReadingRoute] {
+    guard let article = article(in: path), deleted.contains(article) else { return path }
+    return closingArticle(path)
+  }
 }

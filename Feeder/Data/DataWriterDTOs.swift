@@ -131,10 +131,10 @@ nonisolated struct EntryListFetchResult: Sendable, Equatable {
     hasMore: false)
 }
 
-/// Result of `DataWriter.purgeEntriesOlderThan(_:now:)`, reported so the caller can
-/// log the retention cleanup.
+/// Result of `DataWriter.purgeEntriesOlderThan(_:now:keeping:)`.
 nonisolated struct PurgeOutcome: Sendable, Equatable {
   let purgedCount: Int
+  let entryModelIDs: Set<PersistentIdentifier>
 }
 
 /// Result of `DataWriter.deleteAccountData()`.

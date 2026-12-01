@@ -13,6 +13,8 @@ struct ReadingRootView: View {
   private var modelContext
   @Environment(\.scenePhase)
   private var scenePhase
+  @Environment(ForegroundSession.self)
+  private var session
   @Query(sort: \Folder.sortOrder)
   private var folders: [Folder]
   @Query(sort: \Category.sortOrder)
@@ -23,8 +25,8 @@ struct ReadingRootView: View {
   private var timeline: TimelineState
   @State
   private var path: [ReadingRoute] = []
-  /// The live model of the open article. Only the article change of `path`
-  /// and the account switch reset write it.
+  /// The live model of the open article. Only the article change of `path`,
+  /// the account switch reset, and the retention purge write it.
   @State
   private var selectedEntry: Entry?
   /// One filter for every list; it stays when the user goes back.
@@ -84,6 +86,13 @@ struct ReadingRootView: View {
     .sheet(isPresented: $isSignInPresented) {
       SignInSheet(isPresented: $isSignInPresented)
     }
+    .task(id: session.sessionStartCount) {
+      guard session.sessionStartCount > 0 else { return }
+      await purgeExpiredEntries()
+    }
+    // On the stack, not on a screen in it: a push must not run it. Only the
+    // account gate removes the stack.
+    .onDisappear { timeline.windowClosed() }
   }
 
   // MARK: - Destinations
@@ -108,7 +117,7 @@ struct ReadingRootView: View {
           isRead: timeline.isRead(feedbinEntryID: selectedEntry.feedbinEntryID, storeIsRead: selectedEntry.isRead),
           onToggleRead: { toggleRead(feedbinEntryID: selectedEntry.feedbinEntryID, storeIsRead: selectedEntry.isRead) })
       } else {
-        ContentUnavailableView("Article Unavailable", systemImage: "doc.text")
+        ArticleUnavailableView()
       }
     }
   }
@@ -151,8 +160,8 @@ struct ReadingRootView: View {
   }
 
   /// The single writer of `selectedEntry` for a path change. A row of an entry
-  /// that an account switch deleted can stay until the list refreshes; its
-  /// model must not be read.
+  /// that an account switch or a retention purge deleted can stay until the
+  /// list refreshes; its model must not be read.
   private func selectArticle(_ id: PersistentIdentifier?) {
     let entry = id.flatMap { syncEngine.isDeletedEntry($0) ? nil : modelContext.model(for: $0) as? Entry }
     selectedEntry = entry
@@ -161,10 +170,24 @@ struct ReadingRootView: View {
     }
   }
 
+  // MARK: - Retention
+
+  /// The purge of each start of the periodic sync. It keeps the open article.
+  /// An article that the user opened while the purge ran can be among the
+  /// deleted entries; it closes before any screen reads its model again.
+  private func purgeExpiredEntries() async {
+    let kept = selectedEntry.map { Set([$0.feedbinEntryID]) } ?? []
+    let deleted = await syncEngine.purgeExpiredEntries(keeping: kept)
+    let closed = ReadingPath.closingArticle(path, deleted: deleted)
+    guard closed != path else { return }
+    selectedEntry = nil
+    path = closed
+  }
+
   // MARK: - Read state
 
-  /// A row of a deleted entry belongs to the previous account, so its ID must
-  /// not reach the read queues.
+  /// A row of a deleted entry belongs to the previous account or left the
+  /// store, so its ID must not reach the read queues.
   private func toggleRowRead(_ row: EntryRowDTO) {
     guard !syncEngine.isDeletedEntry(row.persistentID) else { return }
     toggleRead(feedbinEntryID: row.feedbinEntryID, storeIsRead: row.isRead)
@@ -183,6 +206,13 @@ struct ReadingRootView: View {
     let plan = markAllReadPlan(
       for: target, currentSelection: ReadingPath.scope(in: path), snapshot: timeline.unreadSnapshot)
     timeline.markAllAsRead(plan)
+  }
+}
+
+/// The article route of an entry that the store no longer holds.
+struct ArticleUnavailableView: View {
+  var body: some View {
+    ContentUnavailableView("Article Unavailable", systemImage: "doc.text")
   }
 }
 
@@ -219,6 +249,12 @@ private struct SignInSheet: View {
 
 #Preview("Reading - Empty Store") {
   ReadingRootPreviewHost(seed: false)
+}
+
+#Preview("Article Unavailable") {
+  NavigationStack {
+    ArticleUnavailableView()
+  }
 }
 
 /// Builds the store actors for a preview container before the stack exists,

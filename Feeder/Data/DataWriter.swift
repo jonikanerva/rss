@@ -888,19 +888,22 @@ actor DataWriter: ModelActor {
   /// largest value the keep-days picker offers, so changing that setting never
   /// needs a refetch and recategorise round-trip. The cutoff counts back from
   /// `now`; production callers keep the default, and tests pass a fixed instant.
-  func purgeEntriesOlderThan(_ days: Int, now: Date = .now) throws -> PurgeOutcome {
+  /// The purge never deletes an entry in `kept`.
+  func purgeEntriesOlderThan(_ days: Int, now: Date = .now, keeping kept: Set<Int> = []) throws -> PurgeOutcome {
     dispatchPrecondition(condition: .notOnQueue(.main))
     let cutoff = now.addingTimeInterval(-Double(days) * 86_400)
+    let keptIDs = Array(kept)
     let descriptor = FetchDescriptor<Entry>(
-      predicate: #Predicate<Entry> { $0.publishedAt < cutoff }
+      predicate: #Predicate<Entry> { $0.publishedAt < cutoff && !keptIDs.contains($0.feedbinEntryID) }
     )
     let old = try modelContext.fetch(descriptor)
-    guard !old.isEmpty else { return PurgeOutcome(purgedCount: 0) }
+    guard !old.isEmpty else { return PurgeOutcome(purgedCount: 0, entryModelIDs: []) }
+    let entryModelIDs = Set(old.map(\.persistentModelID))
     for entry in old {
       modelContext.delete(entry)
     }
     try commit()
     Self.logger.info("Purged \(old.count) entries older than \(days) days")
-    return PurgeOutcome(purgedCount: old.count)
+    return PurgeOutcome(purgedCount: old.count, entryModelIDs: entryModelIDs)
   }
 }
