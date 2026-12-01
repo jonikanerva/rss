@@ -59,6 +59,13 @@ nonisolated private enum TidyTags {
   ]
 
   static let lists: Set<String> = ["ul", "ol", "dir", "menu"]
+
+  /// Elements that tidy reads as empty. libxml2 does not know some of them,
+  /// for example `wbr`, and nests the following content inside them.
+  static let void: Set<String> = [
+    "area", "base", "basefont", "br", "col", "embed", "hr", "img", "input", "isindex", "keygen", "link",
+    "meta", "param", "source", "spacer", "track", "wbr",
+  ]
 }
 
 /// The nodes that replace `element` in its parent.
@@ -83,15 +90,28 @@ nonisolated private func normalizedNodes(_ element: HTMLElement, isInPre: Bool) 
   }
   guard TidyTags.kept.contains(name) else { return children }
 
+  // Content that tidy places after the element instead of inside it.
+  var followingNodes: [HTMLNode] = []
+  if TidyTags.void.contains(name) {
+    followingNodes = children
+    children = []
+  }
   var normalizedName = element.name
   if TidyTags.lists.contains(name) {
     if children.contains(where: { $0.isElement(named: "li") }) {
       children = itemsWrappingLooseContent(children)
+      if name == "dir" || name == "menu" { normalizedName = "ul" }
     } else {
       normalizedName = "div"
     }
   } else {
     children = listsWrappingStrayItems(children)
+  }
+  if name == "p", let blockIndex = children.firstIndex(where: \.isParagraphEnding) {
+    // HTML ends an open `p` at a block element. libxml2 does not, when an
+    // HTML5 element that it does not know holds the block.
+    followingNodes = Array(children[blockIndex...])
+    children = Array(children[..<blockIndex])
   }
   if name == "br" || name == "hr" {
     // Tidy gives these elements a newline child, which `stringValue` reads.
@@ -102,14 +122,14 @@ nonisolated private func normalizedNodes(_ element: HTMLElement, isInPre: Bool) 
     attributes: tidyAttributes(element.attributes),
     children: children
   )
-  guard !isPre else { return [.element(normalized)] }
+  guard !isPre else { return [.element(normalized)] + followingNodes }
   if TidyTags.spaceMoving.contains(name) {
-    return movingEdgeSpaces(out: normalized, keepsLeadingSpace: true)
+    return movingEdgeSpaces(out: normalized, keepsLeadingSpace: true) + followingNodes
   }
   if TidyTags.trailingSpaceMoving.contains(name) {
-    return movingEdgeSpaces(out: normalized, keepsLeadingSpace: false)
+    return movingEdgeSpaces(out: normalized, keepsLeadingSpace: false) + followingNodes
   }
-  return [.element(normalized)]
+  return [.element(normalized)] + followingNodes
 }
 
 // MARK: - Whitespace
@@ -346,6 +366,13 @@ extension HTMLNode {
   nonisolated fileprivate func isElement(named name: String) -> Bool {
     guard case .element(let element) = self else { return false }
     return element.name.lowercased() == name
+  }
+
+  /// A block element, which ends an open `p`.
+  nonisolated fileprivate var isParagraphEnding: Bool {
+    guard case .element(let element) = self else { return false }
+    let name = element.name.lowercased()
+    return name != "br" && TidyTags.lineBreaking.contains(name)
   }
 
   nonisolated fileprivate var isEmptyText: Bool {
