@@ -1,13 +1,12 @@
 # STACK.md — Feeder (Swift 6 / SwiftUI / macOS)
 
-Policy revision: 2
-
 > Strict Swift 6 + SwiftUI macOS app. SwiftData persistence behind a background actor, Feedbin sync, on-device or user-chosen cloud classification. Apple frameworks only.
 
 ---
 
 ## 0. Project shape
 
+- **Change risk:** `DOCTRINE.md` (introduction) decides the risk class of each changed surface. High-class surfaces of this project: the stored data, schema, and migrations (`Feeder/Models/`, `Feeder/Data/`, with `DataWriter`, `DataReader`, `FeederMigrationPlan`, and `StoreRecovery`); secrets and the Feedbin account (`Feeder/KeychainHelper.swift`, the key stores, `Feeder/Feeder.entitlements`); private data that leaves the Mac and paid model calls (`Feeder/FeedbinAPI/`, the cloud providers in `Feeder/Classification/`, `Feeder/PrivacyInfo.xcprivacy`, the logging rules of § 8); the release path (`make install`, the signing and build settings in `Feeder.xcodeproj`); and the gates (`Makefile`, `Tools/UITestRunner/`, `.swift-format`, `.claude/settings.json`, `DOCTRINE.md`, `CLAUDE.md`, `AGENTS.md`, § 3, and § 14). Every other surface has the light class, for example a view in `Feeder/Views/`, a pure helper in `Feeder/Helpers/`, a preview, a test, or a document. A class does not waive a required check.
 - **Shape:** UI app (macOS / SwiftUI). Native Xcode project: `Feeder.xcodeproj`, with the JSON project configuration file `project.xcproj`.
 - **Critical execution path:** the main actor / UI thread (one display frame).
 - **Applicable states:** every user-visible surface handles awaiting-first-data (loading), success, empty, degraded, offline, error, and permission-blocked (when applicable), plus product-specific states from `VISION.md`.
@@ -106,9 +105,13 @@ Categorization runs without interruption when Feeder can heal a failure by itsel
 | `$TEST_CMD`      | `make test` (unit tests); `make test UNIT_TEST=FeederTests/<Suite>` runs one suite   |
 | `$VERIFY_CMD`    | `make test-all` (lint → build → unit tests → `verify:` line)                         |
 
-Name additional checks below. The `/project-manager` delivery flow runs the dependency freshness check before each task.
+Name additional checks below.
 
-- **Dependency freshness check:** run this read-only procedure on the current `main` before each delivery task, or once before an authorised batch. The task PR records the result: "no due update", the deps PR link, or a recorded gap. An unavailable check is a recorded gap, not a pass.
+- **Fast check:** `make light` (lint → build). Run it during development with the tests of the changed parts: `make test UNIT_TEST=FeederTests/<Suite>`, one suite per run. It needs no network. It does not replace `$VERIFY_CMD`.
+- **Tests that CI does not run:** Feeder has no remote CI (§ 14), so every check is local. The triggered gates in the table below stay required for the surface that triggers them.
+- **Sandbox:** `.claude/settings.json` runs the agent-run `make` targets (`lint`, `lint-fix`, `build`, `light`, `test`, `test-all`, `test-stress-tsan`) outside the Claude Code sandbox, with and without the `nice -n 19` prefix. The exclusion matches only a plain call of one target. A call with another prefix, a redirect, or a `cd` stays in the sandbox.
+- **Local services:** none. No command needs a database server, a container, or the network. The headless test host uses an in-memory store and no Keychain item.
+- **Dependency freshness check:** `DOCTRINE.md` P7 states when this check runs. Run this read-only procedure on the current `main`. The task PR records the result: "no due update", the deps PR link, or a recorded gap. An unavailable check is a recorded gap, not a pass.
   - **Xcode and SDK:** compare the installed Xcode release and its macOS SDK with the latest stable Xcode release. Do not adopt a prerelease, such as a beta or a release candidate. Report a newer stable Xcode to the owner, who installs it. A deps PR follows only when the new SDK needs a change in the repository.
   - **Swift packages:** none (§ 6). A future `Package.resolved` pin is compared with its latest upstream release.
   - **Vercel decision models:** read `GET https://ai-gateway.vercel.sh/v1/models`. This request needs no API key. Select the entries with the type `evaluation` and the `owned_by` value `typesafe-ai`, `microsoft`, or `openai`. Feeder keeps an unversioned ID, such as `typesafe-ai/jev`, so the check compares only the vendors without one. For such a vendor, an update is due when the list holds a decision model with a newer `released` value than the ID in `VercelDecisionModel`, or when the list no longer holds that ID. The check cannot see which version an unversioned ID serves. The owner reads `providerMetadata.gateway.routing.canonicalSlug` in a live response. A user who selected a replaced model keeps the same vendor after the update. Live classification with the new model is an owner check.
@@ -147,9 +150,8 @@ Hygiene for a new or changed test:
 
 | When | Who | Check |
 | ---- | --- | ----- |
-| Each commit | dev | `$FORMAT_CMD`, `$LINT_CMD`, `$BUILD_CMD` |
-| Each push | dev | `$VERIFY_CMD` once, on the committed tree to push. The hand-off quotes the `verify:` line and the pushed head. |
-| Review | qa | `$VERIFY_CMD` once per PR, last, on the head that qa passes, integrated with the current `main` in a linked worktree. No run in a FAIL round. |
+| Development | dev | `$FORMAT_CMD`, then `make light` and the suites of the changed parts, before the push for review. |
+| Each version to be merged | qa for a change with a high-class part (§ 0), otherwise the lead | `$VERIFY_CMD` once (`DOCTRINE.md` P6 and P9), last, on the head integrated with the current `main` in a linked worktree. No run in a FAIL round. The party quotes the `verify:` line and the head. |
 | Mutation check | dev | `make test UNIT_TEST=FeederTests/<Suite>`, one suite per run, in a detached worktree. |
 | A change to the `DataReader` or `DataWriter` container or executor (§ 14) | dev | `make test-stress-tsan` |
 | Focus trigger | owner | `make test-focus` |
@@ -157,7 +159,7 @@ Hygiene for a new or changed test:
 | Hot-path trigger (§ 4) | dev | The § 4 evidence, or "no new hot-path work" and the reason |
 | After-trace trigger | owner | An owner trace of the slow action after the fix (§ 4 → Owner trace) |
 
-`make test-all` ends with one stamp line: `verify: head=<sha> tree=clean|dirty result=<result> tests=<n>`. `tree=clean` means that HEAD did not move, and that `git status` showed no change and no untracked file at the start and at the end of the run. `tests` counts the passed tests. Only a `tree=clean` line with `result=Passed` is gate evidence. Its head is the PR head. For the review run, its head is the PR head or the local integration commit of the PR head and the current `main`. The lead compares the line with the pushed head before qa starts. `make test-all` refuses a `UNIT_TEST` selection.
+`make test-all` ends with one stamp line: `verify: head=<sha> tree=clean|dirty result=<result> tests=<n>`. `tree=clean` means that HEAD did not move, and that `git status` showed no change and no untracked file at the start and at the end of the run. `tests` counts the passed tests. Only a `tree=clean` line with `result=Passed` is gate evidence. Its head is the PR head. For the review run, its head is the PR head or the local integration commit of the PR head and the current `main`. The lead compares the line with the PR head before the hand-off. `make test-all` refuses a `UNIT_TEST` selection.
 
 A run with `UNIT_TEST` or `UI_TEST` fails when fewer tests pass than there are selectors. The guard counts passed tests. The guard proves that a selector matched a test only when the run has one selector, or when each selector names one test method. A mutation check therefore selects one suite per run. A Swift Testing single-test selector can match no test, so select the suite. Use the suite type name, not the file name.
 
