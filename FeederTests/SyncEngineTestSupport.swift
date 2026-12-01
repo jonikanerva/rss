@@ -38,6 +38,8 @@ actor FakeFeedbinClient: FeedbinClientProtocol {
   var deleteUnreadEntriesError: Error?
   /// Thrown after the call enters `createUnreadEntriesCallLog`.
   var createUnreadEntriesError: Error?
+  /// IDs that a push sends but Feedbin leaves out of its answer.
+  var unappliedIDs: Set<Int> = []
 
   // MARK: Gates
 
@@ -48,6 +50,9 @@ actor FakeFeedbinClient: FeedbinClientProtocol {
   /// While set, `deleteUnreadEntries` logs the call and then waits until the
   /// gate opens.
   private var deleteUnreadEntriesGate: AsyncGate?
+  /// While set, `createUnreadEntries` logs the call and then waits until the
+  /// gate opens.
+  private var createUnreadEntriesGate: AsyncGate?
   /// While set, the page stream bumps `fetchEntryPagesCallCount` and then waits
   /// until the gate opens before it yields a page.
   private var entryPagesGate: AsyncGate?
@@ -79,12 +84,16 @@ actor FakeFeedbinClient: FeedbinClientProtocol {
   var fetchEntryPagesSinceLog: [Date?] = []
   /// Bumped when `fetchUnreadEntryIDs()` is entered, before any gate wait.
   var unreadIDsCallCount: Int = 0
+  /// Bumped when `fetchSubscriptions()` is entered: the first request of a
+  /// sync.
+  var fetchSubscriptionsCallCount: Int = 0
   /// Bumped when `verifyCredentials()` is entered, before any gate wait.
   var verifyCallCount: Int = 0
 
   // MARK: - FeedbinClientProtocol
 
   func fetchSubscriptions() async throws -> [FeedbinSubscription] {
+    fetchSubscriptionsCallCount += 1
     if let error = subscriptionsError { throw error }
     return subscriptionsResponse
   }
@@ -102,15 +111,18 @@ actor FakeFeedbinClient: FeedbinClientProtocol {
     return unreadIDsResponse
   }
 
-  func deleteUnreadEntries(_ ids: [Int]) async throws {
+  func deleteUnreadEntries(_ ids: [Int]) async throws -> [Int] {
     deleteUnreadEntriesCallLog.append(ids)
     if let deleteUnreadEntriesGate { await deleteUnreadEntriesGate.wait() }
     if let deleteUnreadEntriesError { throw deleteUnreadEntriesError }
+    return ids.filter { !unappliedIDs.contains($0) }
   }
 
-  func createUnreadEntries(_ ids: [Int]) async throws {
+  func createUnreadEntries(_ ids: [Int]) async throws -> [Int] {
     createUnreadEntriesCallLog.append(ids)
+    if let createUnreadEntriesGate { await createUnreadEntriesGate.wait() }
     if let createUnreadEntriesError { throw createUnreadEntriesError }
+    return ids.filter { !unappliedIDs.contains($0) }
   }
 
   func verifyCredentials() async throws -> Bool {
@@ -165,6 +177,8 @@ actor FakeFeedbinClient: FeedbinClientProtocol {
   func setDeleteUnreadEntriesError(_ value: Error?) { deleteUnreadEntriesError = value }
   func holdDeleteUnreadEntries(until gate: AsyncGate) { deleteUnreadEntriesGate = gate }
   func setCreateUnreadEntriesError(_ value: Error?) { createUnreadEntriesError = value }
+  func holdCreateUnreadEntries(until gate: AsyncGate) { createUnreadEntriesGate = gate }
+  func setUnappliedIDs(_ value: Set<Int>) { unappliedIDs = value }
   func holdEntryPages(until gate: AsyncGate) { entryPagesGate = gate }
   func holdLaterEntryPages(until gate: AsyncGate) { laterEntryPagesGate = gate }
   func setDefaultExtractedContentResult(_ value: Result<String, ExtractedContentFailure>) {
@@ -194,6 +208,95 @@ actor FakeFeedbinClient: FeedbinClientProtocol {
         return [FeedbinFixtures.entriesPage(created.sorted { $0.createdAt > $1.createdAt })]
       } ?? entryPagesResponse
     return (pages, entryPagesGate, laterEntryPagesGate, entryPagesError)
+  }
+}
+
+// MARK: - Stored read-state queues
+
+/// The IDs that `SyncEngine` stores under `key`.
+nonisolated func storedIDs(_ key: String, in defaults: UserDefaults) -> Set<Int> {
+  Set(defaults.array(forKey: key) as? [Int] ?? [])
+}
+
+/// Reads the stored queues from a `waitUntil` condition, which cannot capture
+/// a `UserDefaults`.
+@MainActor
+final class StoredReadQueues {
+  private let defaults: UserDefaults
+
+  init(_ defaults: UserDefaults) {
+    self.defaults = defaults
+  }
+
+  var read: Set<Int> { storedIDs(pendingReadIDsUserDefaultsKey, in: defaults) }
+  var unread: Set<Int> { storedIDs(pendingUnreadIDsUserDefaultsKey, in: defaults) }
+}
+
+// MARK: - Read-push timer
+
+/// The read-push timer of a test engine. Each sleep records its delay and
+/// waits until `fire()`. A sleep whose task was cancelled throws after that.
+actor ManualSleep {
+  private(set) var delays: [Duration] = []
+  private var gate = AsyncGate()
+
+  func sleep(_ duration: Duration) async throws {
+    delays.append(duration)
+    let gate = gate
+    await gate.wait()
+    try Task.checkCancellation()
+  }
+
+  func fire() {
+    gate.open()
+    gate = AsyncGate()
+  }
+}
+
+// MARK: - Shared Feedbin account
+
+/// The unread list of one Feedbin account that several clients share, as two
+/// devices share one account.
+actor FakeFeedbinAccount {
+  private(set) var unreadIDs: Set<Int>
+
+  init(unreadIDs: Set<Int>) {
+    self.unreadIDs = unreadIDs
+  }
+
+  func markRead(_ ids: [Int]) -> [Int] {
+    unreadIDs.subtract(ids)
+    return ids
+  }
+
+  func markUnread(_ ids: [Int]) -> [Int] {
+    unreadIDs.formUnion(ids)
+    return ids
+  }
+}
+
+/// A client of one device on a `FakeFeedbinAccount`. It serves only the
+/// read-state calls; the other calls return no data.
+actor SharedAccountFeedbinClient: FeedbinClientProtocol {
+  private let account: FakeFeedbinAccount
+
+  init(account: FakeFeedbinAccount) {
+    self.account = account
+  }
+
+  func fetchSubscriptions() async throws -> [FeedbinSubscription] { [] }
+  func fetchIcons() async throws -> [FeedbinIcon] { [] }
+  func fetchUnreadEntryIDs() async throws -> [Int] { Array(await account.unreadIDs) }
+  func deleteUnreadEntries(_ ids: [Int]) async throws -> [Int] { await account.markRead(ids) }
+  func createUnreadEntries(_ ids: [Int]) async throws -> [Int] { await account.markUnread(ids) }
+  func verifyCredentials() async throws -> Bool { true }
+
+  func fetchExtractedContent(from extractedContentURL: String) async throws(ExtractedContentFailure) -> String {
+    throw .noContent
+  }
+
+  nonisolated func fetchAllEntryPages(since: Date?) -> AsyncThrowingStream<FeedbinEntriesPage, Error> {
+    AsyncThrowingStream { $0.finish() }
   }
 }
 

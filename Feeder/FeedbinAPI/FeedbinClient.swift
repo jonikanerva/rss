@@ -108,32 +108,42 @@ actor FeedbinClient {
   }
 
   /// Mark entries as read on Feedbin by removing them from the unread list.
-  /// DELETE /v2/unread_entries.json — max 1000 IDs per request.
-  func deleteUnreadEntries(_ ids: [Int]) async throws {
-    try await sendUnreadEntries(ids, method: "DELETE")
-    FeedbinClient.logger.info("Pushed \(ids.count) read entries to Feedbin")
+  /// DELETE /v2/unread_entries.json — max 1000 IDs per request. Returns the
+  /// IDs that Feedbin reports as marked read.
+  func deleteUnreadEntries(_ ids: [Int]) async throws -> [Int] {
+    let applied = try await sendUnreadEntries(ids, method: "DELETE")
+    FeedbinClient.logger.info("Pushed \(ids.count) read entries to Feedbin, applied \(applied.count)")
+    return applied
   }
 
   /// Mark entries as unread on Feedbin by adding them to the unread list.
-  /// POST /v2/unread_entries.json — max 1000 IDs per request.
-  func createUnreadEntries(_ ids: [Int]) async throws {
-    try await sendUnreadEntries(ids, method: "POST")
-    FeedbinClient.logger.info("Pushed \(ids.count) unread entries to Feedbin")
+  /// POST /v2/unread_entries.json — max 1000 IDs per request. Returns the IDs
+  /// that Feedbin reports as marked unread: Feedbin leaves out an entry of a
+  /// feed that the account no longer reaches.
+  func createUnreadEntries(_ ids: [Int]) async throws -> [Int] {
+    let applied = try await sendUnreadEntries(ids, method: "POST")
+    FeedbinClient.logger.info("Pushed \(ids.count) unread entries to Feedbin, applied \(applied.count)")
+    return applied
   }
 
-  private func sendUnreadEntries(_ ids: [Int], method: String) async throws {
-    guard !ids.isEmpty else { return }
+  /// A response body that is not a list of IDs throws, so the caller keeps
+  /// every ID of the call queued.
+  private func sendUnreadEntries(_ ids: [Int], method: String) async throws -> [Int] {
+    guard !ids.isEmpty else { return [] }
     var request = try apiRequest(path: "unread_entries.json")
     request.httpMethod = method
     request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
     let batches = stride(from: 0, to: ids.count, by: 1000).map {
       Array(ids[$0..<min($0 + 1000, ids.count)])
     }
+    var applied: [Int] = []
     for batch in batches {
       request.httpBody = try JSONSerialization.data(withJSONObject: ["unread_entries": batch])
-      let (_, response) = try await send(request)
+      let (data, response) = try await send(request)
       try checkResponse(response)
+      applied += try decoder.decode([Int].self, from: data)
     }
+    return applied
   }
 
   // MARK: - Entries

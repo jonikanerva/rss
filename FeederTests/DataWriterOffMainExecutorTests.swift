@@ -46,4 +46,15 @@ struct DataWriterOffMainExecutorTests {
 
     try await writer.markEntriesUnread(feedbinEntryIDs: [1])
   }
+
+  /// The read-state routine runs this write at each app activation.
+  @Test
+  func readStateUpdateRunsOffMainWhenAwaitedFromMainActor() async throws {
+    let container = try DataWriterTestSupport.makeInMemoryContainer()
+    let writer = await DataWriter.makeDetached(
+      modelContainer: container, defaultsFlagStore: InMemoryFlagStore())
+
+    let flips = try await writer.updateReadState(unreadIDs: [], queuedReadIDs: [], queuedUnreadIDs: [], heldIDs: [])
+    #expect(flips == 0)
+  }
 }

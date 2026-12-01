@@ -250,9 +250,10 @@ struct FeederApp: App {
 
 // MARK: - App delegate
 
-/// The app's `NSApplicationDelegate`. At activation it lets the classification
-/// engine end a loop wait. At quit it queues each pending read that this launch
-/// has not queued yet. It adds no UI and never calls `exit()`.
+/// The app's `NSApplicationDelegate`. At activation it starts the read-state
+/// routine and lets the classification engine end a loop wait. At quit it
+/// records the reads that no window wrote to the store yet. It adds no UI and
+/// never calls `exit()`.
 final class FeederAppDelegate: NSObject, NSApplicationDelegate {
   /// `FeederApp` owns the engines and sets these references in its bootstrap.
   weak var syncEngine: SyncEngine?
@@ -269,6 +270,7 @@ final class FeederAppDelegate: NSObject, NSApplicationDelegate {
   // MARK: - Activation
 
   func applicationDidBecomeActive(_ notification: Notification) {
+    syncEngine?.refreshReadState()
     classificationEngine?.applicationDidBecomeActive()
   }
 
@@ -277,6 +279,6 @@ final class FeederAppDelegate: NSObject, NSApplicationDelegate {
   func applicationWillTerminate(_ notification: Notification) {
     // Keep this call synchronous: the process exits when this method returns,
     // so a Task or an actor hop started here can be lost (`STACK.md § 14`).
-    syncEngine?.queueRecordedPendingReads()
+    syncEngine?.recordUnflushedReads()
   }
 }

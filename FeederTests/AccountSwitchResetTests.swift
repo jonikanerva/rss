@@ -13,6 +13,8 @@ struct AccountSwitchResetTests {
 
   private let isolatedDefaults: IsolatedDefaults
   private var defaults: UserDefaults { isolatedDefaults.defaults }
+  /// The read-push timer never fires, so no test pushes by itself.
+  private let timer = ManualSleep()
 
   init() throws {
     isolatedDefaults = try IsolatedDefaults("AccountSwitchReset")
@@ -43,8 +45,10 @@ struct AccountSwitchResetTests {
     let factory = RecordingClientFactory { $0.username == Self.previous.username ? previousClient : nextClient }
     let store = MemoryFeedbinCredentialStore(credentials: Self.previous)
     let events = EventLog()
+    let timer = timer
     let engine = SyncEngine(
       defaults: defaults, credentialStore: store, account: account, makeClient: factory.make,
+      sleep: { try await timer.sleep($0) },
       deletePreviousAccountData: { writer in
         await MainActor.run { events.events.append("delete") }
         if deleteFails { throw DeleteFailure() }
@@ -89,6 +93,7 @@ struct AccountSwitchResetTests {
     engine.queueReadIDs([1])
     engine.queueUnreadIDs([3])
     engine.recordPendingReads([2], forWindow: UUID())
+    defaults.set([2], forKey: unflushedReadIDsUserDefaultsKey)
     let previousEntryModelIDs = try await fixture.writer.entryModelIDs()
 
     let saved = try await engine.saveAccount(username: Self.next.username, password: Self.next.password)
@@ -108,8 +113,8 @@ struct AccountSwitchResetTests {
     #expect(engine.entryCoverageCursor == nil)
     #expect(engine.isSyncing == false)
     #expect(engine.lastError == nil)
+    #expect(defaults.object(forKey: unflushedReadIDsUserDefaultsKey) == nil)
 
-    engine.queueRecordedPendingReads()
     engine.queueReadIDs([2])
     await engine.sync()
     #expect(await fixture.nextClient.deleteUnreadEntriesCallLog.isEmpty)

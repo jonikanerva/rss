@@ -82,4 +82,10 @@ nonisolated enum PerformanceSignpostName {
   static let accountReset: StaticString = "account-reset"
   /// The store write of a Mark as Unread on the writer actor.
   static let markUnread: StaticString = "mark-unread"
+  /// One read-state routine: the push, the unread-IDs request, and the store
+  /// write on the writer actor.
+  static let readStateRefresh: StaticString = "read-state-refresh"
+  /// The `UserDefaults` write of one accepted read or unread intent on the
+  /// main actor.
+  static let readIntentQueue: StaticString = "read-intent-queue"
 }
