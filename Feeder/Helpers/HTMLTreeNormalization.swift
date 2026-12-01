@@ -132,6 +132,39 @@ nonisolated private func normalizedNodes(_ element: HTMLElement, isInPre: Bool) 
   return [.element(normalized)] + followingNodes
 }
 
+// MARK: - Plain text
+
+/// A body with the text of `element` as one text node, for a tree too deep for
+/// the block walker. Leaves out script and style text and comments, and puts a
+/// space at the edges of each block element. Iterative.
+nonisolated func plainTextBody(of element: HTMLElement) -> HTMLElement {
+  enum Step {
+    case node(HTMLNode)
+    case blockEdge
+  }
+  var text = ""
+  var pending: [Step] = element.children.reversed().map { .node($0) }
+  while let step = pending.popLast() {
+    switch step {
+    case .blockEdge:
+      text += " "
+    case .node(.text(let value)):
+      text += value
+    case .node(.otherContent):
+      break
+    case .node(.element(let child)):
+      let name = child.name.lowercased()
+      guard name != "script", !TidyTags.removed.contains(name) else { continue }
+      let isBlock = TidyTags.lineBreaking.contains(name)
+      if isBlock { pending.append(.blockEdge) }
+      pending.append(contentsOf: child.children.reversed().map { .node($0) })
+      if isBlock { text += " " }
+    }
+  }
+  let collapsed = collapsedWhitespace(text).trimmingCharacters(in: .whitespaces)
+  return HTMLElement(name: "body", attributes: [:], children: collapsed.isEmpty ? [] : [.text(collapsed)])
+}
+
 // MARK: - Whitespace
 
 /// Collapse each run of ASCII whitespace into one space. Keep the scalar loop:

@@ -36,6 +36,10 @@ struct HTMLParserParityTests {
       libXMLBlocks: [.paragraph(text: "Before Deep paragraph After")],
       keepsWords: true
     ),
+    "nesting past the walker depth limit": KnownParityDivergence(
+      libXMLBlocks: [.paragraph(text: "Before café Deep link After")],
+      keepsWords: false
+    ),
     "input outside a form": KnownParityDivergence(
       libXMLBlocks: [.paragraph(text: "Caption"), .paragraph(text: "words"), .paragraph(text: "Para words")],
       keepsWords: true
