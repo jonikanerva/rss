@@ -44,8 +44,8 @@ nonisolated enum KeychainHelper {
 
   // MARK: - Writes
 
-  /// Fails with `errSecDuplicateItem` when the item exists. A new item gets a
-  /// default access list that trusts the current build.
+  /// Fails with `errSecDuplicateItem` when the item exists. On the Mac, a new
+  /// item gets a default access list that trusts the current build.
   static func add(
     key: String, value: String, accessibility: KeychainAccessibility = .platformDefault
   ) throws(KeychainError) {

@@ -1,0 +1,274 @@
+import SwiftData
+import SwiftUI
+
+/// The article list of one sidebar scope on the iPhone, newest first and
+/// grouped by day as on the Mac. `TimelineListModel` owns the loaded window;
+/// this view only starts its fetches and renders its rows.
+struct TimelineView: View {
+  let selection: SidebarSelection
+  let title: String
+  let query: TimelineQuery
+  /// A bump reads the loaded window again (`TimelineState.listVersion`).
+  let refreshVersion: Int
+  /// The open article keeps its row whatever the filter says.
+  let pinnedFeedbinEntryID: Int?
+  @Binding
+  var filter: ArticleFilter
+  let onToggleRead: (EntryRowDTO) -> Void
+  let onMarkAllRead: (SidebarSelection) -> Void
+  /// The unread rows of the loaded window changed.
+  let onRenderedUnreadChange: (Set<Int>) -> Void
+  let onSignInAgain: () -> Void
+
+  @Environment(SyncEngine.self)
+  private var syncEngine
+  @Environment(ForegroundSession.self)
+  private var session
+  @State
+  private var model: TimelineListModel
+  @State
+  private var isMarkAllReadConfirmationPresented = false
+
+  init(
+    selection: SidebarSelection, title: String, query: TimelineQuery, refreshVersion: Int,
+    pinnedFeedbinEntryID: Int?, filter: Binding<ArticleFilter>, reader: DataReader,
+    onToggleRead: @escaping (EntryRowDTO) -> Void, onMarkAllRead: @escaping (SidebarSelection) -> Void,
+    onRenderedUnreadChange: @escaping (Set<Int>) -> Void, onSignInAgain: @escaping () -> Void
+  ) {
+    self.selection = selection
+    self.title = title
+    self.query = query
+    self.refreshVersion = refreshVersion
+    self.pinnedFeedbinEntryID = pinnedFeedbinEntryID
+    _filter = filter
+    self.onToggleRead = onToggleRead
+    self.onMarkAllRead = onMarkAllRead
+    self.onRenderedUnreadChange = onRenderedUnreadChange
+    self.onSignInAgain = onSignInAgain
+    _model = State(initialValue: TimelineListModel(reader: reader))
+  }
+
+  var body: some View {
+    content
+      .navigationTitle(title)
+      .toolbar {
+        ToolbarItem(placement: .topBarTrailing) {
+          Button("Mark All as Read", systemImage: "checkmark.circle") {
+            isMarkAllReadConfirmationPresented = true
+          }
+          .disabled(filter == .read)
+        }
+        ToolbarItem(placement: .bottomBar) {
+          Picker("Filter", selection: $filter) {
+            ForEach(ArticleFilter.allCases, id: \.self) { filter in
+              Text(filter.rawValue).tag(filter)
+            }
+          }
+          .pickerStyle(.segmented)
+        }
+      }
+      .confirmationDialog("Mark All as Read", isPresented: $isMarkAllReadConfirmationPresented) {
+        Button("Mark All as Read") { onMarkAllRead(selection) }
+      } message: {
+        Text("The unread articles in this list become read.")
+      }
+      .task(id: query) {
+        model.pinnedFeedbinEntryID = pinnedFeedbinEntryID
+        await model.show(query, refreshVersion: refreshVersion)
+      }
+      .task(id: refreshVersion) {
+        model.pinnedFeedbinEntryID = pinnedFeedbinEntryID
+        await model.refresh(version: refreshVersion)
+      }
+      .onChange(of: model.renderedUnreadIDs, initial: true) { _, ids in
+        onRenderedUnreadChange(ids)
+      }
+  }
+
+  @ViewBuilder
+  private var content: some View {
+    switch displayState {
+    case .blank, .list:
+      List {
+        ForEach(model.sections) { section in
+          Section(section.label) {
+            ForEach(section.rows) { row in
+              ArticleRowLink(row: row, onToggleRead: onToggleRead)
+                .onAppear {
+                  if row.persistentID == model.appendTriggerID { model.requestAppend() }
+                }
+            }
+          }
+        }
+      }
+      .listStyle(.plain)
+      .refreshable { await pullToRefresh() }
+    case .authFailed, .offline, .error, .noArticles:
+      ScrollableUnavailableView {
+        TimelineUnavailableView(
+          state: displayState, emptyListMessage: emptyListMessage, onSignInAgain: onSignInAgain)
+      }
+      .refreshable { await pullToRefresh() }
+    }
+  }
+
+  /// Pull to refresh runs the read-state routine. A list whose fetch failed
+  /// also loads again.
+  private func pullToRefresh() async {
+    await session.refreshReadState()
+    if model.phase == .failed {
+      await model.show(query, refreshVersion: refreshVersion)
+    }
+  }
+
+  private var displayState: EntryListDisplayState {
+    entryListDisplayState(
+      phase: model.phase, hasSections: !model.sections.isEmpty, isAuthFailed: isAuthFailed,
+      isOffline: syncEngine.lastError?.isNetworkError == true)
+  }
+
+  private var isAuthFailed: Bool {
+    if case .authFailed = syncEngine.lastError { return true }
+    return false
+  }
+
+  private var emptyListMessage: String {
+    let place = selection == .allArticles ? "" : " in this category"
+    return filter == .unread ? "No unread articles\(place)." : "No read articles\(place)."
+  }
+}
+
+/// The article list states with no row: an expired sign-in, offline, a failed
+/// fetch, and a list with no article.
+private struct TimelineUnavailableView: View {
+  let state: EntryListDisplayState
+  let emptyListMessage: String
+  let onSignInAgain: () -> Void
+
+  var body: some View {
+    switch state {
+    case .authFailed:
+      ContentUnavailableView {
+        Label("Signed out of Feedbin", systemImage: "person.crop.circle.badge.exclamationmark")
+      } description: {
+        Text("Sign in again to resume syncing your feeds.")
+      } actions: {
+        Button("Sign In Again", action: onSignInAgain)
+          .buttonStyle(.borderedProminent)
+      }
+    case .offline:
+      ContentUnavailableView(
+        "Offline", systemImage: "wifi.slash",
+        description: Text("Connect to the internet to sync new articles."))
+    case .error:
+      ContentUnavailableView {
+        Label("Couldn't Load Articles", systemImage: "exclamationmark.triangle")
+      } description: {
+        Text("Pull down to try again.")
+      }
+    case .noArticles, .blank, .list:
+      ContentUnavailableView {
+        Label("No Articles", systemImage: "newspaper")
+      } description: {
+        Text(emptyListMessage)
+      }
+    }
+  }
+}
+
+// MARK: - Previews
+
+/// Builds the reader for a preview container before the list exists.
+private struct TimelinePreviewHost: View {
+  var seed = true
+  var filter: ArticleFilter = .unread
+  var syncEngine = SyncEngine.preview()
+  @State
+  private var container = PreviewSupport.makeContainer()
+  @State
+  private var reader: DataReader?
+  @State
+  private var selectedFilter: ArticleFilter = .unread
+
+  var body: some View {
+    NavigationStack {
+      if let reader {
+        TimelineView(
+          selection: .allArticles, title: "All Articles",
+          query: TimelineQuery(
+            scope: .all, showRead: selectedFilter == .read, cutoffDate: .distantPast, accountDataVersion: 0),
+          refreshVersion: 0, pinnedFeedbinEntryID: nil, filter: $selectedFilter, reader: reader,
+          onToggleRead: { _ in }, onMarkAllRead: { _ in }, onRenderedUnreadChange: { _ in }, onSignInAgain: {})
+      } else {
+        ProgressView()
+      }
+    }
+    .task {
+      selectedFilter = filter
+      if seed { seedRows(in: container.mainContext) }
+      reader = await DataReader.makeDetached(modelContainer: container)
+    }
+    .environment(syncEngine)
+    .environment(ForegroundSession(syncEngine: syncEngine))
+    .modelContainer(container)
+  }
+
+  private func seedRows(in context: ModelContext) {
+    let feed = Feed(
+      feedbinSubscriptionID: 1, feedbinFeedID: 1, title: "Preview Feed", feedURL: "https://preview.example.com/feed",
+      siteURL: "https://preview.example.com", createdAt: .now)
+    context.insert(feed)
+    for index in 1...6 {
+      let published = Date.now.addingTimeInterval(-Double(index) * 5_400)
+      let entry = Entry(
+        feedbinEntryID: index, title: "Article \(index) with a title that can wrap onto a second line",
+        author: "Bot", url: "https://preview.example.com/\(index)", content: "<p>Excerpt.</p>",
+        summary: "Excerpt", extractedContentURL: nil, publishedAt: published, createdAt: published)
+      entry.feed = feed
+      entry.isRead = index.isMultiple(of: 2)
+      entry.formattedPublishedTime = formatEntryTime(published)
+      entry.displayDomain = "preview.example.com"
+      entry.plainText = "A short excerpt that fits the summary lines of the row."
+      entry.summaryPlainText = "A short excerpt that fits the summary lines of the row."
+      context.insert(entry)
+    }
+    try? context.save()
+  }
+}
+
+@MainActor
+private func failedSyncEngine(_ error: SyncError) -> SyncEngine {
+  let engine = SyncEngine.preview()
+  engine.applyPreviewState(lastError: error)
+  return engine
+}
+
+#Preview("Timeline - Unread") {
+  TimelinePreviewHost()
+}
+
+#Preview("Timeline - Read") {
+  TimelinePreviewHost(filter: .read)
+}
+
+#Preview("Timeline - Largest Text") {
+  TimelinePreviewHost()
+    .dynamicTypeSize(.accessibility5)
+}
+
+#Preview("Timeline - No Articles") {
+  TimelinePreviewHost(seed: false)
+}
+
+#Preview("Timeline - Offline") {
+  TimelinePreviewHost(
+    seed: false, syncEngine: failedSyncEngine(.network("The Internet connection appears to be offline.")))
+}
+
+#Preview("Timeline - Signed Out") {
+  TimelinePreviewHost(seed: false, syncEngine: failedSyncEngine(.authFailed("Invalid Feedbin credentials")))
+}
+
+#Preview("Timeline - Couldn't Load") {
+  TimelineUnavailableView(state: .error, emptyListMessage: "", onSignInAgain: {})
+}

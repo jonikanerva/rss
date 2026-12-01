@@ -6,7 +6,7 @@ import Testing
 @testable import Feeder
 
 /// Pins the iPhone launch: the headless host store, the foreground sync rule,
-/// and the sync state that the signed-in screen shows.
+/// and the sync state that the scope list shows.
 @MainActor
 @Suite("iPhone launch")
 struct IOSLaunchTests {
@@ -86,5 +86,23 @@ struct IOSLaunchTests {
       isSyncing: false, fetchedCount: 0, totalToFetch: 0, lastError: nil, lastSyncDate: nil)
 
     #expect(display == .notSynced)
+  }
+
+  @Test(
+    arguments: [
+      (SyncStatusDisplay.syncing(fetched: 4, total: 10), "Fetching 4 of 10"),
+      (.syncing(fetched: 0, total: 0), "Syncing"),
+      (.failed(.authFailed("Invalid Feedbin credentials")), "Sign in expired"),
+      (.failed(.network("The Internet connection appears to be offline.")), "Offline"),
+      (.failed(.other("Feedbin returned an unexpected response.")), "Sync failed"),
+      (.notSynced, "Not synced yet"),
+    ])
+  func statusTextNamesTheState(display: SyncStatusDisplay, text: String) {
+    #expect(display.statusText == text)
+  }
+
+  @Test
+  func syncedStatusTextNamesTheUpdate() {
+    #expect(SyncStatusDisplay.synced(Self.lastSync).statusText.hasPrefix("Updated "))
   }
 }

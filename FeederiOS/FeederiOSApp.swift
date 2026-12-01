@@ -2,7 +2,7 @@ import SwiftData
 import SwiftUI
 
 /// The iPhone app. It opens its own store, signs in to Feedbin on this device,
-/// and syncs while its scene is active.
+/// syncs in the foreground, and shows the articles.
 @main
 struct FeederiOSApp: App {
   let storeConfiguration: ModelConfiguration
@@ -10,7 +10,9 @@ struct FeederiOSApp: App {
   @State
   private var storePhase: StorePhase
   @State
-  private var syncEngine = AppLaunch.makeSyncEngine(environment: ProcessInfo.processInfo.environment)
+  private var syncEngine: SyncEngine
+  @State
+  private var session: ForegroundSession
   @State
   private var bootstrapPhase: BootstrapPhase = .pending
   /// A new scene during `.pending` starts a new bootstrap task. This flag keeps
@@ -25,12 +27,16 @@ struct FeederiOSApp: App {
     // The `ModelContainer` open runs synchronously on MainActor, here and in
     // Start Over.
     _storePhase = State(initialValue: AppLaunch.openStore(configuration))
+    let engine = AppLaunch.makeSyncEngine(environment: ProcessInfo.processInfo.environment)
+    _syncEngine = State(initialValue: engine)
+    _session = State(initialValue: ForegroundSession(syncEngine: engine))
   }
 
   var body: some Scene {
     WindowGroup {
       storeGate
         .environment(syncEngine)
+        .environment(session)
         .defaultAppStorage(AppDefaults.current)
     }
   }
@@ -62,7 +68,7 @@ struct FeederiOSApp: App {
       ProgressView()
         .task { await runBootstrap(container: container) }
     case .ready(let store):
-      AccountGate(startSession: { await Self.purgeOldEntries(writer: store.writer) })
+      AccountGate(store: store, startSession: { await Self.purgeOldEntries(writer: store.writer) })
     case .failed(let message):
       BootstrapFailedScreen(message: message)
     }
