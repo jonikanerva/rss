@@ -9,8 +9,10 @@ import Testing
 @MainActor
 @Suite("libxml2 HTML robustness")
 struct LibXMLHTMLRobustnessTests {
+  /// On macOS `parseHTMLToBlocks` uses `XMLDocument`. On iOS it uses libxml2,
+  /// so there the test shows only that the small stack survives the input.
   @Test
-  func edgeInputGivesTheMacOutput() async throws {
+  func edgeInputGivesTheStoredOutput() async throws {
     let inputs = ["", "\0", "\0\0\0", "   ", "<", ">", "&", "<p", "</p>", "<!--", "<![CDATA[", "<?", "&#", "\u{1}"]
     let results = try #require(await Self.onSmallStack { inputs.map(libXMLArticleBlocks) })
     for (input, blocks) in zip(inputs, results) {
