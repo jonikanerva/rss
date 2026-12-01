@@ -5,7 +5,7 @@ import Testing
 
 // MARK: - DataWriter Purge Tests
 
-/// Exercises `DataWriter.purgeEntriesOlderThan(_:now:)`. The purge is a
+/// Exercises `DataWriter.purgeEntriesOlderThan(_:now:keeping:)`. The purge is a
 /// runtime delete keyed on `publishedAt` and the `now` instant. Every test
 /// passes the same fixed whole-second `now`, so an entry can sit exactly at
 /// the cutoff. Purge is NOT a schema migration (`STACK.md § 5`).
@@ -94,6 +94,27 @@ struct DataWriterPurgeTests {
     let remaining = try await writer.fetchUnclassifiedInputs(cutoffDate: .distantPast, limit: .max)
     let remainingIDs = Set(remaining.map(\.entryID))
     #expect(remainingIDs == [2002, 2003])
+  }
+
+  // MARK: - Kept entries
+
+  /// A kept entry past the cutoff stays; the outcome names only the deleted
+  /// rows.
+  @Test
+  func purgeKeepsTheKeptEntries() async throws {
+    let writer = try await makeWriter()
+    try await seedFeed(writer)
+
+    let open = try makeEntry(id: 5001, daysAgo: 31, from: Self.now)
+    let expired = try makeEntry(id: 5002, daysAgo: 45, from: Self.now)
+    _ = try await writer.persistEntries([open, expired], unreadIDs: Set([5001, 5002]))
+    let expiredID = try #require(try await writer.fetchEntrySnapshot(feedbinEntryID: 5002)).persistentModelID
+
+    let outcome = try await writer.purgeEntriesOlderThan(30, now: Self.now, keeping: [5001])
+
+    #expect(outcome == PurgeOutcome(purgedCount: 1, entryModelIDs: [expiredID]))
+    let remaining = try await writer.fetchUnclassifiedInputs(cutoffDate: .distantPast, limit: .max)
+    #expect(remaining.map(\.entryID) == [5001])
   }
 
   // MARK: - No-op

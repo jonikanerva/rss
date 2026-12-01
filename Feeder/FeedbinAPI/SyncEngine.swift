@@ -32,7 +32,11 @@ nonisolated let unflushedReadIDsUserDefaultsKey = "unflushedReadIDs"
 /// Maximum age for articles, in days. Nothing older is fetched or persisted,
 /// and an older row is purged.
 nonisolated var articleKeepDays: Int {
-  let stored = AppDefaults.current.integer(forKey: articleKeepDaysUserDefaultsKey)
+  storedArticleKeepDays(in: AppDefaults.current)
+}
+
+nonisolated func storedArticleKeepDays(in defaults: UserDefaults) -> Int {
+  let stored = defaults.integer(forKey: articleKeepDaysUserDefaultsKey)
   return stored > 0 ? stored : 7
 }
 
@@ -257,8 +261,8 @@ final class SyncEngine {
   private(set) var lastSyncChangedEntryCount: Int = 0
 
   /// Monotonic counter bumped after each persisted page, after a read-state
-  /// update that changed rows, and after an account switch deletes the
-  /// previous account's rows. `TimelineState` routes a deferred article-list
+  /// update that changed rows, after an account switch deletes the previous
+  /// account's rows, and after a retention purge deletes rows. `TimelineState` routes a deferred article-list
   /// refresh from it, also when the sync fails or is cancelled later. Additive
   /// to the terminal `lastSyncChangedEntryCount` signal, never a replacement.
   private(set) var lastPersistedPageVersion: Int = 0
@@ -268,7 +272,7 @@ final class SyncEngine {
 
   /// Recalculate article cutoff from current keepDays setting.
   func refreshArticleCutoff() {
-    queryCutoffDate = articleCutoffDate()
+    queryCutoffDate = now().addingTimeInterval(-TimeInterval(storedArticleKeepDays(in: defaults)) * 86_400)
   }
 
   /// Last successful sync completion, shown to the user.
@@ -290,7 +294,7 @@ final class SyncEngine {
   /// read-state queues. A test passes an isolated suite, or parallel suites
   /// race on the shared keys.
   private let defaults: UserDefaults
-  /// The Mac clock behind `lastSyncDate`.
+  /// The device clock behind `lastSyncDate` and the read cutoff.
   private let now: @MainActor () -> Date
   /// The longest wait from a queued intent to the start of its push.
   private let readPushDelay: Duration
@@ -383,9 +387,9 @@ final class SyncEngine {
   /// delete commits.
   @ObservationIgnored
   private var accountSwitchResetsByWindow: [UUID: AccountSwitchWindowCallbacks] = [:]
-  /// The entries that an account switch deleted in this launch. A list can
-  /// still show their rows until it refreshes, and a live model of a deleted
-  /// row must not be read.
+  /// The entries that an account switch or a retention purge deleted in this
+  /// launch. A list can still show their rows until it refreshes, and a live
+  /// model of a deleted row must not be read.
   @ObservationIgnored
   private var deletedEntryModelIDs: Set<PersistentIdentifier> = []
   /// Changes at each account switch, so work that started before a switch can
@@ -454,8 +458,8 @@ final class SyncEngine {
       beforeDelete: beforeDelete, afterDelete: afterDelete)
   }
 
-  /// True for an entry that an account switch deleted. Do not resolve or read
-  /// its model.
+  /// True for an entry that an account switch or a retention purge deleted.
+  /// Do not resolve or read its model.
   func isDeletedEntry(_ id: PersistentIdentifier) -> Bool {
     deletedEntryModelIDs.contains(id)
   }
@@ -1205,6 +1209,40 @@ final class SyncEngine {
       // `sync()`. A cancelled backfill starts none.
       if !Task.isCancelled { startExtractedContentFetch() }
     }
+  }
+
+  // MARK: - Retention
+
+  /// Store a new keep-days value and move the read cutoff. A longer window
+  /// starts the backfill, because the incremental fetch never reaches the
+  /// newly included older articles.
+  func changeArticleKeepDays(to days: Int) {
+    let previous = storedArticleKeepDays(in: defaults)
+    defaults.set(days, forKey: articleKeepDaysUserDefaultsKey)
+    refreshArticleCutoff()
+    if days > previous { refetchHistory() }
+  }
+
+  /// Delete the entries older than the retention ceiling (`maxRetentionAge`),
+  /// except `kept`. In the same main-actor step, the deleted entries join the
+  /// `isDeletedEntry(_:)` guard and the article lists get a refresh signal,
+  /// because a list can still show their rows. Returns the deleted model IDs:
+  /// a caller closes an article whose model is among them.
+  @discardableResult
+  func purgeExpiredEntries(keeping kept: Set<Int>, now: Date = .now) async -> Set<PersistentIdentifier> {
+    guard let writer else { return [] }
+    let days = Int(maxRetentionAge / 86_400)
+    let outcome: PurgeOutcome
+    do {
+      outcome = try await writer.purgeEntriesOlderThan(days, now: now, keeping: kept)
+    } catch {
+      logger.error("Purge failed: \(error.localizedDescription)")
+      return []
+    }
+    guard outcome.purgedCount > 0 else { return [] }
+    deletedEntryModelIDs.formUnion(outcome.entryModelIDs)
+    lastPersistedPageVersion &+= 1
+    return outcome.entryModelIDs
   }
 
   // MARK: - Preview / test seam

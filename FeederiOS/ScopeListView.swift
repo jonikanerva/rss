@@ -25,6 +25,7 @@ struct ScopeListView: View {
   let folderGroups: [ScopeFolderGroup]
   let rootCategories: [ScopeCategory]
   let onSignInAgain: () -> Void
+  let onShowSettings: () -> Void
   @Environment(ForegroundSession.self)
   private var session
 
@@ -52,6 +53,9 @@ struct ScopeListView: View {
     .navigationTitle("Feeder")
     .refreshable { await session.refreshReadState() }
     .toolbar {
+      ToolbarItem(placement: .primaryAction) {
+        Button("Settings", systemImage: "gearshape", action: onShowSettings)
+      }
       ToolbarItem(placement: .status) {
         SyncStatusLabel()
       }
@@ -95,7 +99,7 @@ private func scopeListPreview(syncEngine: SyncEngine = SyncEngine.preview()) -> 
         ScopeCategory(label: "world", displayName: "World News"),
         ScopeCategory(label: "uncategorized", displayName: "Uncategorized"),
       ],
-      onSignInAgain: {})
+      onSignInAgain: {}, onShowSettings: {})
   }
   .environment(syncEngine)
   .environment(ForegroundSession(syncEngine: syncEngine))

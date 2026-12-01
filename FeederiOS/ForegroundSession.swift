@@ -33,10 +33,12 @@ struct PeriodicSyncControl {
   let start: @MainActor () -> Void
   let stop: @MainActor () -> Void
 
+  /// Each start reads the interval of the Sync Schedule setting, so a new
+  /// interval applies from the next start.
   static func live(_ syncEngine: SyncEngine) -> PeriodicSyncControl {
     PeriodicSyncControl(
       isActive: { syncEngine.isPeriodicSyncActive },
-      start: { syncEngine.startPeriodicSync() },
+      start: { syncEngine.startPeriodicSync(interval: SyncSchedule.interval()) },
       stop: { syncEngine.stopPeriodicSync() })
   }
 }

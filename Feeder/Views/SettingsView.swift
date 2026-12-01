@@ -25,12 +25,9 @@ struct SettingsView: View {
   @State
   private var showAccountEditor = false
   @State
-  private var syncInterval: Double = AppDefaults.current.double(forKey: syncIntervalUserDefaultsKey).clamped(to: 60...3600, default: 300)
+  private var syncInterval: Double = SyncSchedule.interval()
   @State
-  private var keepDays: Int = {
-    let stored = AppDefaults.current.integer(forKey: articleKeepDaysUserDefaultsKey)
-    return stored > 0 ? stored : 7
-  }()
+  private var keepDays: Int = articleKeepDays
 
   var body: some View {
     TabView(selection: $selectedPane) {
@@ -128,32 +125,24 @@ struct SettingsView: View {
     Form {
       Section("Sync Schedule") {
         Picker("Interval", selection: $syncInterval) {
-          Text("1 minute").tag(60.0)
-          Text("5 minutes").tag(300.0)
-          Text("15 minutes").tag(900.0)
-          Text("30 minutes").tag(1800.0)
-          Text("1 hour").tag(3600.0)
+          ForEach(SyncSchedule.intervalChoices, id: \.self) { seconds in
+            Text(SyncSchedule.intervalName(seconds)).tag(seconds)
+          }
         }
         .onChange(of: syncInterval) { _, newValue in
-          AppDefaults.current.set(newValue, forKey: syncIntervalUserDefaultsKey)
+          SyncSchedule.storeInterval(newValue)
         }
 
         Picker("Keep articles", selection: $keepDays) {
-          Text("1 day").tag(1)
-          Text("3 days").tag(3)
-          Text("7 days").tag(7)
-          Text("14 days").tag(14)
-          Text("30 days").tag(30)
+          ForEach(SyncSchedule.keepDaysChoices, id: \.self) { days in
+            Text(SyncSchedule.keepDaysName(days)).tag(days)
+          }
         }
-        .onChange(of: keepDays) { oldValue, newValue in
-          AppDefaults.current.set(newValue, forKey: articleKeepDaysUserDefaultsKey)
-          syncEngine.refreshArticleCutoff()
+        .onChange(of: keepDays) { _, newValue in
+          syncEngine.changeArticleKeepDays(to: newValue)
           if let writer = syncEngine.writer {
             classificationEngine.stopContinuousClassification()
             classificationEngine.startContinuousClassification(writer: writer)
-          }
-          if newValue > oldValue {
-            syncEngine.refetchHistory()
           }
         }
       }
@@ -208,37 +197,6 @@ struct SettingsView: View {
     ClassificationSettingsView()
       .environment(classificationEngine)
       .environment(syncEngine)
-  }
-}
-
-// MARK: - Account rows
-
-nonisolated struct FeedbinAccountRows: Equatable {
-  let email: String
-  let password: String
-  let isPlaceholder: Bool
-  let isEditEnabled: Bool
-
-  init(phase: FeedbinAccountPhase) {
-    switch phase {
-    case .checking:
-      self.init(email: "Checking…", password: "Checking…", isPlaceholder: true, isEditEnabled: false)
-    case .noAccount, .unused:
-      self.init(email: "Not configured", password: "Not set", isPlaceholder: true, isEditEnabled: phase == .noAccount)
-    case .signedIn(let username):
-      self.init(email: username, password: "•••••", isPlaceholder: false, isEditEnabled: true)
-    case .unreadable:
-      self.init(
-        email: "Could not read from Keychain", password: "Could not read from Keychain", isPlaceholder: false,
-        isEditEnabled: true)
-    }
-  }
-
-  private init(email: String, password: String, isPlaceholder: Bool, isEditEnabled: Bool) {
-    self.email = email
-    self.password = password
-    self.isPlaceholder = isPlaceholder
-    self.isEditEnabled = isEditEnabled
   }
 }
 
@@ -357,15 +315,6 @@ private struct AccountEditSheet: View {
     } catch {
       status = .failed("Error: \(error.localizedDescription)")
     }
-  }
-}
-
-// MARK: - Helper extension
-
-extension Double {
-  func clamped(to range: ClosedRange<Double>, default defaultValue: Double) -> Double {
-    if self == 0 { return defaultValue }
-    return min(max(self, range.lowerBound), range.upperBound)
   }
 }
 

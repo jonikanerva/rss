@@ -166,122 +166,55 @@ struct CategoryEditSheet: View {
         save()
       }
       .keyboardShortcut(.defaultAction)
-      .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || operation.isRunning)
+      .disabled(!TaxonomyEditor.isValidName(name) || operation.isRunning)
     }
     .padding()
   }
 
   // MARK: - Reassign sheet inputs
 
-  /// Categories the user can pick as the move target. The source category is
-  /// excluded, because articles cannot move into the category being removed.
-  /// The system fallback stays included: it is the intended target.
   private var reassignTargets: [Category] {
     guard let category else { return [] }
-    return allCategories.filter { $0.label != category.label }
-  }
-
-  // MARK: - Helpers
-
-  private func categoriesInTarget(_ folderLabel: String?) -> [Category] {
-    if let folderLabel {
-      return allCategories.inFolder(folderLabel)
-    }
-    return allCategories.atRoot
+    return TaxonomyEditor.reassignTargets(removing: category.label, from: allCategories)
   }
 
   // MARK: - Actions
 
-  /// The edit path runs two writes. When the folder move fails after the field
-  /// update, the fields stay saved and the sheet stays open; a retry repeats
-  /// both writes, and the field update is idempotent.
   private func save() {
     guard let writer = syncEngine.writer else { return }
-    let trimmedName = name.trimmingCharacters(in: .whitespaces)
-    let trimmedDesc = description.trimmingCharacters(in: .whitespaces)
+    let editor = TaxonomyEditor(writer: writer, operation: operation)
     let folder = selectedFolderLabel
-    let sortOrder = categoriesInTarget(folder).count
-
+    let sortOrder = TaxonomyEditor.appendedSortOrder(inFolder: folder, among: allCategories)
+    let onSuccess = { finishDefinitionChange(writer: writer) }
     if let category {
-      let label = category.label
-      let movesFolder = category.folderLabel != folder
-      operation.submit(
-        failure: .save("category"),
-        work: {
-          try await writer.updateCategoryFields(
-            label: label, displayName: trimmedName, description: trimmedDesc
-          )
-          if movesFolder {
-            try await writer.moveCategoryToFolder(label: label, folderLabel: folder, sortOrder: sortOrder)
-          }
-        },
-        onSuccess: { finishDefinitionChange(writer: writer) }
-      )
+      editor.updateCategory(
+        label: category.label, name: name, description: description, currentFolderLabel: category.folderLabel,
+        folderLabel: folder, sortOrder: sortOrder, onSuccess: onSuccess)
     } else {
-      let label = makeUniqueLabel(from: trimmedName, fallbackPrefix: "category")
-      operation.submit(
-        failure: .create("category"),
-        work: {
-          try await writer.addCategory(
-            label: label, displayName: trimmedName,
-            description: trimmedDesc, sortOrder: sortOrder,
-            folderLabel: folder
-          )
-        },
-        onSuccess: { finishDefinitionChange(writer: writer) }
-      )
+      editor.createCategory(
+        name: name, description: description, folderLabel: folder, sortOrder: sortOrder, onSuccess: onSuccess)
     }
   }
 
-  /// Branch the delete flow on the orphan count: no orphans deletes at once,
-  /// because there is nothing to confirm, and any orphans open the reassign
-  /// sheet. A failed count stops the flow: it is no evidence of zero orphans.
+  /// Any articles open the reassign sheet, seeded to the system fallback, so
+  /// accepting the safe default never means scrolling through the targets.
   private func beginDelete() {
     guard let writer = syncEngine.writer, let category else { return }
-    let label = category.label
-    operation.submit(
-      failure: .countArticles,
-      work: { try await writer.countEntries(primaryCategoryLabel: label) },
-      onSuccess: { count in
+    TaxonomyEditor(writer: writer, operation: operation).beginCategoryRemoval(
+      label: category.label,
+      onRemoved: { finishDefinitionChange(writer: writer) },
+      onArticlesFound: { count in
         orphanCount = count
-        if count == 0 {
-          performDelete()
-        } else {
-          // Seed the picker to the system fallback, so accepting the safe
-          // default never means scrolling through the targets.
-          reassignTarget = uncategorizedLabel
-          reassignSheetIsPresented = true
-        }
+        reassignTarget = uncategorizedLabel
+        reassignSheetIsPresented = true
       }
     )
   }
 
-  /// Delete path for a category with no orphaned entries: no article needs a
-  /// new home, so the writer call is a plain delete.
-  private func performDelete() {
-    guard let writer = syncEngine.writer, let category else { return }
-    let label = category.label
-    operation.submit(
-      failure: .remove("category"),
-      work: { try await writer.deleteCategory(label: label) },
-      onSuccess: { finishDefinitionChange(writer: writer) }
-    )
-  }
-
-  /// Run the atomic reassign-and-delete on the writer: it either moves every
-  /// orphan and deletes the source, or fails with a typed error. There is no
-  /// partial state.
   private func performReassignAndDelete(targetLabel: String) {
     guard let writer = syncEngine.writer, let category else { return }
-    let sourceLabel = category.label
-    operation.submit(
-      failure: { error in
-        guard let error = error as? CategoryReassignError else { return .remove("category") }
-        return TaxonomyEditFailure(title: "Couldn't remove category", message: error.localizedDescription)
-      },
-      work: {
-        _ = try await writer.removeCategoryAndReassignArticles(sourceLabel, to: targetLabel)
-      },
+    TaxonomyEditor(writer: writer, operation: operation).removeCategory(
+      label: category.label, movingArticlesTo: targetLabel,
       // Close the reassign sheet before the alert shows: stacking an alert on a
       // sheet is undefined on macOS.
       onFailure: { reassignSheetIsPresented = false },
@@ -326,12 +259,10 @@ private struct CategoryRecategorizeSheet: View {
       Text("Remove \u{201C}\(sourceDisplayName)\u{201D}?")
         .font(fontSettings.headline)
 
-      Text(
-        "All \(orphanCount) \(orphanCount == 1 ? "article" : "articles") will be moved to the category you choose below. \u{201C}\(sourceDisplayName)\u{201D} will then be removed. This can't be undone."
-      )
-      .font(fontSettings.body)
-      .foregroundStyle(.secondary)
-      .fixedSize(horizontal: false, vertical: true)
+      Text(TaxonomyEditor.reassignMessage(sourceDisplayName: sourceDisplayName, articleCount: orphanCount))
+        .font(fontSettings.body)
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
 
       HStack(spacing: 8) {
         Text("Move articles to:")

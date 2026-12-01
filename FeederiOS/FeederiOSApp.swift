@@ -68,7 +68,7 @@ struct FeederiOSApp: App {
       ProgressView()
         .task { await runBootstrap(container: container) }
     case .ready(let store):
-      AccountGate(store: store, startSession: { await Self.purgeOldEntries(writer: store.writer) })
+      AccountGate(store: store)
     case .failed(let message):
       BootstrapFailedScreen(message: message)
     }
@@ -82,11 +82,5 @@ struct FeederiOSApp: App {
     defer { isBootstrapRunning = false }
     bootstrapPhase = await AppLaunch.bootstrap(
       container: container, syncEngine: syncEngine, classificationEngine: nil)
-  }
-
-  /// The reads already filter on the cutoff date, so this purge only stops the
-  /// store growing without bound.
-  private static func purgeOldEntries(writer: DataWriter) async {
-    _ = try? await writer.purgeEntriesOlderThan(Int(maxRetentionAge / 86_400))
   }
 }

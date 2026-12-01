@@ -34,11 +34,9 @@ struct ClassificationSettingsView: View {
       if settings.provider == .vercel {
         Section(settings.provider.displayName) {
           HStack {
-            Label(
-              settings.isLoadingKey ? "Checking API key…" : (settings.hasStoredKey ? "API key is saved" : "No API key configured"),
-              systemImage: settings.hasStoredKey ? "checkmark.circle" : "key")
+            Label(settings.keyStatusText, systemImage: settings.keyStatusSymbol)
             Spacer()
-            Button(settings.hasStoredKey ? "Edit" : "Add Key") { keyEditor = settings.provider }
+            Button(settings.keyEditTitle) { keyEditor = settings.provider }
               .controlSize(.small)
               .accessibilityIdentifier("classification.key.edit")
               .disabled(settings.isLoadingKey)
@@ -124,12 +122,7 @@ private struct APIKeyEditSheet: View {
   @FocusState
   private var isKeyFocused: Bool
   @State
-  private var operation: KeyEditOperation?
-
-  private enum KeyEditOperation: Equatable {
-    case save(String)
-    case remove
-  }
+  private var operation: APIKeyEdit?
 
   init(
     settings: ClassificationSettingsModel, provider: ClassificationProviderKind,
@@ -154,7 +147,7 @@ private struct APIKeyEditSheet: View {
           .font(fontSettings.caption)
       }
       if let operation {
-        ProgressView(operation == .remove ? "Removing API key…" : "Saving API key…")
+        ProgressView(operation.progressText)
           .controlSize(.small)
       }
       if let errorMessage {
@@ -168,9 +161,9 @@ private struct APIKeyEditSheet: View {
         }
         Spacer()
         Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-        Button("Save") { operation = .save(editKey.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        Button("Save") { operation = .save(APIKeyEdit.enteredKey(editKey)) }
           .keyboardShortcut(.defaultAction)
-          .disabled(editKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+          .disabled(APIKeyEdit.enteredKey(editKey).isEmpty)
           .accessibilityIdentifier("classification.key.save")
       }
     }
@@ -184,27 +177,16 @@ private struct APIKeyEditSheet: View {
     .onAppear { isKeyFocused = true }
   }
 
-  private func perform(_ operation: KeyEditOperation) async {
-    let hadKey = settings.hasStoredKey
-    // Report only a completed store change, so the engine restarts with the
-    // key that the store holds.
-    do {
-      switch operation {
-      case .save(let value): try await settings.save(value, for: provider)
-      case .remove: try await settings.removeKey(for: provider)
-      }
-      // A completed Security write must reach the engine even if dismissal cancels the view task.
-      onCommit()
+  /// A completed Security write must reach the engine even if dismissal
+  /// cancels the view task.
+  private func perform(_ operation: APIKeyEdit) async {
+    guard let failure = await operation.apply(to: settings, provider: provider, onCommit: onCommit) else {
       dismiss()
-    } catch {
-      // A save that fails after its delete completed removed the old key: the engine must learn of it.
-      if hadKey, !settings.hasStoredKey { onCommit() }
-      guard !Task.isCancelled else { return }
-      errorMessage =
-        operation == .remove
-        ? "Could not remove the API key from Keychain. Try again." : "Could not save the API key to Keychain. Try again."
-      self.operation = nil
+      return
     }
+    guard !Task.isCancelled else { return }
+    errorMessage = failure
+    self.operation = nil
   }
 }
 
@@ -294,7 +276,7 @@ private struct ClassificationSettingsPreview: View {
 #Preview("Vercel — Keychain denied") {
   APIKeyEditSheet(
     settings: ClassificationSettingsModel(provider: .vercel, isInert: true), provider: .vercel,
-    errorMessage: "Could not save the API key to Keychain. Try again.", onCommit: {}
+    errorMessage: APIKeyEdit.save("").failureText, onCommit: {}
   )
   .environment(AppFontSettings(textSize: .xxLarge))
   .preferredColorScheme(.dark)
