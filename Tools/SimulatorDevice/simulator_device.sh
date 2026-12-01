@@ -49,19 +49,26 @@ device_processes() {
     }'
 }
 
+check_owner() {
+  [ -z "$owner" ] || kill -0 "$owner" 2>/dev/null || fail "the make process $owner ended"
+}
+
 # Set nice 19 on each process of the device. A process that ended in between
 # is no failure. Any other renice failure stops the run: the gate must not run
 # the device at a higher priority without notice. The run also stops when the
 # make process ends.
 lower_priority() {
   local pids output pid nice cpu
-  [ -z "$owner" ] || kill -0 "$owner" 2>/dev/null || fail "the make process $owner ended"
+  check_owner
   pids=$(device_processes "$1" | awk '$2 != 19 { print $1 }')
   [ -n "$pids" ] || return 0
   # shellcheck disable=SC2086 # one renice call for all the process ids
-  output=$(renice 19 -p $pids 2>&1) && return 0
+  renice 19 -p $pids >/dev/null 2>&1 && return 0
+  # A process that exits during the call can still show in `ps`, but its
+  # renice reports "No such process".
   while read -r pid nice cpu; do
-    if [ "$nice" != 19 ] && printf '%s\n' "$pids" | grep -qx "$pid"; then
+    if [ "$nice" != 19 ] && printf '%s\n' "$pids" | grep -qx "$pid" \
+      && ! output=$(renice 19 -p "$pid" 2>&1) && ! printf '%s' "$output" | grep -q "No such process"; then
       fail "could not set nice 19 on simulator process $pid: $output"
     fi
   done < <(device_processes "$1")
@@ -102,21 +109,24 @@ release_template_lock() {
   rmdir "$template_lock" 2>/dev/null || true
 }
 
-# Wait for the lock of the template. The lock of a holder that no longer runs
-# is a leftover of an interrupted run.
+# Wait for the lock of the template. A lock whose holder no longer runs, or
+# that has had no holder for a minute, is a leftover of an interrupted run.
+# The holder is the supervisor, which outlives the preparation subshell.
 acquire_template_lock() {
   local waited=0 holder limit=$(( 2 * (IOS_BOOT_TIMEOUT_SECONDS + IOS_QUIET_TIMEOUT_SECONDS) ))
   until mkdir "$template_lock" 2>/dev/null; do
     holder=$(cat "$template_lock/pid" 2>/dev/null || true)
-    if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
+    if { [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; } \
+      || { [ -z "$holder" ] && [ -n "$(find "$template_lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]; }; then
       release_template_lock
       continue
     fi
+    check_owner
     [ "$waited" -lt "$limit" ] || fail "another run held $template_lock for $limit s"
     sleep 2
     waited=$((waited + 2))
   done
-  echo "$BASHPID" > "$template_lock/pid"
+  echo $$ > "$template_lock/pid"
 }
 
 # Make the template once for this Mac, under the lock. A draft is a leftover
@@ -159,6 +169,7 @@ cleanup() {
     if [ -f "$device" ]; then delete_device "$(cat "$device")"; fi
   done
   rm -f "$supervised_state/supervisor.pid" "$supervised_state/udid" "$supervised_state/draft"
+  if [ "$(cat "$template_lock/pid" 2>/dev/null || true)" = $$ ]; then release_template_lock; fi
 }
 
 start() {
