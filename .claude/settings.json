@@ -117,7 +117,23 @@
     ]
   },
   "sandbox": {
-    "excludedCommands": ["open"],
+    "excludedCommands": [
+      "open",
+      "make lint *",
+      "nice -n 19 make lint *",
+      "make lint-fix *",
+      "nice -n 19 make lint-fix *",
+      "make build *",
+      "nice -n 19 make build *",
+      "make light *",
+      "nice -n 19 make light *",
+      "make test *",
+      "nice -n 19 make test *",
+      "make test-all *",
+      "nice -n 19 make test-all *",
+      "make test-stress-tsan *",
+      "nice -n 19 make test-stress-tsan *"
+    ],
     "filesystem": {
       "allowWrite": ["~/.gnupg", "~/.npm"]
     }
