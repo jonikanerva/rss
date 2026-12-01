@@ -32,47 +32,43 @@ private enum HTMLConstants {
 }
 
 /// Convert an HTML string into structured article blocks.
-/// Uses Foundation XMLDocument with documentTidyHTML for robust parsing.
-/// Falls back to a single paragraph with stripped text on parse error.
+/// Falls back to a single paragraph with stripped text when the parse fails or
+/// gives no blocks.
 nonisolated func parseHTMLToBlocks(_ html: String) -> [ArticleBlock] {
   guard !html.isEmpty else { return [] }
-  do {
-    let doc = try XMLDocument(xmlString: html, options: [.documentTidyHTML, .nodeLoadExternalEntitiesNever])
-    guard let body = findBody(in: doc) else {
-      return fallbackBlocks(html)
-    }
-    var blocks: [ArticleBlock] = []
-    walkChildren(of: body, into: &blocks)
-    return blocks.isEmpty ? fallbackBlocks(html) : blocks
-  } catch {
-    return fallbackBlocks(html)
-  }
+  return makeArticleBlocks(fromBody: parseHTMLTreeWithXMLDocument(html), html: html)
+}
+
+/// Walk a parsed body into blocks, and free the body. `html` is the source of
+/// the fallback.
+nonisolated func makeArticleBlocks(fromBody body: consuming HTMLElement?, html: String) -> [ArticleBlock] {
+  guard let root = consume body else { return fallbackBlocks(html) }
+  var blocks: [ArticleBlock] = []
+  walkChildren(of: root, into: &blocks)
+  releaseLevelByLevel(consume root)
+  return blocks.isEmpty ? fallbackBlocks(html) : blocks
 }
 
 // MARK: - DOM walking
 
-nonisolated private func findBody(in doc: XMLDocument) -> XMLElement? {
-  if let body = try? doc.nodes(forXPath: "//body").first as? XMLElement {
-    return body
-  }
-  return doc.rootElement()
-}
-
-nonisolated private func walkChildren(of element: XMLElement, into blocks: inout [ArticleBlock]) {
-  for child in element.children ?? [] {
-    if let el = child as? XMLElement {
+nonisolated private func walkChildren(of element: HTMLElement, into blocks: inout [ArticleBlock]) {
+  for child in element.children {
+    switch child {
+    case .element(let el):
       processElement(el, into: &blocks)
-    } else if child.kind == .text {
-      let trimmed = (child.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    case .text(let text):
+      let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
       if !trimmed.isEmpty {
         blocks.append(.paragraph(text: trimmed))
       }
+    case .otherContent:
+      break
     }
   }
 }
 
-nonisolated private func processElement(_ element: XMLElement, into blocks: inout [ArticleBlock]) {
-  guard let tag = element.name?.lowercased() else { return }
+nonisolated private func processElement(_ element: HTMLElement, into blocks: inout [ArticleBlock]) {
+  let tag = element.name.lowercased()
 
   switch tag {
   // Block content tags
@@ -90,8 +86,8 @@ nonisolated private func processElement(_ element: XMLElement, into blocks: inou
     }
 
   case "img":
-    if let src = element.attribute(forName: "src")?.stringValue, !src.isEmpty {
-      let alt = element.attribute(forName: "alt")?.stringValue ?? ""
+    if let src = element.attributes["src"], !src.isEmpty {
+      let alt = element.attributes["alt"] ?? ""
       blocks.append(.image(url: src, alt: alt))
     }
 
@@ -127,7 +123,7 @@ nonisolated private func processElement(_ element: XMLElement, into blocks: inou
     }
 
   case "pre":
-    let code = element.stringValue ?? ""
+    let code = element.stringValue
     if !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
       blocks.append(.codeBlock(code: code))
     }
@@ -171,14 +167,16 @@ nonisolated private func processElement(_ element: XMLElement, into blocks: inou
 /// to Markdown syntax (bold, italic, links, inline code).
 /// Block-level tags encountered inline (e.g. <p> inside <blockquote>)
 /// are recursed into transparently.
-nonisolated private func extractInlineMarkdown(from element: XMLElement) -> String {
+nonisolated private func extractInlineMarkdown(from element: HTMLElement) -> String {
   var result = ""
-  for child in element.children ?? [] {
-    if child.kind == .text {
-      result += child.stringValue ?? ""
-    } else if let el = child as? XMLElement {
-      guard let tag = el.name?.lowercased() else { continue }
-
+  for child in element.children {
+    switch child {
+    case .text(let text):
+      result += text
+    case .otherContent:
+      break
+    case .element(let el):
+      let tag = el.name.lowercased()
       switch tag {
       case "strong", "b":
         let inner = extractInlineMarkdown(from: el)
@@ -194,20 +192,20 @@ nonisolated private func extractInlineMarkdown(from element: XMLElement) -> Stri
         result += extractInlineMarkdown(from: el)
       case "a":
         let inner = extractInlineMarkdown(from: el)
-        let href = el.attribute(forName: "href")?.stringValue ?? ""
+        let href = el.attributes["href"] ?? ""
         if !inner.isEmpty, !href.isEmpty {
           result += "[\(inner)](\(href))"
         } else {
           result += inner
         }
       case "code":
-        let inner = el.stringValue ?? ""
+        let inner = el.stringValue
         if !inner.isEmpty { result += "`\(inner)`" }
       case "br":
         result += "\n"
       case "img":
-        if let src = el.attribute(forName: "src")?.stringValue, !src.isEmpty {
-          let alt = el.attribute(forName: "alt")?.stringValue ?? ""
+        if let src = el.attributes["src"], !src.isEmpty {
+          let alt = el.attributes["alt"] ?? ""
           result += "![\(alt)](\(src))"
         }
       default:
@@ -240,9 +238,9 @@ nonisolated private func isBlockContentTag(_ tag: String) -> Bool {
 
 // MARK: - List extraction
 
-nonisolated private func extractListItems(from listElement: XMLElement) -> [String] {
-  (listElement.children ?? []).compactMap { child in
-    guard let li = child as? XMLElement, li.name?.lowercased() == "li" else { return nil }
+nonisolated private func extractListItems(from listElement: HTMLElement) -> [String] {
+  listElement.children.compactMap { child in
+    guard case .element(let li) = child, li.name.lowercased() == "li" else { return nil }
     let text = extractInlineMarkdown(from: li)
     return text.isEmpty ? nil : text
   }
