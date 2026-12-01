@@ -1,8 +1,5 @@
 import SwiftUI
 
-/// Both account sheets must show this copy for a failed Keychain write.
-nonisolated let feedbinKeychainSaveFailureMessage = "Could not save the Feedbin password to Keychain. Try again."
-
 /// Each new main window reports the sign-in, also after a Dock reopen. The
 /// session starts only while no periodic sync runs, so a new window never
 /// restarts the sync or the classification. `startSync` must start the

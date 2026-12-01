@@ -10,6 +10,23 @@ nonisolated enum KeychainError: Error, Equatable, Sendable {
   case osStatus(OSStatus)
 }
 
+/// When the system makes a new item readable (`STACK.md § 8`).
+nonisolated enum KeychainAccessibility: Equatable, Sendable {
+  /// The add query sets no accessibility attribute.
+  case systemDefault
+  /// Readable after the first unlock since the restart, on this device only.
+  case afterFirstUnlockThisDeviceOnly
+
+  /// The accessibility of each item that this platform adds.
+  static var platformDefault: KeychainAccessibility {
+    #if os(iOS)
+      .afterFirstUnlockThisDeviceOnly
+    #else
+      .systemDefault
+    #endif
+  }
+}
+
 /// Every call can wait for the Keychain access dialog: never call it on the
 /// main actor. `delete` treats a missing item as success.
 nonisolated enum KeychainHelper {
@@ -29,13 +46,27 @@ nonisolated enum KeychainHelper {
 
   /// Fails with `errSecDuplicateItem` when the item exists. A new item gets a
   /// default access list that trusts the current build.
-  static func add(key: String, value: String) throws(KeychainError) {
-    var item = baseQuery(key)
-    item[kSecValueData as String] = Data(value.utf8)
-    let status = SecItemAdd(item as CFDictionary, nil)
+  static func add(
+    key: String, value: String, accessibility: KeychainAccessibility = .platformDefault
+  ) throws(KeychainError) {
+    let status = SecItemAdd(addQuery(key: key, value: value, accessibility: accessibility) as CFDictionary, nil)
     guard status != errSecSuccess else { return }
     logFailure("add", key: key, error: .osStatus(status))
     throw .osStatus(status)
+  }
+
+  /// Only the add query carries the accessibility: a read, a probe, or a delete
+  /// matches the item whatever its accessibility.
+  static func addQuery(key: String, value: String, accessibility: KeychainAccessibility) -> [String: Any] {
+    var item = baseQuery(key)
+    item[kSecValueData as String] = Data(value.utf8)
+    switch accessibility {
+    case .systemDefault:
+      break
+    case .afterFirstUnlockThisDeviceOnly:
+      item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+    }
+    return item
   }
 
   static func delete(key: String) throws(KeychainError) {

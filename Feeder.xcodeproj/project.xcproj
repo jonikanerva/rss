@@ -115,7 +115,6 @@
             "HTMLTagParityTests.swift",
             "HTMLToBlocksGoldenTests.swift",
             "HeadlessHostTests.swift",
-            "LaunchGateTests.swift",
             "MenuShortcutKeyPressTests.swift",
             "PasteboardLinkTests.swift",
             "PersistedColumnWidthTests.swift",

@@ -90,18 +90,9 @@ struct OnboardingView: View {
   private func login() async {
     isVerifying = true
     errorMessage = nil
-
-    do {
-      let saved = try await syncEngine.saveAccount(username: username, password: password)
-      if !saved {
-        errorMessage = "Invalid credentials. Please try again."
-      }
-    } catch is KeychainError {
-      errorMessage = feedbinKeychainSaveFailureMessage
-    } catch {
-      errorMessage = error.localizedDescription
+    errorMessage = await feedbinSignInFailureMessage {
+      try await syncEngine.saveAccount(username: username, password: password)
     }
-
     isVerifying = false
   }
 }

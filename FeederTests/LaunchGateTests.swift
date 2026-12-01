@@ -1,4 +1,5 @@
 import Foundation
+import SwiftData
 import Testing
 
 @testable import Feeder
@@ -15,7 +16,7 @@ struct LaunchGateTests {
     ["FEEDER_HEADLESS": "1"]
   ])
   func inMemoryStoresServeTestLaunches(environment: [String: String]) {
-    #expect(FeederApp.usesInMemoryStores(in: environment))
+    #expect(AppLaunch.usesInMemoryStores(in: environment))
   }
 
   @Test(arguments: [
@@ -25,7 +26,7 @@ struct LaunchGateTests {
     ["XCTestConfigurationFilePath": "/x"],
   ])
   func everyOtherLaunchKeepsTheOnDiskStores(environment: [String: String]) {
-    #expect(!FeederApp.usesInMemoryStores(in: environment))
+    #expect(!AppLaunch.usesInMemoryStores(in: environment))
   }
 
   // MARK: - Feedbin account gate
@@ -51,25 +52,58 @@ struct LaunchGateTests {
 
   @Test
   func productionLaunchChecksTheKeychainAccount() {
-    let engine = FeederApp.makeSyncEngine(environment: [:])
+    let engine = AppLaunch.makeSyncEngine(environment: [:])
     #expect(engine.credentialStore is KeychainFeedbinCredentialStore)
     #expect(engine.account == .checking)
   }
 
   @Test
   func headlessLaunchNeverUsesAnAccount() {
-    let engine = FeederApp.makeSyncEngine(environment: ["FEEDER_HEADLESS": "1"])
+    let engine = AppLaunch.makeSyncEngine(environment: ["FEEDER_HEADLESS": "1"])
     #expect(engine.credentialStore is MemoryFeedbinCredentialStore)
     #expect(engine.account == .unused)
   }
 
   @Test
   func previewEnginesNeverUseTheKeychain() {
-    #expect(FeederApp.makeSyncEngine(environment: ["XCODE_RUNNING_FOR_PREVIEWS": "1"]).account == .unused)
+    #expect(AppLaunch.makeSyncEngine(environment: ["XCODE_RUNNING_FOR_PREVIEWS": "1"]).account == .unused)
 
     let preview = SyncEngine.preview()
     #expect(preview.credentialStore is MemoryFeedbinCredentialStore)
     #expect(preview.account == .unused)
     #expect(SyncEngine.preview(account: .noAccount).account == .noAccount)
+  }
+
+  // MARK: - Store and bootstrap
+
+  /// Each app keeps its store in its own Application Support folder.
+  @Test
+  func onDiskStoreIsFeederStoreInApplicationSupport() {
+    let configuration = AppLaunch.makeStoreConfiguration(isStoredInMemoryOnly: false)
+
+    #expect(!configuration.isStoredInMemoryOnly)
+    #expect(configuration.url.lastPathComponent == "Feeder.store")
+    #expect(
+      configuration.url.deletingLastPathComponent().standardizedFileURL.path(percentEncoded: false)
+        == URL.applicationSupportDirectory.standardizedFileURL.path(percentEncoded: false))
+  }
+
+  /// The bootstrap writes the seeded flag to `AppDefaults.current`, which is
+  /// the isolated suite only on the headless host.
+  @Test(.enabled(if: HeadlessMode.isEnabled))
+  func bootstrapAttachesTheWriterAndReturnsBothActors() async throws {
+    let isolatedDefaults = try IsolatedDefaults("LaunchGate")
+    let container = try AppLaunch.openContainer(AppLaunch.makeStoreConfiguration(isStoredInMemoryOnly: true))
+    let engine = SyncEngine(
+      defaults: isolatedDefaults.defaults, credentialStore: MemoryFeedbinCredentialStore(), account: .unused
+    ) { _ in InertFeedbinClient() }
+
+    let phase = await AppLaunch.bootstrap(container: container, syncEngine: engine, classificationEngine: nil)
+
+    guard case .ready(let store) = phase else {
+      Issue.record("Expected a ready bootstrap, got \(phase)")
+      return
+    }
+    #expect(engine.writer === store.writer)
   }
 }
