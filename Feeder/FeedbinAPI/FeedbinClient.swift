@@ -127,7 +127,8 @@ actor FeedbinClient {
   }
 
   /// A response body that is not a list of IDs throws, so the caller keeps
-  /// every ID of the call queued.
+  /// the IDs of that batch queued. A failure after a batch that applied IDs
+  /// throws `PartialReadStatePush`, so the caller can retire those IDs.
   private func sendUnreadEntries(_ ids: [Int], method: String) async throws -> [Int] {
     guard !ids.isEmpty else { return [] }
     var request = try apiRequest(path: "unread_entries.json")
@@ -138,10 +139,15 @@ actor FeedbinClient {
     }
     var applied: [Int] = []
     for batch in batches {
-      request.httpBody = try JSONSerialization.data(withJSONObject: ["unread_entries": batch])
-      let (data, response) = try await send(request)
-      try checkResponse(response)
-      applied += try decoder.decode([Int].self, from: data)
+      do {
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["unread_entries": batch])
+        let (data, response) = try await send(request)
+        try checkResponse(response)
+        applied += try decoder.decode([Int].self, from: data)
+      } catch {
+        guard !applied.isEmpty else { throw error }
+        throw PartialReadStatePush(appliedIDs: applied, cause: error)
+      }
     }
     return applied
   }
@@ -279,6 +285,15 @@ nonisolated enum FeedbinError: Error, LocalizedError {
     case .httpError(let code): "HTTP error \(code)"
     }
   }
+}
+
+/// A read-state push of more than one batch failed after at least one batch
+/// applied IDs. `appliedIDs` lists the IDs of the completed batches.
+nonisolated struct PartialReadStatePush: Error, LocalizedError {
+  let appliedIDs: [Int]
+  let cause: any Error
+
+  var errorDescription: String? { cause.localizedDescription }
 }
 
 nonisolated enum ExtractedContentFailure: Error, Sendable, Equatable {

@@ -801,38 +801,46 @@ final class SyncEngine {
     // send would undo a later change on another device.
     let ids = pendingReadIDsToSync.subtracting(deferredReadRetirements)
     if !ids.isEmpty {
-      intentChangesDuringPushRequest = []
-      do {
-        let applied = try await client.deleteUnreadEntries(Array(ids))
-        let retired = retiredIDs(sent: ids, applied: applied)
-        if pullsInFlight > 0 {
-          deferredReadRetirements.formUnion(retired)
-        } else {
-          pendingReadIDsToSync.subtract(retired)
-        }
-      } catch {
-        logger.error("Failed to push read state: \(error.localizedDescription)")
+      let retired = await retirableIDs(sent: ids, state: "read") { try await client.deleteUnreadEntries(Array(ids)) }
+      if pullsInFlight > 0 {
+        deferredReadRetirements.formUnion(retired)
+      } else if !retired.isEmpty {
+        pendingReadIDsToSync.subtract(retired)
       }
-      intentChangesDuringPushRequest = nil
     }
     // Read the unread queue after the read push: a read queued during that
     // request removed its ID from this queue.
     let unreadIDs = pendingUnreadIDsToSync.subtracting(deferredUnreadRetirements)
     if !unreadIDs.isEmpty {
-      intentChangesDuringPushRequest = []
-      do {
-        let applied = try await client.createUnreadEntries(Array(unreadIDs))
-        let retired = retiredIDs(sent: unreadIDs, applied: applied)
-        if pullsInFlight > 0 {
-          deferredUnreadRetirements.formUnion(retired)
-        } else {
-          pendingUnreadIDsToSync.subtract(retired)
-        }
-      } catch {
-        logger.error("Failed to push unread state: \(error.localizedDescription)")
+      let retired = await retirableIDs(sent: unreadIDs, state: "unread") {
+        try await client.createUnreadEntries(Array(unreadIDs))
       }
-      intentChangesDuringPushRequest = nil
+      if pullsInFlight > 0 {
+        deferredUnreadRetirements.formUnion(retired)
+      } else if !retired.isEmpty {
+        pendingUnreadIDsToSync.subtract(retired)
+      }
     }
+  }
+
+  /// Runs one push request and returns the IDs that it may retire. A request
+  /// that fails after some batches applied returns those batches' IDs.
+  private func retirableIDs(
+    sent: Set<Int>, state: String, request: () async throws -> [Int]
+  ) async -> Set<Int> {
+    intentChangesDuringPushRequest = []
+    defer { intentChangesDuringPushRequest = nil }
+    let applied: [Int]
+    do {
+      applied = try await request()
+    } catch let partial as PartialReadStatePush {
+      logger.error("Partly failed to push \(state, privacy: .public) state: \(partial.localizedDescription)")
+      applied = partial.appliedIDs
+    } catch {
+      logger.error("Failed to push \(state, privacy: .public) state: \(error.localizedDescription)")
+      return []
+    }
+    return retiredIDs(sent: sent, applied: applied)
   }
 
   private func retiredIDs(sent: Set<Int>, applied: [Int]) -> Set<Int> {

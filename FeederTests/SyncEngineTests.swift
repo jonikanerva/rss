@@ -608,6 +608,47 @@ struct SyncEngineTests {
     #expect(await client.createUnreadEntriesCallLog == [[1], [1]])
   }
 
+  /// A push that starts while another push runs waits for it. Two requests at
+  /// once would share the intent-change record of one request.
+  @Test
+  func overlappingPushesRunOneAfterTheOther() async throws {
+    let client = FakeFeedbinClient()
+    let gate = AsyncGate()
+    defer { gate.open() }
+    await client.holdDeleteUnreadEntries(until: gate)
+    let (engine, _) = try await makeEngine(with: client)
+    engine.queueReadIDs([1])
+    let first = Task { await engine.pushPendingReads() }
+    try await waitUntil("the first push reaches the client") { await client.deleteUnreadEntriesCallLog.count == 1 }
+
+    engine.queueReadIDs([2])
+    let second = Task { await engine.pushPendingReads() }
+    // Give a second push that does not wait the time to send its request.
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(await client.deleteUnreadEntriesCallLog.count == 1)
+    gate.open()
+    await first.value
+    await second.value
+
+    #expect(await client.deleteUnreadEntriesCallLog == [[1], [2]])
+    #expect(queuedReadIDs.isEmpty)
+  }
+
+  /// A push of more than one batch fails after the first batch. The IDs of
+  /// the completed batch retire; the other IDs stay queued.
+  @Test
+  func partlyFailedPushRetiresTheAppliedBatch() async throws {
+    let client = FakeFeedbinClient()
+    await client.setDeleteUnreadEntriesError(
+      PartialReadStatePush(appliedIDs: [1, 2], cause: URLError(.networkConnectionLost)))
+    let (engine, _) = try await makeEngine(with: client)
+    engine.queueReadIDs([1, 2, 3])
+
+    await engine.pushPendingReads()
+
+    #expect(queuedReadIDs == [3])
+  }
+
   // MARK: - 7d. Read-state routine
 
   @Test
