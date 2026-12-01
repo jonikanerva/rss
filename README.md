@@ -30,6 +30,7 @@ Requires Xcode 27.2 and a Feedbin account.
 ```bash
 make test-all   # lint + build + unit tests
 make build      # build only
+make light      # fast check: lint + build, no tests
 make test-focus # owner-run focus check
 make test-ui UI_TEST=FeederUITests/FeederUITests/testVercelSettingsKeyboardSmoke  # owner-run settings check
 ```

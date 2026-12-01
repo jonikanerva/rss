@@ -25,12 +25,14 @@ VISION decision filter (`VISION.md → Decision Filter`):
 3. Calm, keyboard-operable, vanilla macOS — **<yes / no>**. <Reason.>
 4. Smallest polished capability, reversible — **<yes / no>**. <Reason.>
 
-The owner merges this PR (`CLAUDE.md → Owner reservations`).
+The owner merges this PR (`CLAUDE.md → Owner reservations`), unless the owner asks the lead to merge in this task.
 
 ## Verification
 
+- Risk class and expected size (`STACK.md § 0`, `DOCTRINE.md` P1): <high or light, the high-class surfaces, changed lines>
 - Version and integration base: <head SHA and base SHA>
-- `$VERIFY_CMD`: `verify: head=<sha> tree=clean result=Passed tests=<n>`
+- Fast check and changed suites: <`make light` and each `make test UNIT_TEST=…` with its result>
+- Full `$VERIFY_CMD` (once, by the reviewer for a high-class change, otherwise by the lead): `verify: head=<sha> tree=clean result=Passed tests=<n>` or pending for that party
 - Hot-path gate (`STACK.md § 4`): <not triggered / no new hot-path work and why / test and signpost per unit>
 - Owner-run checks (`STACK.md § 3 → Gates`): <none triggered / `ran on <SHA>: PASS` / `triggered, pending owner run`>
 - Other triggered gates: <`make test-stress-tsan`, schema migration test, or none>

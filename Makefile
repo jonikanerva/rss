@@ -5,6 +5,7 @@
 #   make build      — build for testing
 #   make test       — unit tests (builds first)
 #   make test-ui    — UI smoke tests (builds first)
+#   make light      — fast check: lint + build, no tests
 #   make test-all   — gate: lint + build + unit tests, then the verify: line
 #   make clean      — remove derived data and artifacts
 
@@ -55,7 +56,7 @@ XCODEBUILD_FLAGS = \
 APP_NAME        ?= Feeder
 INSTALL_DIR     ?= /Applications
 
-.PHONY: lint lint-fix build install test test-stress-tsan test-ui test-focus test-all clean artifacts help
+.PHONY: lint lint-fix build install light test test-stress-tsan test-ui test-focus test-all clean artifacts help
 
 help: ## Show this help
 	@set -euo pipefail; grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-12s %s\n", $$1, $$2}'
@@ -104,6 +105,9 @@ install: ## Build Release and install to /Applications
 	@rm -rf "$(INSTALL_DIR)/$(APP_NAME).app"
 	@cp -R "$(DERIVED_DATA)/Build/Products/Release/$(APP_NAME).app" "$(INSTALL_DIR)/$(APP_NAME).app"
 	@echo "==> done: $(INSTALL_DIR)/$(APP_NAME).app"
+
+# The fast check of development (STACK.md § 3). It is not gate evidence.
+light: lint build ## Fast check: lint + build, no tests
 
 # ---------------------------------------------------------------------------
 # Test
