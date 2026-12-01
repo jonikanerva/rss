@@ -32,8 +32,15 @@ udids_named() {
     index(line, name " (") == 1 { rest = substr(line, length(name) + 3); print substr(rest, 1, index(rest, ")") - 1) }'
 }
 
+# The shutdown starts processes too, so the passes go on until it ends.
 delete_device() {
-  xcrun simctl shutdown "$1" >/dev/null 2>&1 || true
+  local shutdown
+  xcrun simctl shutdown "$1" >/dev/null 2>&1 &
+  shutdown=$!
+  while kill -0 "$shutdown" 2>/dev/null; do
+    (owner="" && lower_priority "$1") >/dev/null 2>&1 || true
+    sleep 0.2
+  done
   xcrun simctl delete "$1" >/dev/null 2>&1 || true
 }
 
