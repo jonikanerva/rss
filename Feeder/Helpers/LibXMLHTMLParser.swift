@@ -5,8 +5,9 @@ import libxml2
 
 /// Parse HTML with the libxml2 HTML parser from the SDK into a value tree, and
 /// normalise the tree toward the output of `parseHTMLTreeWithXMLDocument`.
-/// Returns `nil` when libxml2 gives no body or when the input nests too deep.
-/// No pointer that libxml2 owns leaves this function.
+/// A tree that nests too deep becomes one text node. Returns `nil` when
+/// libxml2 gives no body or can have dropped input. No pointer that libxml2
+/// owns leaves this function.
 nonisolated func parseHTMLTreeWithLibXML(_ html: String) -> HTMLElement? {
   _ = LibXML.initialization
   let source = LibXML.bodyPrefix + escapeStrayMarkup(Array(html.utf8))
@@ -18,10 +19,27 @@ nonisolated func parseHTMLTreeWithLibXML(_ html: String) -> HTMLElement? {
   }
   guard let document else { return nil }
   defer { xmlFreeDoc(document) }
-  guard let body = findBodyNode(below: xmlDocGetRootElement(document)),
-    let tree = makeHTMLElement(body)
-  else { return nil }
-  return normalizedElement(tree)
+  guard let body = findBodyNode(below: xmlDocGetRootElement(document)) else { return nil }
+  let tree = makeHTMLElement(body)
+  let treeDepth = elementDepth(of: tree)
+  guard treeDepth < LibXML.parserDepthLimit else {
+    releaseLevelByLevel(consume tree)
+    return nil
+  }
+  guard treeDepth <= LibXML.maximumDepth else {
+    let flatBody = plainTextBody(of: tree)
+    releaseLevelByLevel(consume tree)
+    return flatBody
+  }
+  let normalized = normalizedElement(tree)
+  guard elementDepth(of: normalized) <= LibXML.maximumDepth else {
+    let flatBody = plainTextBody(of: tree)
+    releaseLevelByLevel(consume tree)
+    releaseLevelByLevel(consume normalized)
+    return flatBody
+  }
+  releaseLevelByLevel(consume tree)
+  return normalized
 }
 
 nonisolated private enum LibXML {
@@ -35,11 +53,15 @@ nonisolated private enum LibXML {
       | HTML_PARSE_NONET.rawValue
   )
 
-  /// A deeper tree gives `nil`, so the caller uses the stripped-text fallback.
-  /// Keep it below the 256 levels after which libxml2 drops the rest of the
-  /// input, and below the depth at which the recursive block walker overflows
-  /// a 512 KB thread stack in a Debug build.
-  static let maximumDepth = 128
+  /// The deepest element level below the body that the block walker gets,
+  /// before and after the normalisation adds list levels. Keep it below the
+  /// depth at which the recursive walker overflows a 512 KB thread stack in
+  /// a Debug build.
+  static let maximumDepth = 127
+
+  /// libxml2 drops all input after 256 levels below the document root, which
+  /// is this level below the body. A tree that reaches it can be incomplete.
+  static let parserDepthLimit = 255
 }
 
 // MARK: - Input bytes
@@ -111,7 +133,7 @@ nonisolated private func findBodyNode(below root: xmlNodePtr?) -> xmlNodePtr? {
 }
 
 /// Iterative, so the conversion adds no stack depth per nesting level.
-nonisolated private func makeHTMLElement(_ root: xmlNodePtr) -> HTMLElement? {
+nonisolated private func makeHTMLElement(_ root: xmlNodePtr) -> HTMLElement {
   var stack = [LibXMLElementBuilder(root)]
   while true {
     let last = stack.count - 1
@@ -123,7 +145,6 @@ nonisolated private func makeHTMLElement(_ root: xmlNodePtr) -> HTMLElement? {
     }
     switch child.pointee.type {
     case XML_ELEMENT_NODE:
-      guard stack.count < LibXML.maximumDepth else { return nil }
       stack.append(LibXMLElementBuilder(child))
     case XML_TEXT_NODE, XML_CDATA_SECTION_NODE:
       stack[last].children.append(.text(nodeContent(child)))
@@ -133,6 +154,19 @@ nonisolated private func makeHTMLElement(_ root: xmlNodePtr) -> HTMLElement? {
       break
     }
   }
+}
+
+/// The deepest element level below `root`. Iterative.
+nonisolated private func elementDepth(of root: HTMLElement) -> Int {
+  var deepest = 0
+  var pending: [(HTMLElement, Int)] = [(root, 0)]
+  while let (element, level) = pending.popLast() {
+    deepest = max(deepest, level)
+    for case .element(let child) in element.children {
+      pending.append((child, level + 1))
+    }
+  }
+  return deepest
 }
 
 nonisolated private struct LibXMLElementBuilder {

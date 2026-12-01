@@ -18,6 +18,13 @@ nonisolated enum HTMLFixtures {
   static let nestedDivs =
     String(repeating: "<div>", count: 40) + "<p>Deep paragraph</p>" + String(repeating: "</div>", count: 40)
 
+  /// Deeper than the libxml2 front end gives to the block walker, but within
+  /// the depth that libxml2 parses.
+  static let walkerDeepDivs =
+    "<p>Before caf&eacute;</p>" + String(repeating: "<div>", count: 150)
+    + "<p>Deep <a href=\"https://example.com/deep\">link</a></p><script>var hidden = 1;</script>"
+    + String(repeating: "</div>", count: 150) + "<p>After</p>"
+
   /// Deeper than libxml2 parses. The walker recurses once for each level, so
   /// test this input only on a thread with a large stack, such as the main
   /// thread.
@@ -306,6 +313,20 @@ nonisolated enum HTMLFixtures {
       ]
     ),
     HTMLFixture(
+      name: "pre ending with an element",
+      html: "<pre>let x = 1\n<span>// done</span></pre>",
+      expected: [
+        .codeBlock(code: "let x = 1\n// done\n")
+      ]
+    ),
+    HTMLFixture(
+      name: "pre ending with a comment",
+      html: "<pre>value<!-- note --></pre>",
+      expected: [
+        .codeBlock(code: "value note \n")
+      ]
+    ),
+    HTMLFixture(
       name: "pre with tabs",
       html: "<pre>\tfunc main() {\n\t\treturn\n\t}\nab\tc</pre>",
       expected: [
@@ -529,6 +550,13 @@ nonisolated enum HTMLFixtures {
       ]
     ),
     HTMLFixture(
+      name: "newline at the start of an inline element",
+      html: "<p>alpha<b>\nbeta</b> gamma</p>",
+      expected: [
+        .paragraph(text: "alpha**beta** gamma")
+      ]
+    ),
+    HTMLFixture(
       name: "comment between words",
       html: "<p>Before<!-- hidden -->after</p>",
       expected: [
@@ -572,6 +600,14 @@ nonisolated enum HTMLFixtures {
       ]
     ),
     HTMLFixture(
+      name: "xml declaration before one element",
+      html: "<?xml version=\"1.0\"?><div><p>Line one\nline  two</p><p>Next</p></div>",
+      expected: [
+        .paragraph(text: "Line one\nline  two"),
+        .paragraph(text: "Next"),
+      ]
+    ),
+    HTMLFixture(
       name: "xml declaration",
       html: "<?xml version=\"1.0\"?><p>After declaration</p>",
       expected: [
@@ -600,10 +636,99 @@ nonisolated enum HTMLFixtures {
       ]
     ),
     HTMLFixture(
+      name: "nesting past the walker depth limit",
+      html: walkerDeepDivs,
+      expected: [
+        .paragraph(text: "Before café"),
+        .paragraph(text: "Deep [link](https://example.com/deep)"),
+        .paragraph(text: "After"),
+      ]
+    ),
+    HTMLFixture(
       name: "misnested inline formatting",
       html: "<p><b>bold <i>both</b> italic</i></p>",
       expected: [
         .paragraph(text: "**bold *both* italic**")
+      ]
+    ),
+    HTMLFixture(
+      name: "word break before block content",
+      html:
+        "<div>Intro text<wbr>more<h2>Heading</h2><ul><li>one</li><li>two</li></ul><img src=\"https://example.com/i.png\" alt=\"i\"></div>",
+      expected: [
+        .paragraph(text: "Intro text"),
+        .paragraph(text: "more"),
+        .heading(level: 2, text: "Heading"),
+        .list(ordered: false, items: ["one", "two"]),
+        .image(url: "https://example.com/i.png", alt: "i"),
+      ]
+    ),
+    HTMLFixture(
+      name: "word break in a blockquote",
+      html: "<blockquote>Quote words<wbr>more words<p>Para words</p></blockquote>",
+      expected: [
+        .blockquote(text: "Quote words\n\nmore words\n\nPara words")
+      ]
+    ),
+    HTMLFixture(
+      name: "word break in a figcaption",
+      html: "<figure><figcaption>Caption<wbr>words<p>Para words</p></figcaption></figure>",
+      expected: [
+        .paragraph(text: "Caption"),
+        .paragraph(text: "words"),
+        .paragraph(text: "Para words"),
+      ]
+    ),
+    HTMLFixture(
+      name: "open paragraph before section",
+      html: "<p>Intro text here<section><h2>Part</h2><p>Body</p></section>",
+      expected: [
+        .paragraph(text: "Intro text here"),
+        .heading(level: 2, text: "Part"),
+        .paragraph(text: "Body"),
+      ]
+    ),
+    HTMLFixture(
+      name: "open paragraph before header",
+      html: "<p>Intro text here<header><h2>Part</h2><p>Body</p></header>",
+      expected: [
+        .paragraph(text: "Intro text here"),
+        .heading(level: 2, text: "Part"),
+        .paragraph(text: "Body"),
+      ]
+    ),
+    HTMLFixture(
+      name: "open paragraph before main",
+      html: "<p>Intro text here<main><h2>Part</h2><p>Body</p></main>",
+      expected: [
+        .paragraph(text: "Intro text here"),
+        .heading(level: 2, text: "Part"),
+        .paragraph(text: "Body"),
+      ]
+    ),
+    HTMLFixture(
+      name: "open paragraph before details",
+      html: "<p>Intro text here<details><summary>Summary</summary><p>Body</p></details>",
+      expected: [
+        .paragraph(text: "Intro text hereSummary"),
+        .paragraph(text: "Body"),
+      ]
+    ),
+    HTMLFixture(
+      name: "menu with items after an open paragraph",
+      html: "<p>Intro sentence here<menu><li>L</li></menu><p>Outro sentence here</p>",
+      expected: [
+        .paragraph(text: "Intro sentence here"),
+        .list(ordered: false, items: ["L"]),
+        .paragraph(text: "Outro sentence here"),
+      ]
+    ),
+    HTMLFixture(
+      name: "input outside a form",
+      html: "<figure><figcaption>Caption<input value=\"v\">words<p>Para words</p></figcaption></figure>",
+      expected: [
+        .paragraph(text: "Caption"),
+        .paragraph(text: "Para words"),
       ]
     ),
     HTMLFixture(

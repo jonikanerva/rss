@@ -33,13 +33,15 @@ struct LibXMLHTMLRobustnessTests {
   }
 
   /// The deepest element that the front end keeps is 127 levels below the
-  /// body. Each input reaches that level with another kind of nesting.
+  /// body, also after the list repairs. Each input reaches that level with
+  /// another kind of nesting.
   @Test
   func nestingAtTheLimitKeepsTheBlocks() async throws {
     let inputs = [
       "<p>Before</p>" + Self.nested("div", 126, around: "<h2>Deep</h2>"),
       "<p>Before " + Self.nested("span", 125, around: "<strong>Deep</strong>") + "</p>",
       String(repeating: "<ul><li>", count: 63) + "Deep" + String(repeating: "</li></ul>", count: 63),
+      "<p>Before</p>" + String(repeating: "<div><li>", count: 42) + "<p>Deep</p>",
     ]
     let results = try #require(await Self.onSmallStack { inputs.map(libXMLArticleBlocks) })
     #expect(
@@ -47,8 +49,29 @@ struct LibXMLHTMLRobustnessTests {
         [.paragraph(text: "Before"), .heading(level: 2, text: "Deep")],
         [.paragraph(text: "Before **Deep**")],
         [.list(ordered: false, items: ["Deep"])],
+        [.paragraph(text: "Before"), .list(ordered: false, items: ["Deep"])],
       ]
     )
+  }
+
+  /// A stray `li` gets a `ul`, so each repeat adds a level that libxml2 does
+  /// not count. Past the limit, the input becomes one plain paragraph.
+  @Test(arguments: ["<div><li>", "<span><li>", "<blockquote><li>", "<li><div>", "<ul><li>x</li><div>"], [43, 63, 5_000])
+  func listRepairsPastTheLimitGiveOneParagraph(unit: String, count: Int) async throws {
+    let html = "<p>Before</p>" + String(repeating: unit, count: count) + "<p>Deep</p>"
+    let blocks = try #require(await Self.onSmallStack { libXMLArticleBlocks(html) })
+    let words = blocks.classificationText.split(separator: " ").filter { $0 != "x" }
+    #expect(blocks.count == 1)
+    #expect(words == ["Before", "Deep"])
+  }
+
+  @Test
+  func flatTextOfATooDeepTreeLeavesOutScriptAndStyle() async throws {
+    let html =
+      "<p>Caf&eacute; <b>bold</b>ly</p>" + Self.nested("div", 150, around: "<p>Deep</p><script>var hidden;</script>")
+      + "<style>p { color: red; }</style><p>After</p>"
+    let blocks = try #require(await Self.onSmallStack { libXMLArticleBlocks(html) })
+    #expect(blocks == [.paragraph(text: "Café boldly Deep After")])
   }
 
   @Test
