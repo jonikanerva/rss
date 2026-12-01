@@ -40,6 +40,14 @@ struct HTMLParserParityTests {
       libXMLBlocks: [.paragraph(text: "Before café Deep link After")],
       keepsWords: false
     ),
+    "newline at the start of an inline element": KnownParityDivergence(
+      libXMLBlocks: [.paragraph(text: "alpha **beta** gamma")],
+      keepsWords: true
+    ),
+    "xml declaration before one element": KnownParityDivergence(
+      libXMLBlocks: [.paragraph(text: "Line one line two"), .paragraph(text: "Next")],
+      keepsWords: true
+    ),
     "input outside a form": KnownParityDivergence(
       libXMLBlocks: [.paragraph(text: "Caption"), .paragraph(text: "words"), .paragraph(text: "Para words")],
       keepsWords: true

@@ -265,8 +265,8 @@ nonisolated private func movingEdgeSpaces(out element: HTMLElement, keepsLeading
   return result
 }
 
-/// Tidy drops the newline that follows `<pre>` and ends the text of a `pre`
-/// with a newline.
+/// Tidy drops the newline that follows `<pre>`. When the `pre` holds text of
+/// its own, tidy ends it with a newline, also after a last element or comment.
 nonisolated private func tidyPreText(_ nodes: [HTMLNode]) -> [HTMLNode] {
   var result = nodes
   if case .text(let first) = result.first, first.hasPrefix("\n") {
@@ -274,6 +274,8 @@ nonisolated private func tidyPreText(_ nodes: [HTMLNode]) -> [HTMLNode] {
   }
   if case .text(let last) = result.last {
     result[result.count - 1] = .text(last + "\n")
+  } else if result.contains(where: { !$0.isEmptyText && $0.isText }) {
+    result.append(.text("\n"))
   }
   return result
 }
@@ -406,6 +408,11 @@ extension HTMLNode {
     guard case .element(let element) = self else { return false }
     let name = element.name.lowercased()
     return name != "br" && TidyTags.lineBreaking.contains(name)
+  }
+
+  nonisolated fileprivate var isText: Bool {
+    guard case .text = self else { return false }
+    return true
   }
 
   nonisolated fileprivate var isEmptyText: Bool {

@@ -313,6 +313,20 @@ nonisolated enum HTMLFixtures {
       ]
     ),
     HTMLFixture(
+      name: "pre ending with an element",
+      html: "<pre>let x = 1\n<span>// done</span></pre>",
+      expected: [
+        .codeBlock(code: "let x = 1\n// done\n")
+      ]
+    ),
+    HTMLFixture(
+      name: "pre ending with a comment",
+      html: "<pre>value<!-- note --></pre>",
+      expected: [
+        .codeBlock(code: "value note \n")
+      ]
+    ),
+    HTMLFixture(
       name: "pre with tabs",
       html: "<pre>\tfunc main() {\n\t\treturn\n\t}\nab\tc</pre>",
       expected: [
@@ -536,6 +550,13 @@ nonisolated enum HTMLFixtures {
       ]
     ),
     HTMLFixture(
+      name: "newline at the start of an inline element",
+      html: "<p>alpha<b>\nbeta</b> gamma</p>",
+      expected: [
+        .paragraph(text: "alpha**beta** gamma")
+      ]
+    ),
+    HTMLFixture(
       name: "comment between words",
       html: "<p>Before<!-- hidden -->after</p>",
       expected: [
@@ -576,6 +597,14 @@ nonisolated enum HTMLFixtures {
       html: "<!DOCTYPE html><html><head><title>Doc title</title><meta charset=\"utf-8\"></head><body><p>Body text</p></body></html>",
       expected: [
         .paragraph(text: "Body text")
+      ]
+    ),
+    HTMLFixture(
+      name: "xml declaration before one element",
+      html: "<?xml version=\"1.0\"?><div><p>Line one\nline  two</p><p>Next</p></div>",
+      expected: [
+        .paragraph(text: "Line one\nline  two"),
+        .paragraph(text: "Next"),
       ]
     ),
     HTMLFixture(
