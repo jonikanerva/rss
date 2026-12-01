@@ -6,8 +6,8 @@
 
 ## 0. Project shape
 
-- **Change risk:** `DOCTRINE.md` (introduction) decides the risk class of each changed surface. High-class surfaces of this project: the stored data, schema, and migrations (`Feeder/Models/`, `Feeder/Data/`, with `DataWriter`, `DataReader`, `FeederMigrationPlan`, and `StoreRecovery`; the container setup in `Feeder/FeederApp.swift` and `Feeder/HeadlessMode.swift`); secrets and the Feedbin account (`Feeder/KeychainHelper.swift`, the key stores, `Feeder/Feeder.entitlements`); private data that leaves the Mac and paid model calls (`Feeder/FeedbinAPI/`, the cloud providers in `Feeder/Classification/`, `Feeder/PrivacyInfo.xcprivacy`, the logging rules of § 8); the release path (`make install`, the signing and build settings in `Feeder.xcodeproj`); and the gates (`Makefile`, `Tools/UITestRunner/`, `.swift-format`, `.claude/settings.json`, `DOCTRINE.md`, `CLAUDE.md`, `AGENTS.md`, § 0, § 3, § 14, and § 16). Every other surface has the light class, for example a view in `Feeder/Views/` that touches no high-class concern, a pure helper in `Feeder/Helpers/`, a preview, a test, or a document. A class does not waive a required check.
-- **Shape:** UI app (macOS / SwiftUI). Native Xcode project: `Feeder.xcodeproj`, with the JSON project configuration file `project.xcproj`.
+- **Change risk:** `DOCTRINE.md` (introduction) decides the risk class of each changed surface. High-class surfaces of this project: the stored data, schema, and migrations (`Feeder/Models/`, `Feeder/Data/`, with `DataWriter`, `DataReader`, `FeederMigrationPlan`, and `StoreRecovery`; the container setup in `Feeder/FeederApp.swift` and `Feeder/HeadlessMode.swift`); secrets and the Feedbin account (`Feeder/KeychainHelper.swift`, the key stores, `Feeder/Feeder.entitlements`); private data that leaves the Mac and paid model calls (`Feeder/FeedbinAPI/`, the cloud providers in `Feeder/Classification/`, `Feeder/PrivacyInfo.xcprivacy`, the logging rules of § 8); the release path (`make install`, the signing, build settings, and target membership of the `Feeder` and `FeederiOS` targets in `Feeder.xcodeproj`); and the gates (`Makefile`, `Tools/UITestRunner/`, `.swift-format`, `.claude/settings.json`, `DOCTRINE.md`, `CLAUDE.md`, `AGENTS.md`, § 0, § 3, § 14, and § 16). Every other surface has the light class, for example a view in `Feeder/Views/` that touches no high-class concern, a pure helper in `Feeder/Helpers/`, a preview, a test, or a document. A class does not waive a required check.
+- **Shape:** two SwiftUI apps in one native Xcode project, `Feeder.xcodeproj`, with the JSON project configuration file `project.xcproj`. The `Feeder` target is the macOS app, with the `FeederTests` and `FeederUITests` bundles. The `FeederiOS` target is the iPhone app, with the `FeederiOSTests` bundle. The iPhone app shows one placeholder view: no store, no network, no Keychain.
 - **Critical execution path:** the main actor / UI thread (one display frame).
 - **Applicable states:** every user-visible surface handles awaiting-first-data (loading), success, empty, degraded, offline, error, and permission-blocked (when applicable), plus product-specific states from `VISION.md`.
 
@@ -34,17 +34,28 @@ Feeder maps the doctrine's interface / domain / infrastructure layers onto a two
 | No expensive computation during rendering  | Calendar, regex, loops block MainActor = visible lag         |
 | A `@ModelActor` is NOT automatically off-main | `DefaultSerialModelExecutor` only *serialises* context access; `await`ed from a MainActor caller the fetch runs on **main**. Bind a dedicated background executor (§5, §14) + assert `dispatchPrecondition(.notOnQueue(.main))` |
 
+### Target membership
+
+The two apps share the platform-neutral code in place. Both apps compile under the module name `Feeder`, so each test bundle uses `@testable import Feeder`.
+
+- `Feeder/` is a group. Each subfolder is a synchronized folder with its own target membership. `Models/`, `Data/`, `FeedbinAPI/`, `Classification/`, `Helpers/`, `Bootstrap/`, and `Resources/` belong to both apps. `Views/` and `Previews/` belong to the Mac app. The `Views/` folder names the files that the iPhone app also compiles.
+- Each loose file at the top level of `Feeder/` is a file reference with a build-phase membership, for example `FeederiOS/compile-sources`. `FeederApp.swift` and `Feeder.entitlements` serve the Mac app only. Both apps package `PrivacyInfo.xcprivacy`, `AppIcon.icon`, and `Assets.xcassets`.
+- `FeederiOS/` holds the files of the iPhone app only.
+- `FeederTests/` belongs to both test bundles. The folder names the Mac-only test files as exclusions of `FeederiOSTests`.
+- An exception list of a synchronized folder takes file paths only, not a subfolder. A new subfolder or a new loose file at the top level of `Feeder/` needs a project edit. A file in a shared folder must compile for both platforms: an AppKit import fails the iPhone build.
+
 ---
 
 ## 1. Language & Runtime
 
 - **Primary language:** Swift 6.4
 - **Strictness mode:** `SWIFT_VERSION = 6.0`, `SWIFT_STRICT_CONCURRENCY = complete`, `SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor`, `SWIFT_APPROACHABLE_CONCURRENCY = YES`. No new warnings; no `@preconcurrency` ratchet-loosening.
-- **Target runtime:** macOS 27.2+
-- **Minimum runtime version:** macOS 27.2 (no back-deployment, no `#available` for older OSes). Do not use 27.1: the Xcode 27.2 SDKs accept 27.1 as a deployment target by mistake. The target builds for Apple silicon only, because `ARCHS_STANDARD` excludes x86_64 for a macOS 27 target.
+- **Target runtime:** macOS 27.2+ (`Feeder`); iOS 27.2+ on iPhone (`FeederiOS`)
+- **Minimum runtime version:** macOS 27.2 and iOS 27.2 (no back-deployment, no `#available` for older OSes). Do not use 27.1 on either platform: the Xcode 27.2 SDKs accept 27.1 as a deployment target by mistake. The Mac target builds for Apple silicon only, because `ARCHS_STANDARD` excludes x86_64 for a macOS 27 target. The `make` commands build the iOS Simulator app for arm64 only, for the same Macs.
+- **iPhone target:** `TARGETED_DEVICE_FAMILY` 1, the iPhone only. Mac Catalyst, Designed for iPhone on the Mac, and visionOS are off. Bundle identifier `donut.Feeder.ios`, display name Feeder. Automatic signing with the team of the Mac target; a simulator build needs no provisioning profile.
 - **Package manager:** Swift Package Manager (`Package.resolved`)
 - **Lockfile:** `Feeder.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`
-- **Dev-environment provisioning:** Xcode 27.2+; everything else is driven through `make` (§3). No additional toolchain files.
+- **Dev-environment provisioning:** Xcode 27.2+ with the iOS 27.2 Simulator runtime; everything else is driven through `make` (§3). No additional toolchain files.
 
 ---
 
@@ -102,17 +113,17 @@ Categorization runs without interruption when Feeder can heal a failure by itsel
 | ---------------- | ------------------------------------------------------------------------------------ |
 | `$FORMAT_CMD`    | `make lint-fix` (`swift-format`, then `xcprojformatter` on the project file)         |
 | `$LINT_CMD`      | `make lint` (`swift-format`, then a canonical-form check of `project.xcproj`)        |
-| `$BUILD_CMD`     | `make build`                                                                         |
-| `$TEST_CMD`      | `make test` (unit tests); `make test UNIT_TEST=FeederTests/<Suite>` runs one suite   |
-| `$VERIFY_CMD`    | `make test-all` (lint → build → unit tests → `verify:` line)                         |
+| `$BUILD_CMD`     | `make build` (build for testing: the Mac app, then the iPhone app for the iOS Simulator) |
+| `$TEST_CMD`      | `make test` (unit tests on the Mac, then on the iOS Simulator); `make test UNIT_TEST=FeederTests/<Suite>` or `UNIT_TEST=FeederiOSTests/<Suite>` runs one suite on one platform |
+| `$VERIFY_CMD`    | `make test-all` (lint → build → Mac unit tests → iOS Simulator unit tests → `verify:` line) |
 
 Name additional checks below.
 
-- **Fast check:** `make light` (lint → build). Run it during development with the tests of the changed parts: `make test UNIT_TEST=FeederTests/<Suite>`, one suite per run. It needs no network. It does not replace `$VERIFY_CMD`.
+- **Fast check:** `make light` (lint → build of both apps). Run it during development with the tests of the changed parts: `make test UNIT_TEST=FeederTests/<Suite>` or `UNIT_TEST=FeederiOSTests/<Suite>`, one suite per run. A change to a shared file runs a shared suite on both platforms. It needs no network. It does not replace `$VERIFY_CMD`.
 - **Tests that CI does not run:** Feeder has no remote CI (§ 14), so every check is local. The triggered gates in the table below stay required for the surface that triggers them.
-- **Sandbox:** `.claude/settings.json` runs the agent-run `make` targets (`lint`, `lint-fix`, `build`, `light`, `test`, `test-all`, `test-stress-tsan`) outside the Claude Code sandbox, with and without the `nice -n 19` prefix. Each entry matches only a plain call of that one target; only `make test` also takes arguments, for `UNIT_TEST=`. A call with a second target, another prefix, a redirect, or a `cd` stays in the sandbox.
+- **Sandbox:** `.claude/settings.json` runs the agent-run `make` targets (`lint`, `lint-fix`, `build`, `light`, `test`, `test-all`, `test-stress-tsan`) outside the Claude Code sandbox, with and without the `nice -n 19` prefix. Each entry matches only a plain call of that one target; only `make test` also takes arguments, for `UNIT_TEST=`. A call with a second target, another prefix, a redirect, or a `cd` stays in the sandbox. Inside the sandbox, CoreSimulator does not answer, so the iOS Simulator steps run only outside it.
 - **Vulnerability check:** none. Feeder has no third-party package (§ 6); § 16 → Known gaps records the gap.
-- **Local services:** none. No command needs a database server, a container, or the network. The headless test host uses an in-memory store and no Keychain item.
+- **Local services:** the iOS Simulator only. No command needs a database server, a container, or the network. The headless test host uses an in-memory store and no Keychain item, on both platforms. `make build` needs no simulator device. A `make test` run with a `FeederiOSTests` selector clones its own device from the template device `feeder-unit-tests-template-27.2` (iPhone 18 Pro, runtime `com.apple.CoreSimulator.SimRuntime.iOS-27-2`), boots the clone, waits until the boot completes, waits 60 seconds more, and runs the tests. At the end, also after a failure or an interrupt, the run shuts down and deletes the clone. The clone name holds a hash of the checkout path, so parallel checkouts never share a device, and a run first deletes a clone that an interrupted run of the same checkout left. The waits exist because a booted device keeps working after its boot completes: about two minutes after a first boot, and less than a minute for a clone of the template. That work delays utility-priority tasks enough to fail the classification timeline tests. When the template is missing, the run makes it once: it creates the device, boots it, waits 150 seconds, and shuts it down. All checkouts of the Mac share the template, and no run boots or changes it after that. To remove it, run `xcrun simctl delete feeder-unit-tests-template-27.2`. A missing runtime stops `make build` and the iOS test run with the install command: `xcodebuild -downloadPlatform iOS -buildVersion 27.2`.
 - **Dependency freshness check:** `DOCTRINE.md` P7 states when this check runs. Run this read-only procedure on the current `main`. The task PR records the result: "no due update", the deps PR link, or a recorded gap. An unavailable check is a recorded gap, not a pass.
   - **Xcode and SDK:** compare the installed Xcode release and its macOS SDK with the latest stable Xcode release. Do not adopt a prerelease, such as a beta or a release candidate. Report a newer stable Xcode to the owner, who installs it. A deps PR follows only when the new SDK needs a change in the repository.
   - **Swift packages:** none (§ 6). A future `Package.resolved` pin is compared with its latest upstream release.
@@ -142,9 +153,11 @@ Add no other XCUITest.
 
 Do not test Apple framework behaviour, styling, a private helper whose owner has tests, or a timing budget (§ 4 owns performance evidence). Keep key storage, privacy, retry, and state-transition coverage in unit tests.
 
+Platforms: `FeederiOSTests` compiles every file in `FeederTests/` except the files that `project.xcproj` names as its exclusions (§ 0 → Target membership). A new test file therefore runs on both platforms. Exclude a test file from `FeederiOSTests` only when it imports AppKit, names a Mac-only type or a declaration of a Mac-only test file, or pins the macOS HTML parser output.
+
 Hygiene for a new or changed test:
 
-- Do not use a real Keychain item, `UserDefaults.standard`, `URLCache.shared` or another shared URL-loading store, the general pasteboard, or the app's on-disk store. The unit-test host runs in the owner's app container. App code reads and writes its settings and sync keys through `AppDefaults.current`. A launch without the Feedbin account, also the unit-test host, gets the isolated suite `donut.Feeder.accountless`, and the first read empties that suite. AppKit still writes its split-view autosave keys to `.standard`.
+- Do not use a real Keychain item, `UserDefaults.standard`, `URLCache.shared` or another shared URL-loading store, the general pasteboard, or the app's on-disk store. The Mac unit-test host runs in the owner's app container. The iOS Simulator host runs in the container of the device of its run. App code reads and writes its settings and sync keys through `AppDefaults.current`. A launch without the Feedbin account, also the unit-test host, gets the isolated suite `donut.Feeder.accountless`, and the first read empties that suite. AppKit still writes its split-view autosave keys to `.standard`.
 - Do not use a fixed sleep over 100 ms. Wait for a state, or inject a clock.
 - An on-demand test uses `.enabled(if:)`.
 
@@ -154,16 +167,18 @@ Hygiene for a new or changed test:
 | ---- | --- | ----- |
 | Development | dev | `$FORMAT_CMD`, then `make light` and the suites of the changed parts, before the push for review. |
 | Each version to be merged | qa for a change with a high-class part (§ 0), otherwise the lead | `$VERIFY_CMD` once (`DOCTRINE.md` P6 and P9), last, on the head integrated with the current `main` in a linked worktree. No run in a FAIL round. The party quotes the `verify:` line and the head. |
-| Mutation check | dev | `make test UNIT_TEST=FeederTests/<Suite>`, one suite per run, in a detached worktree. |
+| Mutation check | dev | `make test UNIT_TEST=FeederTests/<Suite>` or `UNIT_TEST=FeederiOSTests/<Suite>`, one suite per run, in a detached worktree. |
 | A change to the `DataReader` or `DataWriter` container or executor (§ 14) | dev | `make test-stress-tsan` |
 | Focus trigger | owner | `make test-focus` |
 | Settings trigger | owner | `make test-ui UI_TEST=FeederUITests/FeederUITests/testVercelSettingsKeyboardSmoke` |
 | Hot-path trigger (§ 4) | dev | The § 4 evidence, or "no new hot-path work" and the reason |
 | After-trace trigger | owner | An owner trace of the slow action after the fix (§ 4 → Owner trace) |
 
-`make test-all` ends with one stamp line: `verify: head=<sha> tree=clean|dirty result=<result> tests=<n>`. `tree=clean` means that HEAD did not move, and that `git status` showed no change and no untracked file at the start and at the end of the run. `tests` counts the passed tests. Only a `tree=clean` line with `result=Passed` is gate evidence. Its head is the PR head. For the review run, its head is the PR head or the local integration commit of the PR head and the current `main`. The lead compares the line with the PR head before the hand-off. `make test-all` refuses a `UNIT_TEST` selection.
+`make test-all` ends with one stamp line: `verify: head=<sha> tree=clean|dirty result=<result> tests=<n> ios_result=<result> ios_tests=<n>`. `tree=clean` means that HEAD did not move, and that `git status` showed no change and no untracked file at the start and at the end of the run. `result` and `tests` belong to the Mac unit suite, and `ios_result` and `ios_tests` to the iOS Simulator unit suite. Each `tests` value counts the passed tests of its suite. A failure of either suite stops `make` before the stamp line. Only a `tree=clean` line with `result=Passed` and `ios_result=Passed` is gate evidence. Its head is the PR head. For the review run, its head is the PR head or the local integration commit of the PR head and the current `main`. The lead compares the line with the PR head before the hand-off. `make test-all` refuses a `UNIT_TEST` selection.
 
-A run with `UNIT_TEST` or `UI_TEST` fails when fewer tests pass than there are selectors. The guard counts passed tests. The guard proves that a selector matched a test only when the run has one selector, or when each selector names one test method. A mutation check therefore selects one suite per run. A Swift Testing single-test selector can match no test, so select the suite. Use the suite type name, not the file name.
+The bundle name at the start of each `UNIT_TEST` selector routes it: `FeederTests` runs on the Mac, and `FeederiOSTests` runs on the iOS Simulator. The default selects both bundles. A run skips a platform that no selector names. An empty list, or a selector with another bundle name, stops `make` before the build.
+
+A run with `UNIT_TEST` or `UI_TEST` fails when fewer tests pass than there are selectors, counted for each platform. The guard counts passed tests. The guard proves that a selector matched a test only when the run has one selector, or when each selector names one test method. A mutation check therefore selects one suite per run. A Swift Testing single-test selector can match no test, so select the suite. Use the suite type name, not the file name.
 
 Owner-run checks take over the screen or need the owner's real data, so the owner runs them. Quit the installed Feeder before an owner-run UI check. An agent runs one only when the owner asks in that task, in the foreground, and never detached. When a trigger matches the diff, the PR and the qa review list the check as `ran on <SHA>: PASS` or `triggered, pending owner run`. A pending owner-run check does not block a PASS. The owner merges, so the owner decides whether a pending owner-run check must pass before the merge (§ 16). A PASS stays valid until a later commit matches the trigger again. After a failure, fix the cause, then rerun only the failed method.
 
@@ -173,7 +188,7 @@ Owner-run checks take over the screen or need the owner's real data, so the owne
 
 ### Build folders
 
-A full clone uses `/tmp/FeederDerivedData`. A linked `git worktree`, or a copy without `.git`, uses its own `.build/DerivedData`. A second full clone therefore shares the folder of the main checkout. Review and mutation checks use a linked worktree under `$TMPDIR`. The agent removes each worktree after use (`git worktree remove` deletes the folder). Do not pass `DERIVED_DATA` to a gate run.
+A full clone uses `/tmp/FeederDerivedData`. A linked `git worktree`, or a copy without `.git`, uses its own `.build/DerivedData`. A second full clone therefore shares the folder of the main checkout. Both apps build into the same folder: the Mac products in `Build/Products/Debug`, the iPhone products in `Build/Products/Debug-iphonesimulator`. Review and mutation checks use a linked worktree under `$TMPDIR`. The agent removes each worktree after use (`git worktree remove` deletes the folder). Do not pass `DERIVED_DATA` to a gate run.
 
 ---
 
