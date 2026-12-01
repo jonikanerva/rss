@@ -258,6 +258,9 @@ struct ClassificationAccountSwitchPauseTests {
     try await waitUntil("the first request starts") { await provider.callCount >= 1 }
 
     await engine.pauseForAccountSwitch()
+    // Clear the hold before the starts below. A start that the pause fails to
+    // block then fails the count check and does not hang on a held call.
+    await provider.configureHold(false)
     let callsAtPause = await provider.callCount
     engine.startContinuousClassification(writer: writer)
     await engine.classifyUnclassified(writer: writer)
