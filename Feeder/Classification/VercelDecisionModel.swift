@@ -6,15 +6,22 @@ import Foundation
 /// gateway serves its newest version (`STACK.md → Cloud classification`).
 nonisolated enum VercelDecisionModel: String, Sendable, CaseIterable {
   case jev = "typesafe-ai/jev"
-  case decision1 = "microsoft/microsoft-decision-1"
+  case microsoftDecision = "microsoft/decision-1.1"
   case lunaDecisions = "openai/gpt-6-luna-decisions"
 
   static let userDefaultsKey = "vercel_model"
   static let `default`: Self = .jev
 
+  /// Stored gateway IDs that Feeder does not send. Each one resolves to the case
+  /// of the same vendor, so a stored pick keeps its data recipient.
+  private static let replacedModelIDs: [String: Self] = [
+    "microsoft/microsoft-decision-1": .microsoftDecision
+  ]
+
   /// An absent or unknown stored value resolves to `default`.
   static func current(in defaults: UserDefaults = AppDefaults.current) -> Self {
-    defaults.string(forKey: userDefaultsKey).flatMap(Self.init(rawValue:)) ?? .default
+    guard let stored = defaults.string(forKey: userDefaultsKey) else { return .default }
+    return Self(rawValue: stored) ?? replacedModelIDs[stored] ?? .default
   }
 
   static func persist(_ model: Self, in defaults: UserDefaults = AppDefaults.current) {
@@ -26,7 +33,7 @@ nonisolated enum VercelDecisionModel: String, Sendable, CaseIterable {
   var displayName: String {
     switch self {
     case .jev: "JEV (Typesafe)"
-    case .decision1: "Decision-1 (Microsoft)"
+    case .microsoftDecision: "Decision-1.1 (Microsoft)"
     case .lunaDecisions: "GPT-6 Luna Decisions (OpenAI)"
     }
   }
@@ -34,7 +41,7 @@ nonisolated enum VercelDecisionModel: String, Sendable, CaseIterable {
   var shortName: String {
     switch self {
     case .jev: "JEV"
-    case .decision1: "Decision-1"
+    case .microsoftDecision: "Decision-1.1"
     case .lunaDecisions: "GPT-6 Luna Decisions"
     }
   }
@@ -43,7 +50,7 @@ nonisolated enum VercelDecisionModel: String, Sendable, CaseIterable {
   var recipientName: String {
     switch self {
     case .jev: "Typesafe"
-    case .decision1: "Microsoft"
+    case .microsoftDecision: "Microsoft"
     case .lunaDecisions: "OpenAI"
     }
   }

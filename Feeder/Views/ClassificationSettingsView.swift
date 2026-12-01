@@ -223,11 +223,11 @@ private struct APIKeyEditSheet: View {
   .frame(width: 550, height: 550)
 }
 
-#Preview("Vercel — Decision-1") {
+#Preview("Vercel — Decision-1.1") {
   ClassificationSettingsView(
     settings: ClassificationSettingsModel(
       provider: .vercel, store: MemoryClassificationKeyStore(values: [.vercel: "preview"]), isInert: true,
-      vercelModel: .decision1)
+      vercelModel: .microsoftDecision)
   )
   .environment(SyncEngine.preview()).environment(ClassificationEngine()).environment(AppFontSettings(textSize: .xxLarge))
   .frame(width: 550, height: 550)

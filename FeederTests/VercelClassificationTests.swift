@@ -45,10 +45,10 @@ struct VercelClassificationTests {
   }
 
   @Test
-  func decision1PickSendsItsModelIDAndTheSameAllowedData() async throws {
+  func microsoftDecisionPickSendsItsModelIDAndTheSameAllowedData() async throws {
     let recorder = ClassificationTransportRecorder(data: success)
     let provider = VercelClassificationProvider(
-      apiKey: "fake-vercel-key", model: .decision1, send: { try await recorder.send($0) })
+      apiKey: "fake-vercel-key", model: .microsoftDecision, send: { try await recorder.send($0) })
     let result = try await provider.classify(
       title: "Title", body: "Article text", url: "https://private.invalid/read-history", categories: categories)
     #expect(result == .choice(category: "tech"))
@@ -57,7 +57,7 @@ struct VercelClassificationTests {
     let data = try #require(request.httpBody)
     let root = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
     #expect(Set(root.keys) == ["model", "state", "questions"])
-    #expect(root["model"] as? String == "microsoft/microsoft-decision-1")
+    #expect(root["model"] as? String == "microsoft/decision-1.1")
     let state = try #require(root["state"] as? [String: String])
     #expect(state == ["title": "Title", "content": "Article text"])
     let text = String(decoding: data, as: UTF8.self)
