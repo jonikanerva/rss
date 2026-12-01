@@ -88,7 +88,9 @@ struct LaunchGateTests {
         == URL.applicationSupportDirectory.standardizedFileURL.path(percentEncoded: false))
   }
 
-  @Test
+  /// The bootstrap writes the seeded flag to `AppDefaults.current`, which is
+  /// the isolated suite only on the headless host.
+  @Test(.enabled(if: HeadlessMode.isEnabled))
   func bootstrapAttachesTheWriterAndReturnsBothActors() async throws {
     let isolatedDefaults = try IsolatedDefaults("LaunchGate")
     let container = try AppLaunch.openContainer(AppLaunch.makeStoreConfiguration(isStoredInMemoryOnly: true))

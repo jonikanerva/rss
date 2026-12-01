@@ -16,13 +16,15 @@ struct SignInView: View {
   let title: String
   let onSaved: () -> Void
 
+  /// `isVerifying` and `errorMessage` seed the previews of those states.
   init(
     title: String = "Welcome to Feeder", username: String = "", errorMessage: String? = nil,
-    onSaved: @escaping () -> Void = {}
+    isVerifying: Bool = false, onSaved: @escaping () -> Void = {}
   ) {
     self.title = title
     _username = State(initialValue: username)
     _errorMessage = State(initialValue: errorMessage)
+    _isVerifying = State(initialValue: isVerifying)
     self.onSaved = onSaved
   }
 
@@ -87,6 +89,13 @@ struct SignInView: View {
 #Preview("Sign In - Empty") {
   NavigationStack {
     SignInView()
+  }
+  .environment(SyncEngine.preview(account: .noAccount))
+}
+
+#Preview("Sign In - Verifying") {
+  NavigationStack {
+    SignInView(username: "reader@example.com", isVerifying: true)
   }
   .environment(SyncEngine.preview(account: .noAccount))
 }
