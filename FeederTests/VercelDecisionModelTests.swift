@@ -17,7 +17,7 @@ struct VercelDecisionModelTests {
   @Test
   func rawValuesAreTheGatewayModelIDs() {
     #expect(VercelDecisionModel.jev.rawValue == "typesafe-ai/jev")
-    #expect(VercelDecisionModel.decision1.rawValue == "microsoft/microsoft-decision-1")
+    #expect(VercelDecisionModel.microsoftDecision.rawValue == "microsoft/decision-1.1")
     #expect(VercelDecisionModel.lunaDecisions.rawValue == "openai/gpt-6-luna-decisions")
   }
 
@@ -28,7 +28,15 @@ struct VercelDecisionModelTests {
     #expect(VercelDecisionModel.current(in: defaults) == .jev)
   }
 
-  @Test(arguments: ["", "typesafe-ai/unknown", "Decision-1"])
+  /// The stored ID `microsoft/microsoft-decision-1` keeps the Microsoft recipient.
+  @Test
+  func storedReplacedMicrosoftIDResolvesToTheMicrosoftModel() {
+    defaults.set("microsoft/microsoft-decision-1", forKey: VercelDecisionModel.userDefaultsKey)
+    #expect(VercelDecisionModel.current(in: defaults) == .microsoftDecision)
+    #expect(VercelDecisionModel.current(in: defaults).recipientName == "Microsoft")
+  }
+
+  @Test(arguments: ["", "typesafe-ai/unknown", "microsoft/unknown", "Decision-1"])
   func unknownStoredValueResolvesToJEV(stored: String) {
     defaults.set(stored, forKey: VercelDecisionModel.userDefaultsKey)
     #expect(VercelDecisionModel.current(in: defaults) == .jev)

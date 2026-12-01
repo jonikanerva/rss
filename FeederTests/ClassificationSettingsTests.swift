@@ -172,7 +172,7 @@ struct ReclassificationPromptTests {
   }
 
   @Test(arguments: [
-    (VercelDecisionModel.decision1, "Decision-1 through Vercel AI Gateway"),
+    (VercelDecisionModel.microsoftDecision, "Decision-1.1 through Vercel AI Gateway"),
     (VercelDecisionModel.lunaDecisions, "GPT-6 Luna Decisions through Vercel AI Gateway"),
   ])
   func vercelModelPickWithASavedKeyAsksWithTheModelTarget(model: VercelDecisionModel, target: String) async {
@@ -194,7 +194,7 @@ struct ReclassificationPromptTests {
   func vercelModelPickWithoutASavedKeyNeverAsks() async {
     let settings = ClassificationSettingsModel(provider: .vercel, store: MemoryClassificationKeyStore(), isInert: true)
     await settings.refreshKey()
-    #expect(settings.selectVercelModel(.decision1))
+    #expect(settings.selectVercelModel(.microsoftDecision))
     #expect(settings.reclassificationPrompt == .idle)
   }
 
