@@ -335,7 +335,7 @@ struct DataWriterEntryTests {
     _ = try await writer.persistEntries(entries, unreadIDs: Set(entries.map(\.id)))
 
     // Mark 1001 as unread, 1002 and 1003 become read — 2 flips (1002, 1003)
-    let firstFlips = try await writer.updateReadState(unreadIDs: Set([1001]), queuedReadIDs: [], queuedUnreadIDs: [])
+    let firstFlips = try await writer.updateReadState(unreadIDs: Set([1001]), queuedReadIDs: [], queuedUnreadIDs: [], heldIDs: [])
     #expect(firstFlips == 2)
 
     #expect(try await writer.fetchEntrySnapshot(feedbinEntryID: 1001)?.isRead == false)
@@ -343,7 +343,7 @@ struct DataWriterEntryTests {
     #expect(try await writer.fetchEntrySnapshot(feedbinEntryID: 1003)?.isRead == true)
 
     // Flip: only 1002 unread, rest become read — 2 flips (1001 read, 1002 unread)
-    let secondFlips = try await writer.updateReadState(unreadIDs: Set([1002]), queuedReadIDs: [], queuedUnreadIDs: [])
+    let secondFlips = try await writer.updateReadState(unreadIDs: Set([1002]), queuedReadIDs: [], queuedUnreadIDs: [], heldIDs: [])
     #expect(secondFlips == 2)
 
     #expect(try await writer.fetchEntrySnapshot(feedbinEntryID: 1001)?.isRead == true)
@@ -356,7 +356,7 @@ struct DataWriterEntryTests {
     let writer = try await makeWriter()
 
     // No entries exist — should not crash, should report 0 flips
-    let flips = try await writer.updateReadState(unreadIDs: Set(), queuedReadIDs: [], queuedUnreadIDs: [])
+    let flips = try await writer.updateReadState(unreadIDs: Set(), queuedReadIDs: [], queuedUnreadIDs: [], heldIDs: [])
     #expect(flips == 0)
   }
 
@@ -371,7 +371,7 @@ struct DataWriterEntryTests {
     try await writer.markEntriesRead(feedbinEntryIDs: [queuedRead, readNotQueued])
 
     let flips = try await writer.updateReadState(
-      unreadIDs: serverUnreadIDs, queuedReadIDs: [queuedRead, queuedUnread], queuedUnreadIDs: [])
+      unreadIDs: serverUnreadIDs, queuedReadIDs: [queuedRead, queuedUnread], queuedUnreadIDs: [], heldIDs: [])
 
     #expect(flips == 2)
     #expect(try await writer.fetchEntrySnapshot(feedbinEntryID: queuedRead)?.isRead == true)
@@ -387,11 +387,29 @@ struct DataWriterEntryTests {
     let entries = try [queuedUnread, serverRead].map { try FeedbinFixtures.entry(id: $0) }
     _ = try await writer.persistEntries(entries, unreadIDs: [])
 
-    let flips = try await writer.updateReadState(unreadIDs: [], queuedReadIDs: [], queuedUnreadIDs: [queuedUnread])
+    let flips = try await writer.updateReadState(unreadIDs: [], queuedReadIDs: [], queuedUnreadIDs: [queuedUnread], heldIDs: [])
 
     #expect(flips == 1)
     #expect(try await writer.fetchEntrySnapshot(feedbinEntryID: queuedUnread)?.isRead == false)
     #expect(try await writer.fetchEntrySnapshot(feedbinEntryID: serverRead)?.isRead == true)
+  }
+
+  @Test
+  func updateReadStateKeepsTheStoredStateOfHeldIDs() async throws {
+    let writer = try await makeWriter()
+    try await seedFeed(writer)
+    let (heldUnread, heldRead, notHeld) = (1001, 1002, 1003)
+    let entries = try [heldUnread, heldRead, notHeld].map { try FeedbinFixtures.entry(id: $0) }
+    _ = try await writer.persistEntries(entries, unreadIDs: [heldUnread, notHeld])
+    try await writer.markEntriesRead(feedbinEntryIDs: [heldRead])
+
+    let flips = try await writer.updateReadState(
+      unreadIDs: [heldRead], queuedReadIDs: [heldUnread], queuedUnreadIDs: [], heldIDs: [heldUnread, heldRead])
+
+    #expect(flips == 1)
+    #expect(try await writer.fetchEntrySnapshot(feedbinEntryID: heldUnread)?.isRead == false)
+    #expect(try await writer.fetchEntrySnapshot(feedbinEntryID: heldRead)?.isRead == true)
+    #expect(try await writer.fetchEntrySnapshot(feedbinEntryID: notHeld)?.isRead == true)
   }
 
   // MARK: - markEntriesUnread

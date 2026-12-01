@@ -30,7 +30,8 @@ final class TimelineState {
   private let readQueue: SyncEngine
 
   /// Opened articles that are not yet read in the store. The rows render dim.
-  /// Each change goes to the quit record synchronously.
+  /// Each ID entered the read queue when it joined. Each change goes to the
+  /// engine's window record synchronously.
   private(set) var pendingReadIDs: Set<Int> = [] {
     didSet { readQueue.recordPendingReads(pendingReadIDs, forWindow: windowID) }
   }
@@ -69,11 +70,6 @@ final class TimelineState {
   /// Unread rows of the loaded window, one side of the overlay prune.
   @ObservationIgnored
   private var renderedUnreadIDs: Set<Int> = []
-  /// Overlay IDs that a flush or Mark All of this window queued. A flush or
-  /// the close does not queue them again: a push can have sent them, and a
-  /// second push would undo a later mark-unread on another device.
-  @ObservationIgnored
-  private var queuedOverlayIDs: Set<Int> = []
 
   init(store: StoreActors, readQueue: SyncEngine) {
     writer = store.writer
@@ -83,19 +79,16 @@ final class TimelineState {
 
   // MARK: - Read intents
 
-  /// An article was selected. An unread article joins the overlay one yield
-  /// later, so the selection commit renders first. Nothing is written to the
-  /// store here.
+  /// An article was selected. An unread article joins the overlay and the
+  /// read queue one yield later, so the selection commit renders first.
+  /// Nothing is written to the store here.
   @discardableResult
   func entrySelected(feedbinEntryID: Int, isRead: Bool) -> Task<Void, Never>? {
     guard !isRead else { return nil }
     let generation = sessionGeneration
     return applyPendingReadAfterYield(feedbinEntryID: feedbinEntryID) { id in
       guard generation == self.sessionGeneration else { return }
-      // The store holds the article as unread again, so this is a new read.
-      self.queuedOverlayIDs.remove(id)
-      self.pendingUnreadIDs.remove(id)
-      self.pendingReadIDs.insert(id)
+      self.acceptRead(id)
     }
   }
 
@@ -105,11 +98,19 @@ final class TimelineState {
       feedbinEntryID: id, storeIsRead: storeIsRead, pendingRead: pendingReadIDs, pendingUnread: pendingUnreadIDs)
   }
 
-  /// Mark one article as read. It joins the overlay, the same as an opened
-  /// article, and the next flush queues it and writes it.
+  /// Mark one article as read. It joins the overlay and the read queue, the
+  /// same as an opened article, and the next flush writes it.
   func markRead(feedbinEntryID id: Int) {
+    acceptRead(id)
+  }
+
+  /// A dimmed row that the user opens again is already in the overlay. Its ID
+  /// does not enter the queue again: a push can have retired it, and a second
+  /// push would undo a later mark-unread on another device.
+  private func acceptRead(_ id: Int) {
+    guard !pendingReadIDs.contains(id) else { return }
+    readQueue.queueReadIDs([id])
     pendingUnreadIDs.remove(id)
-    queuedOverlayIDs.remove(id)
     pendingReadIDs.insert(id)
   }
 
@@ -120,7 +121,6 @@ final class TimelineState {
   @discardableResult
   func markUnread(feedbinEntryID id: Int) -> Task<Void, Never> {
     pendingReadIDs.remove(id)
-    queuedOverlayIDs.remove(id)
     pendingUnreadIDs.insert(id)
     readQueue.queueUnreadIDs([id])
     let generation = sessionGeneration
@@ -137,9 +137,9 @@ final class TimelineState {
     }
   }
 
-  /// Queue the overlay IDs that this window did not queue, then write the
-  /// overlay as read. The refresh follows only a committed write. On failure the IDs stay queued and stay in the overlay,
-  /// and the next sync writes them as read. Returns `nil` when the overlay is
+  /// Write the overlay as read. The overlay IDs are already queued, so a flush
+  /// does not queue them. The refresh follows only a committed write. On
+  /// failure the IDs stay in the overlay. Returns `nil` when the overlay is
   /// empty.
   @discardableResult
   func flushPendingReads(_ reason: FlushReason) -> Task<Void, Never>? {
@@ -149,9 +149,6 @@ final class TimelineState {
     if reason != .sceneInactive { pendingUnreadIDs = [] }
     let ids = pendingReadIDs
     guard !ids.isEmpty else { return nil }
-    let unqueued = ids.subtracting(queuedOverlayIDs)
-    if !unqueued.isEmpty { readQueue.queueReadIDs(unqueued) }
-    queuedOverlayIDs.formUnion(unqueued)
     let generation = sessionGeneration
     let writer = writer
     return Task {
@@ -176,28 +173,25 @@ final class TimelineState {
     }
   }
 
-  /// The window closed. Queue the overlay IDs that this window did not queue,
-  /// and write the overlay as read. Then release the overlay and its quit
-  /// record, and drop every read-intent effect that is still in flight, so a
-  /// later flush of this owner finds an empty overlay. Returns `nil` when the
-  /// overlay is empty.
+  /// The window closed. Write the overlay as read. Then release the overlay
+  /// and its engine record, and drop every read-intent effect that is still in
+  /// flight, so a later flush of this owner finds an empty overlay. Returns
+  /// `nil` when the overlay is empty.
   @discardableResult
   func windowClosed() -> Task<Void, Never>? {
     let ids = pendingReadIDs
-    let unqueued = ids.subtracting(queuedOverlayIDs)
-    if !unqueued.isEmpty { readQueue.queueReadIDs(unqueued) }
     sessionGeneration &+= 1
     pendingReadIDs = []
     pendingUnreadIDs = []
     renderedUnreadIDs = []
-    queuedOverlayIDs = []
     guard !ids.isEmpty else { return nil }
     let writer = writer
     return Task {
       do {
         try await writer.markEntriesRead(feedbinEntryIDs: ids)
       } catch {
-        // The IDs stay queued: the next sync or launch writes them as read.
+        // A queued ID stays read in the next pull, and a retired ID reads as
+        // read in Feedbin.
         logger.error("Close flush failed: \(error.localizedDescription)")
       }
     }
@@ -212,10 +206,12 @@ final class TimelineState {
     listVersion &+= 1
   }
 
-  /// Mark the plan's rows as read. The rows dim at once; the list refreshes
-  /// only after the store write commits.
+  /// Mark the plan's rows as read. The rows dim and enter the read queue at
+  /// once, also when the engine call fails before its own queue step. The list
+  /// refreshes only after the store write commits.
   @discardableResult
   func markAllAsRead(_ plan: MarkAllReadPlan) -> Task<Void, Never> {
+    readQueue.queueReadIDs(plan.optimisticIDs.subtracting(pendingReadIDs))
     pendingUnreadIDs.subtract(plan.optimisticIDs)
     pendingReadIDs.formUnion(plan.optimisticIDs)
     let generation = sessionGeneration
@@ -224,17 +220,14 @@ final class TimelineState {
       guard generation == sessionGeneration else { return }
       switch outcome {
       case .written:
-        // `SyncEngine.markAllAsRead(scope:search:)` queued the unread rows of the
-        // scope that match the search before its write. A searched plan has no
-        // optimistic IDs, so this union adds only IDs that the call queued.
-        queuedOverlayIDs.formUnion(plan.optimisticIDs)
         listVersion &+= 1
       case .nothingToMark:
         // The overlay can hold rows that are already read in the store.
         snapshotVersion &+= 1
-      case .failed(let queuedIDs):
-        // The write failed after the queue step: the queued rows stay queued.
-        queuedOverlayIDs.formUnion(queuedIDs.intersection(pendingReadIDs))
+      case .failed:
+        // `SyncEngine.markAllAsRead(scope:search:)` keeps the queued rows
+        // queued.
+        break
       }
     }
   }
@@ -264,10 +257,7 @@ final class TimelineState {
       snapshotUnread: unreadSnapshot.unreadFeedbinEntryIDs,
       renderedUnread: renderedUnreadIDs
     )
-    if retained != pendingReadIDs {
-      pendingReadIDs = retained
-      queuedOverlayIDs.formIntersection(retained)
-    }
+    if retained != pendingReadIDs { pendingReadIDs = retained }
   }
 
   // MARK: - Unread snapshot
@@ -350,7 +340,6 @@ final class TimelineState {
     pendingReadIDs = []
     pendingUnreadIDs = []
     renderedUnreadIDs = []
-    queuedOverlayIDs = []
   }
 
   /// The previous account's data is deleted. The list and the snapshot reload.

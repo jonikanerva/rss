@@ -20,6 +20,8 @@ struct SyncEngineTests {
   /// `.serialized` would not help: it orders tests within one suite only.
   private let isolatedDefaults: IsolatedDefaults
   private var defaults: UserDefaults { isolatedDefaults.defaults }
+  /// The read-push timer of the test's engines. It fires only on request.
+  private let timer = ManualSleep()
 
   init() throws {
     isolatedDefaults = try IsolatedDefaults("SyncEngine")
@@ -41,9 +43,14 @@ struct SyncEngineTests {
 
   /// An engine on this test's `UserDefaults` suite. Without a client it cannot
   /// reach Feedbin, as in an offline launch.
-  private func makeEngine(writer: DataWriter, client: (any FeedbinClientProtocol)? = nil) -> SyncEngine {
-    // The attached fake bypasses the account phase, as in a headless launch.
-    let engine = SyncEngine(defaults: defaults, credentialStore: MemoryFeedbinCredentialStore(), account: .unused)
+  private func makeEngine(
+    writer: DataWriter, client: (any FeedbinClientProtocol)? = nil, defaults: UserDefaults? = nil
+  ) -> SyncEngine {
+    // The attached fake replaces the client of the signed-in account.
+    let timer = timer
+    let engine = SyncEngine(
+      defaults: defaults ?? self.defaults, credentialStore: MemoryFeedbinCredentialStore(),
+      account: .signedIn(username: "reader@example.com"), sleep: { try await timer.sleep($0) })
     engine.attachWriter(writer)
     if let client { engine.attachClient(client) }
     return engine
@@ -274,8 +281,10 @@ struct SyncEngineTests {
 
   // MARK: - 7. Read queue across quit, failed pushes, and syncs
 
+  /// The window reads were pushed and retired, but no flush wrote them to the
+  /// store. An offline relaunch still shows them as read.
   @Test
-  func quitQueuesEveryWindowAndRelaunchMarksThemReadOffline() async throws {
+  func quitRecordsTheUnflushedReadsAndAnOfflineRelaunchShowsThemRead() async throws {
     let writer = try await DataWriterTestSupport.makeWriter()
     try await seedUnreadEntries([1, 2, 3, 4], in: writer)
     let quitting = makeEngine(writer: writer)
@@ -292,10 +301,12 @@ struct SyncEngineTests {
       #expect(try await isRead(id, in: writer) == true, "entry \(id)")
     }
     #expect(try await isRead(4, in: writer) == false)
+    #expect(defaults.object(forKey: unflushedReadIDsUserDefaultsKey) == nil)
   }
 
+  /// The quit record is not a push intent: a pushed read is not sent again.
   @Test
-  func quitSkipsReadsThatThisLaunchAlreadyQueued() async throws {
+  func quitSendsNoSecondPushForAPushedRead() async throws {
     let client = FakeFeedbinClient()
     let (engine, _) = try await makeEngine(with: client)
     engine.recordPendingReads([1], forWindow: UUID())
@@ -308,6 +319,7 @@ struct SyncEngineTests {
 
     await engine.pushPendingReads()
     #expect(await client.deleteUnreadEntriesCallLog == [[1]])
+    #expect(queuedReadIDs.isEmpty)
   }
 
   @Test
@@ -349,25 +361,32 @@ struct SyncEngineTests {
     #expect(await client.deleteUnreadEntriesCallLog == [[1], [2]])
   }
 
+  /// A push during a sync is sent at once. The sync pulled its unread list
+  /// before the push, so the read stays queued until the sync applies that
+  /// list, and the apply keeps the entry read.
   @Test
-  func pushSkipsWhileSyncRuns() async throws {
+  func pushDuringASyncRetiresTheReadAfterTheApply() async throws {
     let client = FakeFeedbinClient()
+    await client.setUnreadIDsResponse([7])
+    await client.setEntryPagesResponse([FeedbinFixtures.entriesPage([])])
     let gate = AsyncGate()
     defer { gate.open() }
     await client.holdEntryPages(until: gate)
-    let (engine, _) = try await makeEngine(with: client)
+    let (engine, writer) = try await makeEngine(with: client)
+    try await seedUnreadEntries([7], in: writer)
     let firstSync = Task { await engine.sync() }
     try await waitUntil("the sync reaches the entry pages") { await client.fetchEntryPagesCallCount == 1 }
-
     engine.queueReadIDs([7])
+    try await writer.markEntriesRead(feedbinEntryIDs: [7])
+
     await engine.pushPendingReads()
-    #expect(await client.deleteUnreadEntriesCallLog.isEmpty)
+    #expect(await client.deleteUnreadEntriesCallLog == [[7]])
+    #expect(queuedReadIDs == [7])
     gate.open()
     await firstSync.value
-    #expect(await client.deleteUnreadEntriesCallLog.isEmpty)
 
-    await engine.sync()
-    #expect(await client.deleteUnreadEntriesCallLog == [[7]])
+    #expect(try await isRead(7, in: writer) == true)
+    #expect(queuedReadIDs.isEmpty)
   }
 
   @Test
@@ -426,15 +445,15 @@ struct SyncEngineTests {
     #expect(await client.createUnreadEntriesCallLog == [[1]])
   }
 
+  /// A read after an unread of the same article is a new intent.
   @Test
-  func quitQueuesAReadAgainAfterAnUnread() async throws {
+  func readAfterAnUnreadIsANewIntent() async throws {
     let client = FakeFeedbinClient()
     let (engine, _) = try await makeEngine(with: client)
     engine.queueReadIDs([1])
     engine.queueUnreadIDs([1])
-    engine.recordPendingReads([1], forWindow: UUID())
 
-    engine.queueRecordedPendingReads()
+    engine.queueReadIDs([1])
     await engine.pushPendingReads()
 
     #expect(await client.deleteUnreadEntriesCallLog == [[1]])
@@ -452,6 +471,478 @@ struct SyncEngineTests {
 
     #expect(try await isRead(1, in: writer) == false)
     #expect(try await isRead(2, in: writer) == true)
+  }
+
+  // MARK: - 7c. Push timer and retirement
+
+  private var queuedUnreadIDs: Set<Int> {
+    Set(defaults.array(forKey: pendingUnreadIDsUserDefaultsKey) as? [Int] ?? [])
+  }
+
+  /// The intent is in `UserDefaults` before any push, so another engine on
+  /// the same suite, as after a relaunch, pushes it.
+  @Test
+  func acceptedIntentIsStoredBeforeAnyPush() async throws {
+    let client = FakeFeedbinClient()
+    let (engine, writer) = try await makeEngine(with: client)
+
+    engine.queueReadIDs([1])
+    engine.queueUnreadIDs([2])
+    #expect(await client.deleteUnreadEntriesCallLog.isEmpty)
+
+    let relaunched = makeEngine(writer: writer, client: client)
+    await relaunched.pushPendingReads()
+    #expect(await client.deleteUnreadEntriesCallLog == [[1]])
+    #expect(await client.createUnreadEntriesCallLog == [[2]])
+  }
+
+  /// One timer covers every intent until it fires: a later intent does not
+  /// move the deadline.
+  @Test
+  func queuedIntentsPushOnceTheDelayEnds() async throws {
+    let client = FakeFeedbinClient()
+    let (engine, _) = try await makeEngine(with: client)
+
+    engine.queueReadIDs([1])
+    engine.queueUnreadIDs([2])
+    engine.queueReadIDs([3])
+    let timer = timer
+    try await waitUntil("the timer waits") { await timer.delays.count == 1 }
+    #expect(await client.deleteUnreadEntriesCallLog.isEmpty)
+    await timer.fire()
+    let queues = StoredReadQueues(defaults)
+    try await waitUntil("the push retires both queues") {
+      let (read, unread) = await (queues.read, queues.unread)
+      return read.isEmpty && unread.isEmpty
+    }
+
+    #expect(await timer.delays == [.seconds(5)])
+    #expect(await client.deleteUnreadEntriesCallLog.map(Set.init) == [[1, 3]])
+    #expect(await client.createUnreadEntriesCallLog == [[2]])
+  }
+
+  /// An intent that the running push missed arms a new timer.
+  @Test
+  func intentDuringAPushArmsANewTimer() async throws {
+    let client = FakeFeedbinClient()
+    let gate = AsyncGate()
+    defer { gate.open() }
+    await client.holdDeleteUnreadEntries(until: gate)
+    let (engine, _) = try await makeEngine(with: client)
+    let (timer, queues) = (timer, StoredReadQueues(defaults))
+    engine.queueReadIDs([1])
+    try await waitUntil("the first timer waits") { await timer.delays.count == 1 }
+    await timer.fire()
+    try await waitUntil("the push reaches the client") { await client.deleteUnreadEntriesCallLog.count == 1 }
+
+    engine.queueReadIDs([2])
+    try await waitUntil("a second timer waits") { await timer.delays.count == 2 }
+    gate.open()
+    try await waitUntil("the first push retires its read") { await queues.read == [2] }
+    await timer.fire()
+    try await waitUntil("the second push retires its read") { await queues.read.isEmpty }
+
+    #expect(await client.deleteUnreadEntriesCallLog == [[1], [2]])
+  }
+
+  /// Feedbin leaves out an ID that it did not apply. Only the applied IDs
+  /// retire; the other ID stays queued for the next push.
+  @Test
+  func partialAnswerRetiresOnlyTheAppliedIDs() async throws {
+    let client = FakeFeedbinClient()
+    await client.setUnappliedIDs([2])
+    let (engine, _) = try await makeEngine(with: client)
+    engine.queueUnreadIDs([1, 2])
+    engine.queueReadIDs([3, 4])
+
+    await engine.pushPendingReads()
+    #expect(queuedUnreadIDs == [2])
+    #expect(queuedReadIDs.isEmpty)
+    await client.setUnappliedIDs([])
+    await engine.pushPendingReads()
+
+    #expect(queuedUnreadIDs.isEmpty)
+    #expect(await client.createUnreadEntriesCallLog.map(Set.init) == [[1, 2], [2]])
+  }
+
+  /// The user marks the article unread and read again while its read push
+  /// runs. The intent changed after the push started, so the ID stays queued
+  /// and the next push sends it again.
+  @Test
+  func intentThatChangesDuringThePushStaysQueued() async throws {
+    let client = FakeFeedbinClient()
+    let gate = AsyncGate()
+    defer { gate.open() }
+    await client.holdDeleteUnreadEntries(until: gate)
+    let (engine, _) = try await makeEngine(with: client)
+    engine.queueReadIDs([1])
+    let push = Task { await engine.pushPendingReads() }
+    try await waitUntil("the push reaches the client") { await client.deleteUnreadEntriesCallLog.count == 1 }
+
+    engine.queueUnreadIDs([1])
+    engine.queueReadIDs([1])
+    gate.open()
+    await push.value
+    #expect(queuedReadIDs == [1])
+    await engine.pushPendingReads()
+
+    #expect(await client.deleteUnreadEntriesCallLog == [[1], [1]])
+    #expect(await client.createUnreadEntriesCallLog.isEmpty)
+    #expect(queuedReadIDs.isEmpty)
+  }
+
+  /// A push retries every ID of a failed request, and the retry retires them.
+  @Test
+  func failedPushRetriesAndThenRetires() async throws {
+    let client = FakeFeedbinClient()
+    await client.setCreateUnreadEntriesError(URLError(.timedOut))
+    let (engine, _) = try await makeEngine(with: client)
+    engine.queueUnreadIDs([1])
+
+    await engine.pushPendingReads()
+    #expect(queuedUnreadIDs == [1])
+    await client.setCreateUnreadEntriesError(nil)
+    await engine.pushPendingReads()
+
+    #expect(queuedUnreadIDs.isEmpty)
+    #expect(await client.createUnreadEntriesCallLog == [[1], [1]])
+  }
+
+  /// A push that starts while another push runs waits for it. Two requests at
+  /// once would share the intent-change record of one request.
+  @Test
+  func overlappingPushesRunOneAfterTheOther() async throws {
+    let client = FakeFeedbinClient()
+    let gate = AsyncGate()
+    defer { gate.open() }
+    await client.holdDeleteUnreadEntries(until: gate)
+    let (engine, _) = try await makeEngine(with: client)
+    engine.queueReadIDs([1])
+    let first = Task { await engine.pushPendingReads() }
+    try await waitUntil("the first push reaches the client") { await client.deleteUnreadEntriesCallLog.count == 1 }
+
+    engine.queueReadIDs([2])
+    let second = Task { await engine.pushPendingReads() }
+    // Give a second push that does not wait the time to send its request.
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(await client.deleteUnreadEntriesCallLog.count == 1)
+    gate.open()
+    await first.value
+    await second.value
+
+    #expect(await client.deleteUnreadEntriesCallLog == [[1], [2]])
+    #expect(queuedReadIDs.isEmpty)
+  }
+
+  /// A push of more than one batch fails after the first batch. The IDs of
+  /// the completed batch retire; the other IDs stay queued.
+  @Test
+  func partlyFailedPushRetiresTheAppliedBatch() async throws {
+    let client = FakeFeedbinClient()
+    await client.setDeleteUnreadEntriesError(
+      PartialReadStatePush(appliedIDs: [1, 2], cause: URLError(.networkConnectionLost)))
+    let (engine, _) = try await makeEngine(with: client)
+    engine.queueReadIDs([1, 2, 3])
+
+    await engine.pushPendingReads()
+
+    #expect(queuedReadIDs == [3])
+  }
+
+  // MARK: - 7d. Read-state routine
+
+  @Test
+  func routinePushesBeforeItPulls() async throws {
+    let client = FakeFeedbinClient()
+    await client.setUnreadIDsResponse([2])
+    let gate = AsyncGate()
+    defer { gate.open() }
+    await client.holdDeleteUnreadEntries(until: gate)
+    let (engine, writer) = try await makeEngine(with: client)
+    try await seedUnreadEntries([1, 2, 3], in: writer)
+    engine.queueReadIDs([1])
+
+    let routine = try #require(engine.refreshReadState())
+    try await waitUntil("the push reaches the client") { await client.deleteUnreadEntriesCallLog.count == 1 }
+    #expect(await client.unreadIDsCallCount == 0)
+    gate.open()
+    await routine.value
+
+    #expect(await client.unreadIDsCallCount == 1)
+    #expect(try await isRead(1, in: writer) == true)
+    #expect(try await isRead(2, in: writer) == false)
+    #expect(try await isRead(3, in: writer) == true)
+    #expect(queuedReadIDs.isEmpty)
+  }
+
+  /// The push fails, so Feedbin still lists the read entry as unread. The
+  /// queue keeps the read, and the pull does not undo it.
+  @Test
+  func routineWithAFailedPushKeepsTheQueueAndTheLocalRead() async throws {
+    let client = FakeFeedbinClient()
+    await client.setUnreadIDsResponse([1, 2])
+    await client.setDeleteUnreadEntriesError(URLError(.notConnectedToInternet))
+    let (engine, writer) = try await makeEngine(with: client)
+    try await seedUnreadEntries([1, 2], in: writer)
+    engine.queueReadIDs([1])
+    try await writer.markEntriesRead(feedbinEntryIDs: [1])
+
+    await engine.refreshReadState()?.value
+
+    #expect(queuedReadIDs == [1])
+    #expect(try await isRead(1, in: writer) == true)
+    #expect(try await isRead(2, in: writer) == false)
+    #expect(engine.lastError == nil)
+  }
+
+  @Test
+  func routineWithAFailedPullChangesNoLocalState() async throws {
+    let client = FakeFeedbinClient()
+    await client.setUnreadIDsError(URLError(.notConnectedToInternet))
+    let (engine, writer) = try await makeEngine(with: client)
+    try await seedUnreadEntries([1, 2], in: writer)
+    let version = engine.lastPersistedPageVersion
+
+    await engine.refreshReadState()?.value
+
+    #expect(try await isRead(1, in: writer) == false)
+    #expect(try await isRead(2, in: writer) == false)
+    #expect(engine.lastPersistedPageVersion == version)
+    #expect(engine.lastError == nil)
+  }
+
+  /// A routine that changes rows sends the commit signal that refreshes the
+  /// article list.
+  @Test
+  func routineThatFlipsRowsSignalsTheCommit() async throws {
+    let client = FakeFeedbinClient()
+    await client.setUnreadIDsResponse([2])
+    let (engine, writer) = try await makeEngine(with: client)
+    try await seedUnreadEntries([1, 2], in: writer)
+    let version = engine.lastPersistedPageVersion
+
+    await engine.refreshReadState()?.value
+
+    #expect(try await isRead(1, in: writer) == true)
+    #expect(engine.lastPersistedPageVersion == version + 1)
+  }
+
+  /// A window shows entry 1 as read, but no flush wrote it yet. The pull keeps
+  /// its stored state, so its row stays in the Unread list.
+  @Test
+  func routineKeepsTheStoredStateOfAWindowRead() async throws {
+    let client = FakeFeedbinClient()
+    await client.setUnreadIDsResponse([2])
+    let (engine, writer) = try await makeEngine(with: client)
+    try await seedUnreadEntries([1, 2], in: writer)
+    engine.recordPendingReads([1], forWindow: UUID())
+    engine.queueReadIDs([1])
+
+    await engine.refreshReadState()?.value
+
+    #expect(try await isRead(1, in: writer) == false)
+    #expect(queuedReadIDs.isEmpty)
+  }
+
+  /// A push that retires a read while the routine's pull runs: the pulled list
+  /// predates the push and still lists the entry as unread. The read stays
+  /// queued until the apply, so the apply keeps it read.
+  @Test
+  func pushDuringTheRoutinePullCannotUndoTheRead() async throws {
+    let client = FakeFeedbinClient()
+    await client.setUnreadIDsResponse([1, 2])
+    let gate = AsyncGate()
+    defer { gate.open() }
+    await client.holdUnreadIDs(until: gate)
+    let (engine, writer) = try await makeEngine(with: client)
+    try await seedUnreadEntries([1, 2], in: writer)
+    let routine = try #require(engine.refreshReadState())
+    try await waitUntil("the pull reaches the client") { await client.unreadIDsCallCount == 1 }
+    engine.queueReadIDs([1])
+    try await writer.markEntriesRead(feedbinEntryIDs: [1])
+
+    await engine.pushPendingReads()
+    #expect(queuedReadIDs == [1])
+    gate.open()
+    await routine.value
+
+    #expect(try await isRead(1, in: writer) == true)
+    #expect(queuedReadIDs.isEmpty)
+  }
+
+  /// A cancelled routine applies nothing, also when its pull already ended.
+  @Test
+  func cancelledRoutineAppliesNothing() async throws {
+    let client = FakeFeedbinClient()
+    await client.setUnreadIDsResponse([])
+    let gate = AsyncGate()
+    defer { gate.open() }
+    await client.holdUnreadIDs(until: gate)
+    let (engine, writer) = try await makeEngine(with: client)
+    try await seedUnreadEntries([1], in: writer)
+    let routine = try #require(engine.refreshReadState())
+    try await waitUntil("the pull reaches the client") { await client.unreadIDsCallCount == 1 }
+
+    routine.cancel()
+    gate.open()
+    await routine.value
+
+    #expect(try await isRead(1, in: writer) == false)
+  }
+
+  /// The headless launch has no signed-in account and an inert client that
+  /// pulls an empty unread list. The routine does not start, so the seeded
+  /// entries stay unread.
+  @Test
+  func routineDoesNotStartWithoutASignedInAccount() async throws {
+    let writer = try await DataWriterTestSupport.makeWriter()
+    try await seedUnreadEntries([1, 2], in: writer)
+    let engine = SyncEngine(defaults: defaults, credentialStore: MemoryFeedbinCredentialStore(), account: .unused)
+    engine.attachWriter(writer)
+    engine.attachClient(InertFeedbinClient())
+
+    #expect(engine.refreshReadState() == nil)
+
+    #expect(try await isRead(1, in: writer) == false)
+    #expect(try await isRead(2, in: writer) == false)
+  }
+
+  /// A push during a pull retires its read only after the apply. The next
+  /// push during the same pull must not send that read again: a second send
+  /// would undo a later unread from another device.
+  @Test
+  func pushDuringAPullDoesNotSendADeferredReadAgain() async throws {
+    let client = FakeFeedbinClient()
+    let gate = AsyncGate()
+    defer { gate.open() }
+    await client.holdUnreadIDs(until: gate)
+    let (engine, _) = try await makeEngine(with: client)
+    let routine = try #require(engine.refreshReadState())
+    try await waitUntil("the pull reaches the client") { await client.unreadIDsCallCount == 1 }
+    engine.queueReadIDs([1])
+    await engine.pushPendingReads()
+
+    engine.queueReadIDs([2])
+    await engine.pushPendingReads()
+    gate.open()
+    await routine.value
+
+    #expect(await client.deleteUnreadEntriesCallLog == [[1], [2]])
+    #expect(queuedReadIDs.isEmpty)
+  }
+
+  /// A sync that starts during the routine waits for it, so two applies of
+  /// different pulls do not interleave.
+  @Test
+  func syncWaitsForARunningRoutine() async throws {
+    let client = FakeFeedbinClient()
+    await client.setEntryPagesResponse([FeedbinFixtures.entriesPage([])])
+    let gate = AsyncGate()
+    defer { gate.open() }
+    await client.holdUnreadIDs(until: gate)
+    let (engine, _) = try await makeEngine(with: client)
+    let routine = try #require(engine.refreshReadState())
+    try await waitUntil("the pull reaches the client") { await client.unreadIDsCallCount == 1 }
+
+    let sync = Task { await engine.sync() }
+    try await waitUntil("the sync starts") { await engine.isSyncing }
+    // Give a sync that does not wait the time to send its first request.
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(await client.fetchSubscriptionsCallCount == 0)
+    gate.open()
+    await routine.value
+    await sync.value
+
+    #expect(await client.fetchSubscriptionsCallCount == 1)
+  }
+
+  /// A second call joins the running routine. A call during a sync starts no
+  /// routine: the sync pushes and pulls by itself.
+  @Test
+  func routineJoinsARunningRoutineAndSkipsDuringASync() async throws {
+    let client = FakeFeedbinClient()
+    await client.setEntryPagesResponse([FeedbinFixtures.entriesPage([])])
+    let gate = AsyncGate()
+    let pagesGate = AsyncGate()
+    defer {
+      gate.open()
+      pagesGate.open()
+    }
+    await client.holdUnreadIDs(until: gate)
+    await client.holdEntryPages(until: pagesGate)
+    let (engine, _) = try await makeEngine(with: client)
+
+    let first = try #require(engine.refreshReadState())
+    #expect(engine.refreshReadState() == first)
+    let sync = Task { await engine.sync() }
+    try await waitUntil("the sync starts") { await engine.isSyncing }
+    gate.open()
+    await first.value
+    try await waitUntil("the sync reaches the entry pages") { await client.fetchEntryPagesCallCount == 1 }
+    #expect(engine.refreshReadState() == nil)
+    pagesGate.open()
+    await sync.value
+
+    #expect(await client.unreadIDsCallCount == 2)
+  }
+
+  // MARK: - 7e. Two devices on one account
+
+  /// One engine, writer, and `UserDefaults` suite per device, on one shared
+  /// Feedbin account. Every entry starts unread.
+  private func makeDevice(
+    on account: FakeFeedbinAccount, defaults: UserDefaults, entryIDs: [Int]
+  ) async throws -> (SyncEngine, DataWriter) {
+    let writer = try await DataWriterTestSupport.makeWriter()
+    try await seedUnreadEntries(entryIDs, in: writer)
+    let engine = makeEngine(writer: writer, client: SharedAccountFeedbinClient(account: account), defaults: defaults)
+    return (engine, writer)
+  }
+
+  @Test
+  func readOnOneDeviceShowsAsReadOnTheOtherAfterActivation() async throws {
+    let account = FakeFeedbinAccount(unreadIDs: [1, 2, 3])
+    let otherDefaults = try IsolatedDefaults("SyncEngine.other")
+    let (mac, macStore) = try await makeDevice(on: account, defaults: defaults, entryIDs: [1, 2, 3])
+    let (phone, phoneStore) = try await makeDevice(on: account, defaults: otherDefaults.defaults, entryIDs: [1, 2, 3])
+
+    mac.queueReadIDs([1])
+    await mac.pushPendingReads()
+    await phone.refreshReadState()?.value
+    #expect(try await isRead(1, in: phoneStore) == true)
+    #expect(try await isRead(2, in: phoneStore) == false)
+
+    phone.queueReadIDs([3])
+    await phone.refreshReadState()?.value
+    await mac.refreshReadState()?.value
+    #expect(try await isRead(3, in: macStore) == true)
+    #expect(try await isRead(2, in: macStore) == false)
+  }
+
+  /// Opposite edits of one article: the push that Feedbin applies last wins on
+  /// both devices.
+  @Test(arguments: [true, false])
+  func oppositeEditsEndWithTheLastPush(unreadPushesLast: Bool) async throws {
+    let account = FakeFeedbinAccount(unreadIDs: [1])
+    let otherDefaults = try IsolatedDefaults("SyncEngine.other")
+    let (reader, readerStore) = try await makeDevice(on: account, defaults: defaults, entryIDs: [1])
+    let (unreader, unreaderStore) = try await makeDevice(on: account, defaults: otherDefaults.defaults, entryIDs: [1])
+    try await unreaderStore.markEntriesRead(feedbinEntryIDs: [1])
+
+    reader.queueReadIDs([1])
+    unreader.queueUnreadIDs([1])
+    if unreadPushesLast {
+      await reader.pushPendingReads()
+      await unreader.pushPendingReads()
+    } else {
+      await unreader.pushPendingReads()
+      await reader.pushPendingReads()
+    }
+    await reader.refreshReadState()?.value
+    await unreader.refreshReadState()?.value
+
+    #expect(try await isRead(1, in: readerStore) == !unreadPushesLast)
+    #expect(try await isRead(1, in: unreaderStore) == !unreadPushesLast)
   }
 
   // MARK: - 7b. Mark all read
@@ -531,7 +1022,7 @@ struct SyncEngineTests {
     engine.queueReadIDs(ids)
     let syncSnapshot = queuedReadIDs
     try await writer.markEntriesRead(feedbinEntryIDs: ids)
-    let flips = try await writer.updateReadState(unreadIDs: [1, 2, 3, 4], queuedReadIDs: syncSnapshot, queuedUnreadIDs: [])
+    let flips = try await writer.updateReadState(unreadIDs: [1, 2, 3, 4], queuedReadIDs: syncSnapshot, queuedUnreadIDs: [], heldIDs: [])
 
     #expect(flips == 1, "only entry 4 becomes unread")
     #expect(try await isRead(1, in: writer) == true)

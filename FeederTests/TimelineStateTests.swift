@@ -12,6 +12,8 @@ import Testing
 struct TimelineStateTests {
   private let isolatedDefaults: IsolatedDefaults
   private var defaults: UserDefaults { isolatedDefaults.defaults }
+  /// The read-push timer never fires, so no test pushes by itself.
+  private let timer = ManualSleep()
 
   init() throws {
     isolatedDefaults = try IsolatedDefaults("TimelineState")
@@ -19,9 +21,13 @@ struct TimelineStateTests {
 
   // MARK: - Builders
 
-  private func makeEngine(writer: DataWriter) -> SyncEngine {
-    let engine = SyncEngine(defaults: defaults, credentialStore: MemoryFeedbinCredentialStore(), account: .unused)
-    engine.attachWriter(writer)
+  /// An engine with no writer when `writer` is `nil`.
+  private func makeEngine(writer: DataWriter?) -> SyncEngine {
+    let timer = timer
+    let engine = SyncEngine(
+      defaults: defaults, credentialStore: MemoryFeedbinCredentialStore(), account: .unused,
+      sleep: { try await timer.sleep($0) })
+    if let writer { engine.attachWriter(writer) }
     return engine
   }
 
@@ -459,6 +465,7 @@ struct TimelineStateTests {
     await insertion?.value
 
     #expect(timeline.pendingReadIDs.isEmpty)
+    #expect(queuedReadIDs.isEmpty)
   }
 
   @Test
@@ -506,10 +513,15 @@ struct TimelineStateTests {
 
   // MARK: - Integration contracts
 
-  /// A selection does not write the store: the overlay holds the read until a
-  /// flush.
+  private var unflushedReadIDs: Set<Int> {
+    storedIDs(unflushedReadIDsUserDefaultsKey, in: defaults)
+  }
+
+  /// A selection queues the read at once, before any push and independent of
+  /// the overlay, and does not write the store: the overlay holds the read
+  /// until a flush.
   @Test
-  func selectionWritesNothingToTheStore() async throws {
+  func selectionQueuesTheReadAndWritesNothingToTheStore() async throws {
     let (store, engine) = try await inMemory()
     try await seedUnread([1], in: store.writer)
     let timeline = makeTimeline(store: store, engine: engine)
@@ -517,46 +529,58 @@ struct TimelineStateTests {
     await select(1, timeline)
 
     #expect(timeline.pendingReadIDs == [1])
+    #expect(queuedReadIDs == [1])
     #expect(try await isRead(1, store) == false)
-    #expect(queuedReadIDs.isEmpty)
+  }
+
+  @Test
+  func markReadQueuesTheReadAtOnce() async throws {
+    let (store, engine) = try await inMemory()
+    let timeline = makeTimeline(store: store, engine: engine)
+
+    timeline.markRead(feedbinEntryID: 1)
+
+    #expect(queuedReadIDs == [1])
   }
 
   /// One main window per owner: a new window starts empty, and the quit step
-  /// queues the reads of every window.
+  /// records the reads of every window.
   @Test
-  func eachWindowRecordsItsOwnReadsForTheQuitStep() async throws {
+  func eachWindowQueuesAndRecordsItsOwnReads() async throws {
     let (store, engine) = try await inMemory()
     let first = makeTimeline(store: store, engine: engine)
     await select(1, first)
     let second = makeTimeline(store: store, engine: engine)
     #expect(second.pendingReadIDs.isEmpty)
     await select(2, second)
-
-    engine.queueRecordedPendingReads()
-
     #expect(queuedReadIDs == [1, 2])
+
+    engine.recordUnflushedReads()
+
+    #expect(unflushedReadIDs == [1, 2])
   }
 
-  /// A window that goes away without a close flush keeps its quit record.
+  /// A window that goes away without a close flush keeps its record.
   @Test
-  func closedWindowReadsStillReachTheQuitQueue() async throws {
+  func readsOfAWindowThatWentAwayStillReachTheQuitRecord() async throws {
     let (store, engine) = try await inMemory()
     var window: TimelineState? = makeTimeline(store: store, engine: engine)
     if let window { await select(7, window) }
     window = nil
 
-    engine.queueRecordedPendingReads()
+    engine.recordUnflushedReads()
 
     #expect(window == nil)
     #expect(queuedReadIDs == [7])
+    #expect(unflushedReadIDs == [7])
   }
 
   // MARK: - Window close
 
-  /// A closed window queues its overlay, writes it as read, and releases its
-  /// quit record. The closed window sends no refresh signal.
+  /// A closed window writes its overlay as read and releases its record. The
+  /// closed window sends no refresh signal.
   @Test
-  func windowCloseQueuesWritesAndReleasesTheOverlay() async throws {
+  func windowCloseWritesAndReleasesTheOverlay() async throws {
     let (store, engine) = try await inMemory()
     try await seedUnread([1, 2], in: store.writer)
     let timeline = makeTimeline(store: store, engine: engine)
@@ -603,9 +627,10 @@ struct TimelineStateTests {
     defaults.removeObject(forKey: pendingReadIDsUserDefaultsKey)
 
     #expect(timeline.flushPendingReads(.sceneInactive) == nil)
-    engine.queueRecordedPendingReads()
+    engine.recordUnflushedReads()
 
     #expect(queuedReadIDs.isEmpty)
+    #expect(unflushedReadIDs.isEmpty)
   }
 
   /// The scene flush can run before the close, and a push can drain the
@@ -624,7 +649,7 @@ struct TimelineStateTests {
     let closeFlush = timeline.windowClosed()
     await sceneFlush?.value
     await closeFlush?.value
-    engine.queueRecordedPendingReads()
+    engine.recordUnflushedReads()
 
     #expect(queuedReadIDs.isEmpty)
     #expect(try await isRead(1, store) == true)
@@ -633,8 +658,8 @@ struct TimelineStateTests {
     #expect(timeline.snapshotVersion == 0)
   }
 
-  /// A selection that lands after the close must not add a quit record for
-  /// the closed window.
+  /// A selection that lands after the close must not queue a read or add a
+  /// record for the closed window.
   @Test
   func windowCloseDropsALateSelectionInsertion() async throws {
     let (store, engine) = try await inMemory()
@@ -643,10 +668,11 @@ struct TimelineStateTests {
     let insertion = timeline.entrySelected(feedbinEntryID: 1, isRead: false)
     #expect(timeline.windowClosed() == nil)
     await insertion?.value
-    engine.queueRecordedPendingReads()
+    engine.recordUnflushedReads()
 
     #expect(timeline.pendingReadIDs.isEmpty)
     #expect(queuedReadIDs.isEmpty)
+    #expect(unflushedReadIDs.isEmpty)
   }
 
   /// A failed close write keeps the IDs queued, so the next sync or launch
@@ -668,21 +694,23 @@ struct TimelineStateTests {
     #expect(try await isRead(1, store) == false)
   }
 
-  /// A queued ID that the store holds as unread again and that the user opens
-  /// again is a new read: the close queues it.
+  /// A dimmed row that the user opens again is not a new read. A push can
+  /// have retired the ID, and a second push would undo a later mark-unread on
+  /// another device.
   @Test
-  func windowCloseQueuesANewReadOfAQueuedID() async throws {
+  func reopeningADimmedRowQueuesNothingAgain() async throws {
     let (store, engine) = try await inMemory()
     try await seedUnread([1], in: store.writer)
     let timeline = makeTimeline(store: store, engine: engine)
     await select(1, timeline)
-    timeline.flushPendingReads(.sidebarChange)
     defaults.removeObject(forKey: pendingReadIDsUserDefaultsKey)
-    await select(1, timeline)
 
+    await select(1, timeline)
+    timeline.markRead(feedbinEntryID: 1)
+    await timeline.flushPendingReads(.sidebarChange)?.value
     timeline.windowClosed()
 
-    #expect(queuedReadIDs == [1])
+    #expect(queuedReadIDs.isEmpty)
   }
 
   /// Mark All queues its rows. A push can drain the queue before the close,
@@ -726,42 +754,36 @@ struct TimelineStateTests {
     #expect(try await isRead(1, store) == true)
   }
 
-  /// A Mark All that fails before its queue step leaves the rows unqueued, so
-  /// the close queues them.
+  /// Mark All queues its shown rows when the user accepts it, also when the
+  /// engine call fails before its own queue step.
   @Test
-  func windowCloseQueuesTheRowsOfAMarkAllThatQueuedNothing() async throws {
+  func markAllQueuesItsShownRowsAtOnce() async throws {
     let (store, _) = try await inMemory()
-    try await seedUnread([1], in: store.writer)
-    // No writer: Mark All fails before it queues a row.
-    let engine = SyncEngine(defaults: defaults, credentialStore: MemoryFeedbinCredentialStore(), account: .unused)
-    let timeline = makeTimeline(store: store, engine: engine)
-    let plan = MarkAllReadPlan(markTarget: .all, optimisticIDs: [1], clearsArticleSelection: true)
-    await timeline.markAllAsRead(plan).value
-
-    timeline.windowClosed()
-
-    #expect(queuedReadIDs == [1])
-  }
-
-  /// A close while Mark All runs queues the overlay: Mark All can fail before
-  /// it queues anything.
-  @Test
-  func windowCloseDuringMarkAllQueuesTheOverlay() async throws {
-    let (store, _) = try await inMemory()
-    try await seedUnread([1], in: store.writer)
-    // No writer: Mark All fails before it queues a row.
-    let engine = SyncEngine(defaults: defaults, credentialStore: MemoryFeedbinCredentialStore(), account: .unused)
-    let timeline = makeTimeline(store: store, engine: engine)
-    await select(1, timeline)
-    let plan = MarkAllReadPlan(markTarget: .all, optimisticIDs: [1], clearsArticleSelection: true)
+    try await seedUnread([1, 2], in: store.writer)
+    // No writer: the engine call fails before it queues a row.
+    let timeline = makeTimeline(store: store, engine: makeEngine(writer: nil))
+    let plan = MarkAllReadPlan(markTarget: .all, optimisticIDs: [1, 2], clearsArticleSelection: true)
 
     let markAll = timeline.markAllAsRead(plan)
-    let close = timeline.windowClosed()
+    #expect(queuedReadIDs == [1, 2])
     await markAll.value
-    await close?.value
-    engine.queueRecordedPendingReads()
 
-    #expect(queuedReadIDs == [1])
+    #expect(queuedReadIDs == [1, 2])
+  }
+
+  /// A row that the overlay already holds is not queued again by Mark All.
+  @Test
+  func markAllSkipsTheRowsOfTheOverlay() async throws {
+    let (store, _) = try await inMemory()
+    try await seedUnread([1, 2], in: store.writer)
+    let timeline = makeTimeline(store: store, engine: makeEngine(writer: nil))
+    await select(1, timeline)
+    defaults.removeObject(forKey: pendingReadIDsUserDefaultsKey)
+    let plan = MarkAllReadPlan(markTarget: .all, optimisticIDs: [1, 2], clearsArticleSelection: true)
+
+    await timeline.markAllAsRead(plan).value
+
+    #expect(queuedReadIDs == [2])
   }
 
   // MARK: - Repeated flushes
@@ -785,19 +807,22 @@ struct TimelineStateTests {
     #expect(try await isRead(1, store) == true)
   }
 
-  /// A queued ID that the store holds as unread again and that the user opens
-  /// again is a new read: the next flush queues it.
+  /// The overlay released the read, and a pull made the article unread
+  /// again. A new open of the article is a new read, and it is queued.
   @Test
-  func flushQueuesANewReadOfAQueuedID() async throws {
+  func openingAnArticleAgainAfterTheOverlayReleasedItIsANewRead() async throws {
     let (store, engine) = try await inMemory()
-    try await seedUnread([1], in: store.writer)
+    try await seedUnread([1, 2], in: store.writer)
     let timeline = makeTimeline(store: store, engine: engine)
     await select(1, timeline)
-    await timeline.flushPendingReads(.sceneInactive)?.value
-    defaults.removeObject(forKey: pendingReadIDsUserDefaultsKey)
-    await select(1, timeline)
-
     await timeline.flushPendingReads(.sidebarChange)?.value
+    await timeline.refreshUnreadSnapshot(cutoffDate: .distantPast)
+    timeline.visibleEntriesChanged(renderedUnreadIDs: [2])
+    #expect(timeline.pendingReadIDs.isEmpty)
+    defaults.removeObject(forKey: pendingReadIDsUserDefaultsKey)
+    try await store.writer.markEntriesUnread(feedbinEntryIDs: [1])
+
+    await select(1, timeline)
 
     #expect(queuedReadIDs == [1])
   }

@@ -265,16 +265,14 @@ struct ContentView: View {
     }
     .onDisappear {
       // The window closed. The app keeps running, so the reads go to the store
-      // and to Feedbin now, not at the quit.
+      // now, not at the quit. `SyncEngine` pushes the queued reads.
       timeline.windowClosed()
-      Task { await syncEngine.pushPendingReads() }
     }
     .onChange(of: scenePhase) {
       if scenePhase == .active {
         timeline.sceneBecameActive()
       } else {
         timeline.flushPendingReads(.sceneInactive)
-        Task { await syncEngine.pushPendingReads() }
       }
     }
     .modifier(
