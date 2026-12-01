@@ -6,7 +6,7 @@
 
 ## 0. Project shape
 
-- **Change risk:** `DOCTRINE.md` (introduction) decides the risk class of each changed surface. High-class surfaces of this project: the stored data, schema, and migrations (`Feeder/Models/`, `Feeder/Data/`, with `DataWriter`, `DataReader`, `FeederMigrationPlan`, and `StoreRecovery`); secrets and the Feedbin account (`Feeder/KeychainHelper.swift`, the key stores, `Feeder/Feeder.entitlements`); private data that leaves the Mac and paid model calls (`Feeder/FeedbinAPI/`, the cloud providers in `Feeder/Classification/`, `Feeder/PrivacyInfo.xcprivacy`, the logging rules of § 8); the release path (`make install`, the signing and build settings in `Feeder.xcodeproj`); and the gates (`Makefile`, `Tools/UITestRunner/`, `.swift-format`, `.claude/settings.json`, `DOCTRINE.md`, `CLAUDE.md`, `AGENTS.md`, § 3, and § 14). Every other surface has the light class, for example a view in `Feeder/Views/`, a pure helper in `Feeder/Helpers/`, a preview, a test, or a document. A class does not waive a required check.
+- **Change risk:** `DOCTRINE.md` (introduction) decides the risk class of each changed surface. High-class surfaces of this project: the stored data, schema, and migrations (`Feeder/Models/`, `Feeder/Data/`, with `DataWriter`, `DataReader`, `FeederMigrationPlan`, and `StoreRecovery`; the container setup in `Feeder/FeederApp.swift` and `Feeder/HeadlessMode.swift`); secrets and the Feedbin account (`Feeder/KeychainHelper.swift`, the key stores, `Feeder/Feeder.entitlements`); private data that leaves the Mac and paid model calls (`Feeder/FeedbinAPI/`, the cloud providers in `Feeder/Classification/`, `Feeder/PrivacyInfo.xcprivacy`, the logging rules of § 8); the release path (`make install`, the signing and build settings in `Feeder.xcodeproj`); and the gates (`Makefile`, `Tools/UITestRunner/`, `.swift-format`, `.claude/settings.json`, `DOCTRINE.md`, `CLAUDE.md`, `AGENTS.md`, § 0, § 3, § 14, and § 16). Every other surface has the light class, for example a view in `Feeder/Views/` that touches no high-class concern, a pure helper in `Feeder/Helpers/`, a preview, a test, or a document. A class does not waive a required check.
 - **Shape:** UI app (macOS / SwiftUI). Native Xcode project: `Feeder.xcodeproj`, with the JSON project configuration file `project.xcproj`.
 - **Critical execution path:** the main actor / UI thread (one display frame).
 - **Applicable states:** every user-visible surface handles awaiting-first-data (loading), success, empty, degraded, offline, error, and permission-blocked (when applicable), plus product-specific states from `VISION.md`.
@@ -109,7 +109,8 @@ Name additional checks below.
 
 - **Fast check:** `make light` (lint → build). Run it during development with the tests of the changed parts: `make test UNIT_TEST=FeederTests/<Suite>`, one suite per run. It needs no network. It does not replace `$VERIFY_CMD`.
 - **Tests that CI does not run:** Feeder has no remote CI (§ 14), so every check is local. The triggered gates in the table below stay required for the surface that triggers them.
-- **Sandbox:** `.claude/settings.json` runs the agent-run `make` targets (`lint`, `lint-fix`, `build`, `light`, `test`, `test-all`, `test-stress-tsan`) outside the Claude Code sandbox, with and without the `nice -n 19` prefix. The exclusion matches only a plain call of one target. A call with another prefix, a redirect, or a `cd` stays in the sandbox.
+- **Sandbox:** `.claude/settings.json` runs the agent-run `make` targets (`lint`, `lint-fix`, `build`, `light`, `test`, `test-all`, `test-stress-tsan`) outside the Claude Code sandbox, with and without the `nice -n 19` prefix. Each entry matches only a plain call of that one target; only `make test` also takes arguments, for `UNIT_TEST=`. A call with a second target, another prefix, a redirect, or a `cd` stays in the sandbox.
+- **Vulnerability check:** none. Feeder has no third-party package (§ 6); § 16 → Known gaps records the gap.
 - **Local services:** none. No command needs a database server, a container, or the network. The headless test host uses an in-memory store and no Keychain item.
 - **Dependency freshness check:** `DOCTRINE.md` P7 states when this check runs. Run this read-only procedure on the current `main`. The task PR records the result: "no due update", the deps PR link, or a recorded gap. An unavailable check is a recorded gap, not a pass.
   - **Xcode and SDK:** compare the installed Xcode release and its macOS SDK with the latest stable Xcode release. Do not adopt a prerelease, such as a beta or a release candidate. Report a newer stable Xcode to the owner, who installs it. A deps PR follows only when the new SDK needs a change in the repository.
@@ -258,7 +259,7 @@ Default answer to "should we add a library?" is **no** — especially for what A
 
 ## 7. Stack-specific reject-list additions
 
-Hard rules for this stack; `/codereview` enforces every entry on every PR.
+Hard rules for this stack; `/codereview` enforces every entry on every reviewed PR.
 
 **Concurrency — prohibited pattern → replacement:**
 
