@@ -53,6 +53,11 @@ actor FakeClassificationProvider {
   /// A call with a per-title failure throws before this delay.
   private var perCallDelay: Duration = .zero
 
+  /// While set, each call waits after its delay until the test clears the hold
+  /// or cancels the calling task. Unlike a delay, a hold keeps a call in flight
+  /// for as long as the test needs, also on a slow machine.
+  private var isHoldingCalls = false
+
   private var failuresByTitle: [String: any Error] = [:]
 
   /// Call count and requested titles: the observable state the tests assert on.
@@ -101,6 +106,10 @@ actor FakeClassificationProvider {
       try? await Task.sleep(for: perCallDelay)
     }
 
+    while isHoldingCalls, !Task.isCancelled {
+      try? await Task.sleep(for: .milliseconds(5))
+    }
+
     if errorsRemaining > 0, let error = errorToThrow, callCount > successesBeforeError {
       errorsRemaining -= 1
       throw error
@@ -135,6 +144,12 @@ actor FakeClassificationProvider {
   /// loop suspended long enough for a control event to land.
   func configureDelay(_ value: Duration) {
     perCallDelay = value
+  }
+
+  /// Hold every call in flight while `value` is `true`. Clearing the hold
+  /// releases the waiting call too.
+  func configureHold(_ value: Bool) {
+    isHoldingCalls = value
   }
 
   /// Return `category` from every later successful call, so a test can tell a
