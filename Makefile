@@ -2,8 +2,8 @@
 # Usage: make <target>
 #   make lint       — check code style and the canonical project file
 #   make lint-fix   — auto-fix code style and the project file
-#   make build      — build for testing
-#   make test       — unit tests (builds first)
+#   make build      — build for testing: the Mac app and the iPhone app
+#   make test       — unit tests on the Mac and on the iOS Simulator (builds first)
 #   make test-ui    — UI smoke tests (builds first)
 #   make light      — fast check: lint + build, no tests
 #   make test-all   — gate: lint + build + unit tests, then the verify: line
@@ -29,11 +29,16 @@ endif
 DERIVED_DATA   ?= $(CURDIR)/.build/DerivedData
 DESTINATION    ?= platform=macOS
 UNIT_RESULT    ?= artifacts/local/xcresult/unit-tests.xcresult
+IOS_UNIT_RESULT ?= artifacts/local/xcresult/unit-tests-ios.xcresult
 UI_RESULT      ?= artifacts/local/xcresult/ui-smoke.xcresult
 # Test selectors, separated by spaces. Select a Swift Testing suite as a whole
 # (FeederTests/<Suite>, the type name): a single-test selector can match no test.
-UNIT_TEST      ?= FeederTests
+# The bundle name routes each selector: FeederTests runs on the Mac, and
+# FeederiOSTests runs on the iOS Simulator.
+UNIT_TEST      ?= FeederTests FeederiOSTests
 UI_TEST        ?= FeederUITests
+MAC_UNIT_TEST   = $(filter FeederTests FeederTests/%,$(UNIT_TEST))
+IOS_UNIT_TEST   = $(filter FeederiOSTests FeederiOSTests/%,$(UNIT_TEST))
 REPORT_DIR     ?= artifacts/local/test-reports
 
 XCODEBUILD_FLAGS = \
@@ -46,6 +51,38 @@ XCODEBUILD_FLAGS = \
 	ENABLE_APP_SANDBOX=NO \
 	ENABLE_HARDENED_RUNTIME=NO
 
+# The iPhone app builds for the iOS Simulator, which needs no provisioning
+# profile, so these flags take no -allowProvisioningUpdates. The Mac sandbox and
+# hardened-runtime settings do not apply to it.
+IOS_SCHEME      ?= FeederiOS
+IOS_BUILD_DESTINATION ?= generic/platform=iOS Simulator
+IOS_DEVICE_TYPE ?= com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro
+IOS_RUNTIME     ?= com.apple.CoreSimulator.SimRuntime.iOS-27-2
+IOS_RUNTIME_VERSION ?= 27.2
+IOS_TEMPLATE_NAME := feeder-unit-tests-template-$(IOS_RUNTIME_VERSION)
+IOS_BOOT_TIMEOUT_SECONDS ?= 300
+IOS_QUIET_CPU_PERCENT ?= 100
+IOS_QUIET_SAMPLES ?= 2
+IOS_QUIET_TIMEOUT_SECONDS ?= 600
+# One name for each checkout, so a run removes a clone that an interrupted run
+# of the same checkout left, and never a device of another checkout.
+IOS_DEVICE_NAME := feeder-unit-tests-$(shell printf '%s' '$(CURDIR)' | shasum | cut -c1-12)
+IOS_DEVICE_STATE := artifacts/local/simulator
+# ARCHS=arm64: a generic simulator destination also builds x86_64, which no
+# supported Mac runs (STACK.md § 1).
+XCODEBUILD_IOS_FLAGS = \
+	-project $(PROJECT) \
+	-scheme $(IOS_SCHEME) \
+	-configuration $(CONFIGURATION) \
+	-derivedDataPath $(DERIVED_DATA) \
+	ARCHS=arm64
+# The test device lifecycle (STACK.md § 3 → Local services).
+IOS_DEVICE = IOS_DEVICE_TYPE='$(IOS_DEVICE_TYPE)' IOS_RUNTIME='$(IOS_RUNTIME)' \
+	IOS_RUNTIME_VERSION='$(IOS_RUNTIME_VERSION)' IOS_TEMPLATE_NAME='$(IOS_TEMPLATE_NAME)' \
+	IOS_DEVICE_NAME='$(IOS_DEVICE_NAME)' IOS_BOOT_TIMEOUT_SECONDS='$(IOS_BOOT_TIMEOUT_SECONDS)' \
+	IOS_QUIET_CPU_PERCENT='$(IOS_QUIET_CPU_PERCENT)' IOS_QUIET_SAMPLES='$(IOS_QUIET_SAMPLES)' \
+	IOS_QUIET_TIMEOUT_SECONDS='$(IOS_QUIET_TIMEOUT_SECONDS)' ./Tools/SimulatorDevice/simulator_device.sh
+
 # NOTE: We deliberately let xcodebuild sign with the project's automatic
 # `CODE_SIGN_STYLE = Automatic` + `DEVELOPMENT_TEAM` setting instead of passing
 # `CODE_SIGNING_ALLOWED=NO`. macOS 26 tightened Gatekeeper so the XCTRunner
@@ -56,7 +93,7 @@ XCODEBUILD_FLAGS = \
 APP_NAME        ?= Feeder
 INSTALL_DIR     ?= /Applications
 
-.PHONY: lint lint-fix build install light test test-stress-tsan test-ui test-focus test-all clean artifacts help
+.PHONY: lint lint-fix build install light ios-device test test-stress-tsan test-ui test-focus test-all clean artifacts help
 
 help: ## Show this help
 	@set -euo pipefail; grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-12s %s\n", $$1, $$2}'
@@ -82,10 +119,13 @@ lint-fix: ## Auto-fix code style (swift-format) and the project file (xcprojform
 # Build
 # ---------------------------------------------------------------------------
 
-build: ## Build for testing
-	@echo "==> build-for-testing"
+build: ## Build for testing: the Mac app, the iPhone app, and their unit tests
+	@echo "==> build-for-testing (macOS)"
 	@mkdir -p $(DERIVED_DATA)
 	xcodebuild build-for-testing $(XCODEBUILD_FLAGS)
+	@echo "==> build-for-testing (iOS Simulator)"
+	@$(IOS_DEVICE) check-runtime
+	xcodebuild build-for-testing $(XCODEBUILD_IOS_FLAGS) -destination '$(IOS_BUILD_DESTINATION)'
 
 # A Keychain access list trusts the designated requirement of the app. Automatic
 # signing with the team's Apple Development identity keeps that requirement the
@@ -131,10 +171,31 @@ require_passed_tests = set -euo pipefail; \
 	[ "$$passed" -ge $(words $(2)) ] || \
 	{ echo "error: $$passed tests passed, fewer than the number of selectors ($(words $(2))): $(strip $(2))" >&2; exit 1; }
 
-test: build ## Run unit tests; UNIT_TEST=FeederTests/<Suite> runs one suite
-	@echo "==> unit tests"
-	@mkdir -p $(dir $(UNIT_RESULT))
-	@rm -rf $(UNIT_RESULT)
+# Check the selectors before the build starts. A selector without a known
+# bundle name would run on no platform.
+ifneq ($(filter test test-all,$(MAKECMDGOALS)),)
+ifeq ($(strip $(UNIT_TEST)),)
+$(error The test selector list is empty; name at least one suite or method)
+endif
+ifneq ($(strip $(filter-out FeederTests FeederTests/% FeederiOSTests FeederiOSTests/%,$(UNIT_TEST))),)
+$(error Each UNIT_TEST selector starts with FeederTests (Mac) or FeederiOSTests (iOS Simulator): $(filter-out FeederTests FeederTests/% FeederiOSTests FeederiOSTests/%,$(UNIT_TEST)))
+endif
+endif
+
+# Start the simulator device of the run in the background before the builds,
+# so that its boot and its quiet wait overlap them. The device ends with this
+# make process (STACK.md § 3 → Local services).
+ios-device:
+ifneq ($(strip $(IOS_UNIT_TEST)),)
+	@$(IOS_DEVICE) check-runtime
+	@$(IOS_DEVICE) reset $(IOS_DEVICE_STATE)
+	@$(IOS_DEVICE) start $(IOS_DEVICE_STATE) $$PPID < /dev/null > /dev/null 2>&1 & \
+	echo $$! > $(IOS_DEVICE_STATE)/supervisor.pid
+endif
+
+test: ios-device build ## Run unit tests; UNIT_TEST=FeederTests/<Suite> or FeederiOSTests/<Suite> runs one suite
+	@mkdir -p $(dir $(UNIT_RESULT)) $(dir $(IOS_UNIT_RESULT))
+	@rm -rf $(UNIT_RESULT) $(IOS_UNIT_RESULT)
 	@# Keep the run serial: many SwiftData coordinators alive at once can abort
 	@# the test host, and `@Suite(.serialized)` orders tests only inside one suite
 	@# (STACK.md § 14).
@@ -142,12 +203,33 @@ test: build ## Run unit tests; UNIT_TEST=FeederTests/<Suite> runs one suite
 	@# to the test host. xcodebuild strips the prefix: the host reads
 	@# `FEEDER_HEADLESS`. The headless host uses an in-memory store, reads no
 	@# Keychain item, and starts no sync, so no consent prompt stops the run.
+ifneq ($(strip $(MAC_UNIT_TEST)),)
+	@echo "==> unit tests (macOS)"
 	TEST_RUNNER_FEEDER_HEADLESS=1 xcodebuild test-without-building \
 		$(XCODEBUILD_FLAGS) \
 		-parallel-testing-enabled NO \
 		-resultBundlePath $(UNIT_RESULT) \
-		$(call only_testing,$(UNIT_TEST))
-	@$(call require_passed_tests,$(UNIT_RESULT),$(UNIT_TEST))
+		$(call only_testing,$(MAC_UNIT_TEST))
+	@$(call require_passed_tests,$(UNIT_RESULT),$(MAC_UNIT_TEST))
+endif
+ifneq ($(strip $(IOS_UNIT_TEST)),)
+	@echo "==> unit tests (iOS Simulator)"
+	@# The trap deletes the device after a failure. The last stop also reports a
+	@# device failure during the run.
+	@set -euo pipefail; \
+	stop_device() { $(IOS_DEVICE) stop $(IOS_DEVICE_STATE); }; \
+	trap 'stop_device || true' EXIT; \
+	udid=$$($(IOS_DEVICE) wait $(IOS_DEVICE_STATE)); \
+	TEST_RUNNER_FEEDER_HEADLESS=1 xcodebuild test-without-building \
+		$(XCODEBUILD_IOS_FLAGS) \
+		-destination "id=$$udid" \
+		-parallel-testing-enabled NO \
+		-resultBundlePath $(IOS_UNIT_RESULT) \
+		$(call only_testing,$(IOS_UNIT_TEST)); \
+	trap - EXIT; \
+	stop_device
+	@$(call require_passed_tests,$(IOS_UNIT_RESULT),$(IOS_UNIT_TEST))
+endif
 
 # Thread Sanitizer run of the DataReader concurrency suite, the evidence for the
 # shared-container topology (STACK.md § 14). The suite's stress test runs only
@@ -187,13 +269,16 @@ test-focus: test-ui ## Owner-run focus check: the focus flows and the detail-pan
 # time, before any recipe runs. Only this recipe prints the stamp; a sub-make
 # would record its own start.
 ifneq ($(filter test-all,$(MAKECMDGOALS)),)
-ifneq ($(strip $(UNIT_TEST)),FeederTests)
+ifneq ($(strip $(UNIT_TEST)),FeederTests FeederiOSTests)
 $(error make test-all runs every unit test and refuses UNIT_TEST="$(UNIT_TEST)"; use make test for a selection)
+endif
+ifneq ($(origin MAC_UNIT_TEST) $(origin IOS_UNIT_TEST),file file)
+$(error make test-all runs every unit test and refuses a set MAC_UNIT_TEST or IOS_UNIT_TEST; use make test for a selection)
 endif
 RUN_START      := $(shell git rev-parse --verify -q HEAD 2>/dev/null)$(if $(shell git --no-optional-locks status --porcelain --untracked-files=normal 2>/dev/null || echo error),+dirty)
 endif
 
-test-all: lint build test ## Gate: lint + build + unit tests, then the verify: line
+test-all: ios-device lint build test ## Gate: lint + build + unit tests on both platforms, then the verify: line
 	@set -euo pipefail; \
 	start='$(RUN_START)'; \
 	head=$$(git rev-parse --verify -q HEAD 2>/dev/null || true); \
@@ -205,7 +290,9 @@ test-all: lint build test ## Gate: lint + build + unit tests, then the verify: l
 	if [ "$$start" = "$$head" ] && [ -z "$$changes" ]; then tree=clean; fi; \
 	result=$$($(call xcresult_field,$(UNIT_RESULT),result)); \
 	tests=$$($(call xcresult_field,$(UNIT_RESULT),passedTests)); \
-	echo "verify: head=$$head tree=$$tree result=$$result tests=$$tests"
+	ios_result=$$($(call xcresult_field,$(IOS_UNIT_RESULT),result)); \
+	ios_tests=$$($(call xcresult_field,$(IOS_UNIT_RESULT),passedTests)); \
+	echo "verify: head=$$head tree=$$tree result=$$result tests=$$tests ios_result=$$ios_result ios_tests=$$ios_tests"
 
 # ---------------------------------------------------------------------------
 # Artifacts

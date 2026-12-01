@@ -1,4 +1,3 @@
-import AppKit
 import Foundation
 import Testing
 
@@ -19,7 +18,7 @@ struct SyncEngineTests {
   /// standard domain and cannot race a sibling suite that asserts on them.
   /// `.serialized` would not help: it orders tests within one suite only.
   private let isolatedDefaults: IsolatedDefaults
-  private var defaults: UserDefaults { isolatedDefaults.defaults }
+  var defaults: UserDefaults { isolatedDefaults.defaults }
   /// The read-push timer of the test's engines. It fires only on request.
   private let timer = ManualSleep()
 
@@ -36,14 +35,14 @@ struct SyncEngineTests {
   /// It deliberately does not bootstrap the writer: this suite covers sync
   /// orchestration, and the entry-persisting path needs feed rows, not the
   /// seeded taxonomy.
-  private func makeEngine(with client: FakeFeedbinClient) async throws -> (SyncEngine, DataWriter) {
+  func makeEngine(with client: FakeFeedbinClient) async throws -> (SyncEngine, DataWriter) {
     let writer = try await DataWriterTestSupport.makeWriter()
     return (makeEngine(writer: writer, client: client), writer)
   }
 
   /// An engine on this test's `UserDefaults` suite. Without a client it cannot
   /// reach Feedbin, as in an offline launch.
-  private func makeEngine(
+  func makeEngine(
     writer: DataWriter, client: (any FeedbinClientProtocol)? = nil, defaults: UserDefaults? = nil
   ) -> SyncEngine {
     // The attached fake replaces the client of the signed-in account.
@@ -57,13 +56,13 @@ struct SyncEngineTests {
   }
 
   /// Store unread entries with the given IDs in one feed.
-  private func seedUnreadEntries(_ ids: [Int], in writer: DataWriter) async throws {
+  func seedUnreadEntries(_ ids: [Int], in writer: DataWriter) async throws {
     try await writer.syncFeeds([try FeedbinFixtures.subscription(id: 1, feedId: 100)])
     let entries = try ids.map { try FeedbinFixtures.entry(id: $0, feedId: 100) }
     _ = try await writer.persistEntries(entries, unreadIDs: Set(ids))
   }
 
-  private func isRead(_ id: Int, in writer: DataWriter) async throws -> Bool? {
+  func isRead(_ id: Int, in writer: DataWriter) async throws -> Bool? {
     try await writer.fetchEntrySnapshot(feedbinEntryID: id)?.isRead
   }
 
@@ -280,47 +279,6 @@ struct SyncEngineTests {
   }
 
   // MARK: - 7. Read queue across quit, failed pushes, and syncs
-
-  /// The window reads were pushed and retired, but no flush wrote them to the
-  /// store. An offline relaunch still shows them as read.
-  @Test
-  func quitRecordsTheUnflushedReadsAndAnOfflineRelaunchShowsThemRead() async throws {
-    let writer = try await DataWriterTestSupport.makeWriter()
-    try await seedUnreadEntries([1, 2, 3, 4], in: writer)
-    let quitting = makeEngine(writer: writer)
-    quitting.recordPendingReads([1, 2], forWindow: UUID())
-    quitting.recordPendingReads([3], forWindow: UUID())
-    let delegate = FeederAppDelegate()
-    delegate.syncEngine = quitting
-
-    delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
-
-    let relaunched = makeEngine(writer: writer)
-    await relaunched.applyQueuedReads()
-    for id in 1...3 {
-      #expect(try await isRead(id, in: writer) == true, "entry \(id)")
-    }
-    #expect(try await isRead(4, in: writer) == false)
-    #expect(defaults.object(forKey: unflushedReadIDsUserDefaultsKey) == nil)
-  }
-
-  /// The quit record is not a push intent: a pushed read is not sent again.
-  @Test
-  func quitSendsNoSecondPushForAPushedRead() async throws {
-    let client = FakeFeedbinClient()
-    let (engine, _) = try await makeEngine(with: client)
-    engine.recordPendingReads([1], forWindow: UUID())
-    engine.queueReadIDs([1])
-    await engine.pushPendingReads()
-    let delegate = FeederAppDelegate()
-    delegate.syncEngine = engine
-
-    delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
-
-    await engine.pushPendingReads()
-    #expect(await client.deleteUnreadEntriesCallLog == [[1]])
-    #expect(queuedReadIDs.isEmpty)
-  }
 
   @Test
   func failedPushKeepsQueuedReadReadWithoutBanner() async throws {
@@ -947,7 +905,7 @@ struct SyncEngineTests {
 
   // MARK: - 7b. Mark all read
 
-  private var queuedReadIDs: Set<Int> {
+  var queuedReadIDs: Set<Int> {
     Set(defaults.array(forKey: pendingReadIDsUserDefaultsKey) as? [Int] ?? [])
   }
 

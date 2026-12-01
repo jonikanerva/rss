@@ -77,7 +77,7 @@ struct FeedbinLegacyReadRuleTests {
 @MainActor
 @Suite("Feedbin account")
 struct FeedbinAccountTests {
-  nonisolated private static let stored = FeedbinCredentials(username: "reader@example.com", password: "stored-secret")
+  nonisolated static let stored = FeedbinCredentials(username: "reader@example.com", password: "stored-secret")
   nonisolated private static let replacement = FeedbinCredentials(username: "new@example.com", password: "new-secret")
   nonisolated private static let legacy = FeedbinCredentials(username: "old@example.com", password: "old-secret")
 
@@ -625,27 +625,5 @@ struct FeedbinAccountTests {
 
     #expect(try await store.load() == Self.replacement)
     #expect(try await store.loadLegacy() == nil)
-  }
-
-  // MARK: Settings rows
-
-  @Test
-  func settingsRowsFollowThePhase() {
-    let checking = FeedbinAccountRows(phase: .checking)
-    #expect(checking.email == "Checking…" && checking.isPlaceholder && !checking.isEditEnabled)
-
-    let noAccount = FeedbinAccountRows(phase: .noAccount)
-    #expect(noAccount.email == "Not configured" && noAccount.password == "Not set")
-    #expect(noAccount.isPlaceholder && noAccount.isEditEnabled)
-
-    let unused = FeedbinAccountRows(phase: .unused)
-    #expect(unused.email == "Not configured" && !unused.isEditEnabled)
-
-    let signedIn = FeedbinAccountRows(phase: .signedIn(username: Self.stored.username))
-    #expect(signedIn.email == Self.stored.username && signedIn.password == "•••••")
-    #expect(!signedIn.isPlaceholder && signedIn.isEditEnabled)
-
-    let unreadable = FeedbinAccountRows(phase: .unreadable)
-    #expect(unreadable.email == "Could not read from Keychain" && unreadable.isEditEnabled)
   }
 }
