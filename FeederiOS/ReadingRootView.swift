@@ -34,8 +34,9 @@ struct ReadingRootView: View {
   private var filter: ArticleFilter = .unread
   @State
   private var isSignInPresented = false
+  /// The Settings sheet and the pane that it opens on.
   @State
-  private var isSettingsPresented = false
+  private var settingsSheet: SettingsSheet?
 
   init(store: StoreActors, readQueue: SyncEngine) {
     self.store = store
@@ -47,7 +48,8 @@ struct ReadingRootView: View {
       ScopeListView(
         badgeCounts: SidebarBadgeCounts(snapshot: timeline.unreadSnapshot, pendingReadIDs: timeline.pendingReadIDs),
         folderGroups: folderGroups, rootCategories: rootCategoryRows,
-        onSignInAgain: { isSignInPresented = true }, onShowSettings: { isSettingsPresented = true }
+        onSignInAgain: { isSignInPresented = true }, onShowSettings: { settingsSheet = SettingsSheet(route: nil) },
+        onShowClassificationSettings: { settingsSheet = SettingsSheet(route: .classification) }
       )
       .navigationDestination(for: ReadingRoute.self) { route in
         destination(for: route)
@@ -80,7 +82,7 @@ struct ReadingRootView: View {
     .modifier(
       AccountSwitchWindowReset(timeline: timeline, selectedEntryID: articleBinding, selectedEntry: $selectedEntry)
     )
-    .background(TimelineSyncSignalRouter(timeline: timeline))
+    .modifier(TimelineSignalRouterModifier(timeline: timeline))
     .modifier(
       CategoryFolderChangeTrigger(
         categoryFolderLabels: allCategories.map(\.folderLabel), onChange: { timeline.categoryFoldersChanged() })
@@ -88,8 +90,8 @@ struct ReadingRootView: View {
     .sheet(isPresented: $isSignInPresented) {
       SignInSheet(isPresented: $isSignInPresented)
     }
-    .sheet(isPresented: $isSettingsPresented) {
-      SettingsScreen()
+    .sheet(item: $settingsSheet) { sheet in
+      SettingsScreen(initialRoute: sheet.route)
     }
     .task(id: session.sessionStartCount) {
       guard session.sessionStartCount > 0 else { return }
@@ -177,9 +179,10 @@ struct ReadingRootView: View {
 
   // MARK: - Retention
 
-  /// The purge of each start of the periodic sync. It keeps the open article.
-  /// An article that the user opened while the purge ran can be among the
-  /// deleted entries; it closes before any screen reads its model again.
+  /// The purge of each start of the periodic sync. It keeps the article that
+  /// is open when the purge starts. A tap while the purge runs can still open
+  /// an article that the purge deletes: the guard of deleted entries covers it
+  /// only after the purge returns, and the article then closes.
   private func purgeExpiredEntries() async {
     let kept = selectedEntry.map { Set([$0.feedbinEntryID]) } ?? []
     let deleted = await syncEngine.purgeExpiredEntries(keeping: kept)
@@ -271,6 +274,8 @@ private struct ReadingRootPreviewHost: View {
   @State
   private var syncEngine = SyncEngine.preview()
   @State
+  private var classificationEngine = ClassificationEngine()
+  @State
   private var store: StoreActors?
 
   var body: some View {
@@ -289,7 +294,8 @@ private struct ReadingRootPreviewHost: View {
       store = StoreActors(writer: writer, reader: reader)
     }
     .environment(syncEngine)
-    .environment(ForegroundSession(syncEngine: syncEngine))
+    .environment(classificationEngine)
+    .environment(ForegroundSession(syncEngine: syncEngine, classificationEngine: classificationEngine))
     .modelContainer(container)
   }
 

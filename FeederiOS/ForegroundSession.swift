@@ -43,9 +43,10 @@ struct PeriodicSyncControl {
   }
 }
 
-/// Owns the Feedbin work of the iPhone scene (`STACK.md § 9`): the periodic
-/// sync, a sync that the user starts, and the read-state routine. All of it
-/// stops when the app goes to the background. An inactive scene keeps it.
+/// Owns the Feedbin work and the classification of the iPhone scene
+/// (`STACK.md § 9`): the periodic sync, a sync that the user starts, the
+/// read-state routine, and the classification drain. All of it stops when the
+/// app goes to the background. An inactive scene keeps it.
 @MainActor
 @Observable
 final class ForegroundSession {
@@ -55,6 +56,8 @@ final class ForegroundSession {
 
   @ObservationIgnored
   private let syncEngine: SyncEngine
+  @ObservationIgnored
+  private let classificationEngine: ClassificationEngine
   @ObservationIgnored
   private let periodicSync: PeriodicSyncControl
   @ObservationIgnored
@@ -68,8 +71,9 @@ final class ForegroundSession {
   @ObservationIgnored
   private var readStateRoutine: Task<Void, Never>?
 
-  init(syncEngine: SyncEngine, periodicSync: PeriodicSyncControl? = nil) {
+  init(syncEngine: SyncEngine, classificationEngine: ClassificationEngine, periodicSync: PeriodicSyncControl? = nil) {
     self.syncEngine = syncEngine
+    self.classificationEngine = classificationEngine
     self.periodicSync = periodicSync ?? .live(syncEngine)
   }
 
@@ -84,6 +88,7 @@ final class ForegroundSession {
     case .active where previous != .active:
       startReadStateRoutine()
       applyForegroundSync()
+      resumeClassification()
     case .background:
       enterBackground()
     default:
@@ -91,9 +96,16 @@ final class ForegroundSession {
     }
   }
 
-  /// A sign-in that lands while the scene is active starts the periodic sync.
+  /// A sign-in that lands while the scene is active starts the periodic sync
+  /// and the classification drain.
   func signInChanged() {
     applyForegroundSync()
+    if scenePhase == .active { resumeClassification() }
+  }
+
+  /// Classification runs only for a signed-in account, as on the Mac.
+  private func resumeClassification() {
+    classificationEngine.resumeInForeground(writer: syncEngine.account.isSignedIn ? syncEngine.writer : nil)
   }
 
   private func applyForegroundSync() {
@@ -119,6 +131,7 @@ final class ForegroundSession {
     userSyncID = nil
     readStateRoutine?.cancel()
     readStateRoutine = nil
+    classificationEngine.suspendInBackground()
     applyForegroundSync()
   }
 

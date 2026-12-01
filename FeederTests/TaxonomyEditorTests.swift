@@ -29,6 +29,21 @@ struct TaxonomyEditorTests {
     return (TaxonomyEditor(writer: writer, operation: TaxonomyOperation()), writer)
   }
 
+  /// An engine with a blocked stop and no running drain. A restart clears the
+  /// stop and starts the loop; its waits block, so the loop sends nothing.
+  private func makeBlockedEngine() -> ClassificationEngine {
+    let clock = ClassificationSleepRecorder()
+    let engine = ClassificationEngine(
+      providerFactoryOverride: { FakeClassificationProvider() }, sleep: { try await clock.sleep($0) })
+    engine.applyPreviewState(lastAbort: .invalidCategories, provider: .vercel)
+    return engine
+  }
+
+  /// A restart clears the stop and starts the loop.
+  private func restartState(of engine: ClassificationEngine) -> String {
+    engine.lastAbort == nil && engine.isContinuousLoopActive ? "restarted" : "not restarted"
+  }
+
   private func waitForCall(_ call: String, in recorder: Recorder) async throws {
     try await waitUntil(call) { await recorder.calls.contains(call) }
   }
@@ -91,11 +106,13 @@ struct TaxonomyEditorTests {
   func createTrimsTheEntriesAndAppendsTheCategory() async throws {
     let (editor, writer) = try await makeEditor()
     let recorder = Recorder()
+    let engine = makeBlockedEngine()
+    defer { engine.stopContinuousClassification() }
 
     editor.createCategory(
-      name: "  World News\t", description: " Policy news. ", folderLabel: nil, sortOrder: 3,
-      onSuccess: { recorder.calls.append("done") })
-    try await waitForCall("done", in: recorder)
+      name: "  World News\t", description: " Policy news. ", folderLabel: nil, sortOrder: 3, restarting: engine,
+      onSuccess: { recorder.calls.append("done, \(restartState(of: engine))") })
+    try await waitForCall("done, restarted", in: recorder)
 
     let created = try #require(try await categories(writer).first)
     #expect(created.displayName == "World News")
@@ -103,7 +120,7 @@ struct TaxonomyEditorTests {
     #expect(created.label.hasPrefix("world_news_"))
     #expect(created.folderLabel == nil)
     #expect(created.sortOrder == 3)
-    #expect(recorder.calls == ["done"])
+    #expect(recorder.calls == ["done, restarted"])
   }
 
   @Test
@@ -112,11 +129,13 @@ struct TaxonomyEditorTests {
     try await writer.addFolder(label: "tech", displayName: "Tech", sortOrder: 0)
     try await writer.addCategory(label: "apple", displayName: "Apple", description: "Old", sortOrder: 0)
     let recorder = Recorder()
+    let engine = makeBlockedEngine()
+    defer { engine.stopContinuousClassification() }
 
     editor.updateCategory(
       label: "apple", name: " Apple Inc ", description: "New", currentFolderLabel: nil, folderLabel: "tech",
-      sortOrder: 4, onSuccess: { recorder.calls.append("done") })
-    try await waitForCall("done", in: recorder)
+      sortOrder: 4, restarting: engine, onSuccess: { recorder.calls.append("done, \(restartState(of: engine))") })
+    try await waitForCall("done, restarted", in: recorder)
 
     #expect(
       try await categories(writer) == [
@@ -130,9 +149,12 @@ struct TaxonomyEditorTests {
     try await writer.addCategory(label: "apple", displayName: "Apple", description: "Old", sortOrder: 2)
     let recorder = Recorder()
 
+    let engine = makeBlockedEngine()
+    defer { engine.stopContinuousClassification() }
+
     editor.updateCategory(
       label: "apple", name: "Apple", description: "New", currentFolderLabel: nil, folderLabel: nil, sortOrder: 9,
-      onSuccess: { recorder.calls.append("done") })
+      restarting: engine, onSuccess: { recorder.calls.append("done") })
     try await waitForCall("done", in: recorder)
 
     #expect(try await categories(writer).first?.sortOrder == 2)
@@ -143,14 +165,16 @@ struct TaxonomyEditorTests {
     let (editor, writer) = try await makeEditor()
     try await writer.addCategory(label: "apple", displayName: "Apple", description: "", sortOrder: 0)
     let recorder = Recorder()
+    let engine = makeBlockedEngine()
+    defer { engine.stopContinuousClassification() }
 
     editor.beginCategoryRemoval(
-      label: "apple", onRemoved: { recorder.calls.append("removed") },
+      label: "apple", restarting: engine, onRemoved: { recorder.calls.append("removed, \(restartState(of: engine))") },
       onArticlesFound: { recorder.calls.append("found \($0)") })
-    try await waitForCall("removed", in: recorder)
+    try await waitForCall("removed, restarted", in: recorder)
 
     #expect(try await categories(writer).isEmpty)
-    #expect(recorder.calls == ["removed"])
+    #expect(recorder.calls == ["removed, restarted"])
   }
 
   @Test
@@ -159,15 +183,17 @@ struct TaxonomyEditorTests {
     try await writer.addCategory(label: "apple", displayName: "Apple", description: "", sortOrder: 0)
     try await writer.seedClassifiedEntries(ids: [1, 2], category: "apple")
     let recorder = Recorder()
+    let engine = makeBlockedEngine()
 
     editor.beginCategoryRemoval(
-      label: "apple", onRemoved: { recorder.calls.append("removed") },
+      label: "apple", restarting: engine, onRemoved: { recorder.calls.append("removed") },
       onArticlesFound: { recorder.calls.append("found \($0)") })
     try await waitForCall("found 2", in: recorder)
     try await waitForSettled(editor)
 
     #expect(try await categories(writer).map(\.label) == ["apple"])
     #expect(recorder.calls == ["found 2"])
+    #expect(restartState(of: engine) == "not restarted")
   }
 
   @Test
@@ -175,11 +201,13 @@ struct TaxonomyEditorTests {
     let (editor, writer) = try await makeEditor()
     try await writer.addCategory(label: "apple", displayName: "Apple", description: "", sortOrder: 0)
     let recorder = Recorder()
+    let engine = makeBlockedEngine()
 
     editor.removeCategory(
-      label: "apple", movingArticlesTo: "missing", onFailure: { recorder.calls.append("failure") },
+      label: "apple", movingArticlesTo: "missing", restarting: engine, onFailure: { recorder.calls.append("failure") },
       onSuccess: { recorder.calls.append("done") })
     try await waitForCall("failure", in: recorder)
+    #expect(restartState(of: engine) == "not restarted")
 
     #expect(
       editor.operation.failure
@@ -187,6 +215,24 @@ struct TaxonomyEditorTests {
           title: "Couldn't remove category", message: CategoryReassignError.targetMissing.localizedDescription))
     #expect(try await categories(writer).map(\.label) == ["apple"])
     #expect(recorder.calls == ["failure"])
+  }
+
+  @Test
+  func reassignAndRemoveRestartsTheDrainBeforeTheCallback() async throws {
+    let (editor, writer) = try await makeEditor()
+    try await writer.addCategory(label: "apple", displayName: "Apple", description: "", sortOrder: 0)
+    try await writer.addCategory(label: "ai", displayName: "AI", description: "", sortOrder: 1)
+    try await writer.seedClassifiedEntries(ids: [1], category: "apple")
+    let recorder = Recorder()
+    let engine = makeBlockedEngine()
+    defer { engine.stopContinuousClassification() }
+
+    editor.removeCategory(
+      label: "apple", movingArticlesTo: "ai", restarting: engine, onFailure: { recorder.calls.append("failure") },
+      onSuccess: { recorder.calls.append("done, \(restartState(of: engine))") })
+    try await waitForCall("done, restarted", in: recorder)
+
+    #expect(try await categories(writer).map(\.label) == ["ai"])
   }
 
   @Test

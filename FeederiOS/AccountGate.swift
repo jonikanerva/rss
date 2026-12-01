@@ -69,6 +69,8 @@ private struct AccountGatePreviewHost: View {
   @State
   private var syncEngine = SyncEngine.preview(account: .checking)
   @State
+  private var classificationEngine = ClassificationEngine()
+  @State
   private var store: StoreActors?
 
   var body: some View {
@@ -85,7 +87,8 @@ private struct AccountGatePreviewHost: View {
       store = StoreActors(writer: writer, reader: reader)
     }
     .environment(syncEngine)
-    .environment(ForegroundSession(syncEngine: syncEngine))
+    .environment(classificationEngine)
+    .environment(ForegroundSession(syncEngine: syncEngine, classificationEngine: classificationEngine))
     .modelContainer(container)
   }
 }

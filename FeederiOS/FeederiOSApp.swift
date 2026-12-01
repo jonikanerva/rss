@@ -2,7 +2,7 @@ import SwiftData
 import SwiftUI
 
 /// The iPhone app. It opens its own store, signs in to Feedbin on this device,
-/// syncs in the foreground, and shows the articles.
+/// syncs and classifies in the foreground, and shows the articles.
 @main
 struct FeederiOSApp: App {
   let storeConfiguration: ModelConfiguration
@@ -11,6 +11,8 @@ struct FeederiOSApp: App {
   private var storePhase: StorePhase
   @State
   private var syncEngine: SyncEngine
+  @State
+  private var classificationEngine: ClassificationEngine
   @State
   private var session: ForegroundSession
   @State
@@ -27,15 +29,19 @@ struct FeederiOSApp: App {
     // The `ModelContainer` open runs synchronously on MainActor, here and in
     // Start Over.
     _storePhase = State(initialValue: AppLaunch.openStore(configuration))
-    let engine = AppLaunch.makeSyncEngine(environment: ProcessInfo.processInfo.environment)
+    let environment = ProcessInfo.processInfo.environment
+    let engine = AppLaunch.makeSyncEngine(environment: environment)
+    let classification = ClassificationEngine.make(environment: environment)
     _syncEngine = State(initialValue: engine)
-    _session = State(initialValue: ForegroundSession(syncEngine: engine))
+    _classificationEngine = State(initialValue: classification)
+    _session = State(initialValue: ForegroundSession(syncEngine: engine, classificationEngine: classification))
   }
 
   var body: some Scene {
     WindowGroup {
       storeGate
         .environment(syncEngine)
+        .environment(classificationEngine)
         .environment(session)
         .defaultAppStorage(AppDefaults.current)
     }
@@ -74,13 +80,11 @@ struct FeederiOSApp: App {
     }
   }
 
-  /// The iPhone app classifies nothing yet, so no classification engine joins
-  /// the bootstrap.
   private func runBootstrap(container: ModelContainer) async {
     guard !isBootstrapRunning else { return }
     isBootstrapRunning = true
     defer { isBootstrapRunning = false }
     bootstrapPhase = await AppLaunch.bootstrap(
-      container: container, syncEngine: syncEngine, classificationEngine: nil)
+      container: container, syncEngine: syncEngine, classificationEngine: classificationEngine)
   }
 }

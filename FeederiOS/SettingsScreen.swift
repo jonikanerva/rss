@@ -1,38 +1,58 @@
 import SwiftData
 import SwiftUI
 
+/// One pane of the iPhone Settings.
+enum SettingsRoute: Hashable {
+  case account
+  case sync
+  case categories
+  case classification
+}
+
+/// One presentation of the Settings sheet. A `route` opens that pane at once.
+struct SettingsSheet: Identifiable {
+  let id = UUID()
+  let route: SettingsRoute?
+}
+
 /// The Settings of the iPhone in a sheet. Each row opens one pane of the Mac
 /// Settings window. The iPhone has no text-size setting: it follows Dynamic
 /// Type.
 struct SettingsScreen: View {
   @Environment(\.dismiss)
   private var dismiss
+  @State
+  private var path: [SettingsRoute]
+
+  init(initialRoute: SettingsRoute? = nil) {
+    _path = State(initialValue: initialRoute.map { [$0] } ?? [])
+  }
 
   var body: some View {
-    NavigationStack {
+    NavigationStack(path: $path) {
       List {
-        NavigationLink {
-          AccountSettingsPane()
-        } label: {
+        NavigationLink(value: SettingsRoute.account) {
           Label("Account", systemImage: "person.crop.circle")
         }
-        NavigationLink {
-          SyncSettingsPane()
-        } label: {
+        NavigationLink(value: SettingsRoute.sync) {
           Label("Sync", systemImage: "arrow.triangle.2.circlepath")
         }
-        NavigationLink {
-          TaxonomyScreen()
-        } label: {
+        NavigationLink(value: SettingsRoute.categories) {
           Label("Categories", systemImage: "tag")
         }
-        NavigationLink {
-          ClassificationKeyPane()
-        } label: {
+        NavigationLink(value: SettingsRoute.classification) {
           Label("Classification", systemImage: "brain")
         }
       }
       .navigationTitle("Settings")
+      .navigationDestination(for: SettingsRoute.self) { route in
+        switch route {
+        case .account: AccountSettingsPane()
+        case .sync: SyncSettingsPane()
+        case .categories: TaxonomyScreen()
+        case .classification: ClassificationSettingsPane()
+        }
+      }
       .toolbar {
         ToolbarItem(placement: .confirmationAction) {
           Button("Done") { dismiss() }
@@ -102,6 +122,8 @@ struct AccountSettingsPane: View {
 struct SyncSettingsPane: View {
   @Environment(SyncEngine.self)
   private var syncEngine
+  @Environment(ClassificationEngine.self)
+  private var classificationEngine
   @State
   private var interval = SyncSchedule.interval()
   @State
@@ -145,6 +167,11 @@ struct SyncSettingsPane: View {
     }
     .onChange(of: keepDays) { _, newValue in
       syncEngine.changeArticleKeepDays(to: newValue)
+      // The drain classifies only the articles inside the keep period.
+      if syncEngine.account.isSignedIn, let writer = syncEngine.writer {
+        classificationEngine.stopContinuousClassification()
+        classificationEngine.startContinuousClassification(writer: writer)
+      }
     }
   }
 }
@@ -161,9 +188,11 @@ private func settingsPreview<Content: View>(
   container.mainContext.insert(
     Category(label: "apple", displayName: "Apple", categoryDescription: "Apple news", sortOrder: 0))
   try? container.mainContext.save()
+  let classification = ClassificationEngine()
   return NavigationStack { content() }
     .environment(engine)
-    .environment(ForegroundSession(syncEngine: engine))
+    .environment(classification)
+    .environment(ForegroundSession(syncEngine: engine, classificationEngine: classification))
     .modelContainer(container)
 }
 
@@ -176,9 +205,11 @@ private func syncPreviewEngine(lastSyncDate: Date? = nil, lastError: SyncError? 
 
 #Preview("Settings") {
   let engine = SyncEngine.preview(account: .signedIn(username: "reader@example.com"))
+  let classification = ClassificationEngine()
   SettingsScreen()
     .environment(engine)
-    .environment(ForegroundSession(syncEngine: engine))
+    .environment(classification)
+    .environment(ForegroundSession(syncEngine: engine, classificationEngine: classification))
     .modelContainer(PreviewSupport.makeContainer())
 }
 
