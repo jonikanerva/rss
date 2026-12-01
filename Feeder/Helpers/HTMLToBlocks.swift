@@ -36,7 +36,11 @@ private enum HTMLConstants {
 /// gives no blocks.
 nonisolated func parseHTMLToBlocks(_ html: String) -> [ArticleBlock] {
   guard !html.isEmpty else { return [] }
-  return makeArticleBlocks(fromBody: parseHTMLTreeWithXMLDocument(html), html: html)
+  #if os(macOS)
+    return makeArticleBlocks(fromBody: parseHTMLTreeWithXMLDocument(html), html: html)
+  #else
+    return makeArticleBlocks(fromBody: parseHTMLTreeWithLibXML(html), html: html)
+  #endif
 }
 
 /// Walk a parsed body into blocks, and free the body. `html` is the source of
