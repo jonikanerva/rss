@@ -34,6 +34,8 @@ struct ReadingRootView: View {
   private var filter: ArticleFilter = .unread
   @State
   private var isSignInPresented = false
+  @State
+  private var isSettingsPresented = false
 
   init(store: StoreActors, readQueue: SyncEngine) {
     self.store = store
@@ -45,7 +47,7 @@ struct ReadingRootView: View {
       ScopeListView(
         badgeCounts: SidebarBadgeCounts(snapshot: timeline.unreadSnapshot, pendingReadIDs: timeline.pendingReadIDs),
         folderGroups: folderGroups, rootCategories: rootCategoryRows,
-        onSignInAgain: { isSignInPresented = true }
+        onSignInAgain: { isSignInPresented = true }, onShowSettings: { isSettingsPresented = true }
       )
       .navigationDestination(for: ReadingRoute.self) { route in
         destination(for: route)
@@ -85,6 +87,9 @@ struct ReadingRootView: View {
     )
     .sheet(isPresented: $isSignInPresented) {
       SignInSheet(isPresented: $isSignInPresented)
+    }
+    .sheet(isPresented: $isSettingsPresented) {
+      SettingsScreen()
     }
     .task(id: session.sessionStartCount) {
       guard session.sessionStartCount > 0 else { return }
@@ -216,9 +221,9 @@ struct ArticleUnavailableView: View {
   }
 }
 
-/// The Feedbin sign-in in a sheet, for an expired sign-in. A saved account
-/// starts one sync.
-private struct SignInSheet: View {
+/// The Feedbin sign-in in a sheet, for an expired sign-in and for the account
+/// edit in Settings. A saved account starts one sync.
+struct SignInSheet: View {
   @Binding
   var isPresented: Bool
   @Environment(SyncEngine.self)
