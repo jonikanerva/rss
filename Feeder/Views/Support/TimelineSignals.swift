@@ -1,19 +1,17 @@
 import SwiftUI
 
-// MARK: - Engine signal router
+// MARK: - Engine signal routers
 
-/// Forwards the commit signals of the sync and classification engines to the
-/// window's `TimelineState`.
+/// Forwards the commit signals of the sync engine to the window's
+/// `TimelineState`.
 ///
-/// It must stay a leaf `View`, not a `ViewModifier`: reading the per-page
-/// counters in `ContentView.body` would invalidate the whole split view on
+/// Both routers must stay leaf `View`s, not `ViewModifier`s: reading the
+/// per-page counters in the window body would invalidate the whole window on
 /// each sync page and each classification tick. Reading them here re-evaluates
 /// only this zero-size view.
-struct TimelineSignalRouter: View {
+struct TimelineSyncSignalRouter: View {
   @Environment(SyncEngine.self)
   private var syncEngine
-  @Environment(ClassificationEngine.self)
-  private var classificationEngine
   let timeline: TimelineState
 
   var body: some View {
@@ -26,6 +24,20 @@ struct TimelineSignalRouter: View {
       .onChange(of: syncEngine.isSyncing) { _, isSyncing in
         if !isSyncing { timeline.syncFinished(changedCount: syncEngine.lastSyncChangedEntryCount) }
       }
+  }
+}
+
+/// Forwards the commit signals of the classification engine to the window's
+/// `TimelineState`. The rule of `TimelineSyncSignalRouter` applies.
+struct TimelineClassificationSignalRouter: View {
+  @Environment(ClassificationEngine.self)
+  private var classificationEngine
+  let timeline: TimelineState
+
+  var body: some View {
+    Color.clear
+      .frame(width: 0, height: 0)
+      .accessibilityHidden(true)
       .onChange(of: classificationEngine.batchProgressVersion) {
         timeline.classificationProgressed(classifiedCount: classificationEngine.classifiedCount)
       }
@@ -40,12 +52,14 @@ struct TimelineSignalRouter: View {
   }
 }
 
-/// Mounts `TimelineSignalRouter` as an invisible background sibling.
+/// Mounts both routers as invisible background siblings.
 struct TimelineSignalRouterModifier: ViewModifier {
   let timeline: TimelineState
 
   func body(content: Content) -> some View {
-    content.background(TimelineSignalRouter(timeline: timeline))
+    content
+      .background(TimelineSyncSignalRouter(timeline: timeline))
+      .background(TimelineClassificationSignalRouter(timeline: timeline))
   }
 }
 
