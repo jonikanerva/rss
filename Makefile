@@ -53,26 +53,21 @@ XCODEBUILD_FLAGS = \
 
 # The iPhone app builds for the iOS Simulator, which needs no provisioning
 # profile, so these flags take no -allowProvisioningUpdates. The Mac sandbox and
-# hardened-runtime settings do not apply to it. The build has no device; each
-# test run clones its own device (STACK.md § 3 → Local services).
+# hardened-runtime settings do not apply to it.
 IOS_SCHEME      ?= FeederiOS
 IOS_BUILD_DESTINATION ?= generic/platform=iOS Simulator
 IOS_DEVICE_TYPE ?= com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro
 IOS_RUNTIME     ?= com.apple.CoreSimulator.SimRuntime.iOS-27-2
 IOS_RUNTIME_VERSION ?= 27.2
-# A device keeps several CPU cores busy for minutes after its boot completes and
-# delays utility-priority tasks, so classification timeline tests time out. A
-# run waits until the processes of the device stay below IOS_QUIET_CPU_PERCENT
-# for IOS_QUIET_SAMPLES samples, 5 s apart. A clone of a template that finished
-# its first boot gets quiet sooner than a new device. All checkouts share the
-# template; no run boots or removes it (STACK.md § 3 → Local services).
 IOS_TEMPLATE_NAME := feeder-unit-tests-template-$(IOS_RUNTIME_VERSION)
+IOS_BOOT_TIMEOUT_SECONDS ?= 300
 IOS_QUIET_CPU_PERCENT ?= 100
 IOS_QUIET_SAMPLES ?= 2
 IOS_QUIET_TIMEOUT_SECONDS ?= 600
-# One name for each checkout, so a run removes a device that an interrupted run
+# One name for each checkout, so a run removes a clone that an interrupted run
 # of the same checkout left, and never a device of another checkout.
 IOS_DEVICE_NAME := feeder-unit-tests-$(shell printf '%s' '$(CURDIR)' | shasum | cut -c1-12)
+IOS_DEVICE_STATE := artifacts/local/simulator
 # ARCHS=arm64: a generic simulator destination also builds x86_64, which no
 # supported Mac runs (STACK.md § 1).
 XCODEBUILD_IOS_FLAGS = \
@@ -81,38 +76,12 @@ XCODEBUILD_IOS_FLAGS = \
 	-configuration $(CONFIGURATION) \
 	-derivedDataPath $(DERIVED_DATA) \
 	ARCHS=arm64
-
-# $(require_ios_runtime) stops the recipe with the cause and the install
-# command when the iOS Simulator runtime is missing.
-require_ios_runtime = set -euo pipefail; \
-	runtimes=$$(xcrun simctl list runtimes available) || \
-		{ echo "error: CoreSimulator does not answer; run make outside a sandbox that blocks it" >&2; exit 1; }; \
-	printf '%s\n' "$$runtimes" | awk -v id='$(IOS_RUNTIME)' '$$NF == id { found = 1 } END { exit !found }' || \
-		{ echo "error: the iOS Simulator runtime $(IOS_RUNTIME) is not installed. Install it: xcodebuild -downloadPlatform iOS -buildVersion $(IOS_RUNTIME_VERSION)" >&2; exit 1; }
-
-# $(define_wait_until_quiet) defines the shell function `wait_until_quiet
-# <udid>`. It boots the device, waits for the boot, and then samples the summed
-# CPU of the processes under the launchd_sim of the device until the device is
-# quiet. A device with no process found counts as busy. It fails with the cause
-# after IOS_QUIET_TIMEOUT_SECONDS.
-define_wait_until_quiet = \
-	device_cpu() { ps -A -o pid=,ppid=,%cpu=,command= | awk -v udid="$$1" ' \
-		{ pid[NR] = $$1; ppid[NR] = $$2; cpu[NR] = $$3; root[NR] = ($$0 ~ /launchd_sim/ && index($$0, udid) > 0) } \
-		END { for (i = 1; i <= NR; i++) if (root[i]) tree[pid[i]] = 1; \
-			grown = 1; while (grown) { grown = 0; for (i = 1; i <= NR; i++) if (!(pid[i] in tree) && (ppid[i] in tree)) { tree[pid[i]] = 1; grown = 1 } }; \
-			total = 0; count = 0; for (i = 1; i <= NR; i++) if (pid[i] in tree) { total += cpu[i]; count++ }; \
-			printf "%d\n", (count > 0 ? total : 999999) }'; }; \
-	wait_until_quiet() { \
-		xcrun simctl bootstatus "$$1" -b >/dev/null; \
-		start=$$(date +%s); quiet=0; \
-		while [ "$$quiet" -lt $(IOS_QUIET_SAMPLES) ]; do \
-			sleep 5; cpu=$$(device_cpu "$$1"); \
-			if [ "$$cpu" -lt $(IOS_QUIET_CPU_PERCENT) ]; then quiet=$$((quiet + 1)); else quiet=0; fi; \
-			if [ $$(( $$(date +%s) - start )) -ge $(IOS_QUIET_TIMEOUT_SECONDS) ]; then \
-				echo "error: simulator device $$1 still uses $$cpu % CPU after $(IOS_QUIET_TIMEOUT_SECONDS) s; run again on an idle Mac" >&2; return 1; \
-			fi; \
-		done; \
-		echo "==> simulator device $$1 quiet after $$(( $$(date +%s) - start )) s"; }
+# The test device lifecycle (STACK.md § 3 → Local services).
+IOS_DEVICE = IOS_DEVICE_TYPE='$(IOS_DEVICE_TYPE)' IOS_RUNTIME='$(IOS_RUNTIME)' \
+	IOS_RUNTIME_VERSION='$(IOS_RUNTIME_VERSION)' IOS_TEMPLATE_NAME='$(IOS_TEMPLATE_NAME)' \
+	IOS_DEVICE_NAME='$(IOS_DEVICE_NAME)' IOS_BOOT_TIMEOUT_SECONDS='$(IOS_BOOT_TIMEOUT_SECONDS)' \
+	IOS_QUIET_CPU_PERCENT='$(IOS_QUIET_CPU_PERCENT)' IOS_QUIET_SAMPLES='$(IOS_QUIET_SAMPLES)' \
+	IOS_QUIET_TIMEOUT_SECONDS='$(IOS_QUIET_TIMEOUT_SECONDS)' ./Tools/SimulatorDevice/simulator_device.sh
 
 # NOTE: We deliberately let xcodebuild sign with the project's automatic
 # `CODE_SIGN_STYLE = Automatic` + `DEVELOPMENT_TEAM` setting instead of passing
@@ -124,7 +93,7 @@ define_wait_until_quiet = \
 APP_NAME        ?= Feeder
 INSTALL_DIR     ?= /Applications
 
-.PHONY: lint lint-fix build install light test test-stress-tsan test-ui test-focus test-all clean artifacts help
+.PHONY: lint lint-fix build install light ios-device test test-stress-tsan test-ui test-focus test-all clean artifacts help
 
 help: ## Show this help
 	@set -euo pipefail; grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-12s %s\n", $$1, $$2}'
@@ -155,7 +124,7 @@ build: ## Build for testing: the Mac app, the iPhone app, and their unit tests
 	@mkdir -p $(DERIVED_DATA)
 	xcodebuild build-for-testing $(XCODEBUILD_FLAGS)
 	@echo "==> build-for-testing (iOS Simulator)"
-	@$(require_ios_runtime)
+	@$(IOS_DEVICE) check-runtime
 	xcodebuild build-for-testing $(XCODEBUILD_IOS_FLAGS) -destination '$(IOS_BUILD_DESTINATION)'
 
 # A Keychain access list trusts the designated requirement of the app. Automatic
@@ -213,7 +182,18 @@ $(error Each UNIT_TEST selector starts with FeederTests (Mac) or FeederiOSTests 
 endif
 endif
 
-test: build ## Run unit tests; UNIT_TEST=FeederTests/<Suite> or FeederiOSTests/<Suite> runs one suite
+# Start the simulator device of the run in the background before the builds,
+# so that its boot and its quiet wait overlap them. The device ends with this
+# make process (STACK.md § 3 → Local services).
+ios-device:
+ifneq ($(strip $(IOS_UNIT_TEST)),)
+	@$(IOS_DEVICE) check-runtime
+	@$(IOS_DEVICE) reset $(IOS_DEVICE_STATE)
+	@$(IOS_DEVICE) start $(IOS_DEVICE_STATE) $$PPID < /dev/null > /dev/null 2>&1 & \
+	echo $$! > $(IOS_DEVICE_STATE)/supervisor.pid
+endif
+
+test: ios-device build ## Run unit tests; UNIT_TEST=FeederTests/<Suite> or FeederiOSTests/<Suite> runs one suite
 	@mkdir -p $(dir $(UNIT_RESULT)) $(dir $(IOS_UNIT_RESULT))
 	@rm -rf $(UNIT_RESULT) $(IOS_UNIT_RESULT)
 	@# Keep the run serial: many SwiftData coordinators alive at once can abort
@@ -234,40 +214,20 @@ ifneq ($(strip $(MAC_UNIT_TEST)),)
 endif
 ifneq ($(strip $(IOS_UNIT_TEST)),)
 	@echo "==> unit tests (iOS Simulator)"
-	@# The run clones its own simulator device and deletes it at the end, also
-	@# after a failure, so no other checkout and no later run shares its state.
-	@# A device that an interrupted run of this checkout left goes first. The
-	@# first run on a Mac makes the template; an interrupted make deletes it.
-	@$(require_ios_runtime); \
-	$(define_wait_until_quiet); \
-	udids_named() { xcrun simctl list devices | sed -n "s/^ *$$1 (\([0-9A-F-]*\)) .*/\1/p"; }; \
-	for stale in $$(udids_named '$(IOS_DEVICE_NAME)'); do \
-		xcrun simctl shutdown "$$stale" >/dev/null 2>&1 || true; \
-		xcrun simctl delete "$$stale"; \
-	done; \
-	template=$$(udids_named '$(IOS_TEMPLATE_NAME)' | head -n 1); \
-	if [ -z "$$template" ]; then \
-		echo "==> make the simulator template $(IOS_TEMPLATE_NAME), once for this Mac"; \
-		draft=$$(xcrun simctl create '$(IOS_TEMPLATE_NAME)-draft' '$(IOS_DEVICE_TYPE)' '$(IOS_RUNTIME)'); \
-		trap 'xcrun simctl shutdown "$$draft" >/dev/null 2>&1 || true; xcrun simctl delete "$$draft" || true' EXIT; \
-		trap 'exit 130' INT TERM; \
-		wait_until_quiet "$$draft"; \
-		xcrun simctl shutdown "$$draft"; \
-		xcrun simctl rename "$$draft" '$(IOS_TEMPLATE_NAME)'; \
-		trap - EXIT INT TERM; \
-		template=$$draft; \
-	fi; \
-	udid=$$(xcrun simctl clone "$$template" '$(IOS_DEVICE_NAME)'); \
-	trap 'xcrun simctl shutdown "$$udid" >/dev/null 2>&1 || true; xcrun simctl delete "$$udid" || true' EXIT; \
-	trap 'exit 130' INT TERM; \
-	echo "==> boot simulator device $(IOS_DEVICE_NAME) ($$udid) and wait until it is quiet"; \
-	wait_until_quiet "$$udid"; \
+	@# The trap deletes the device after a failure. The last stop also reports a
+	@# device failure during the run.
+	@set -euo pipefail; \
+	stop_device() { $(IOS_DEVICE) stop $(IOS_DEVICE_STATE); }; \
+	trap 'stop_device || true' EXIT; \
+	udid=$$($(IOS_DEVICE) wait $(IOS_DEVICE_STATE)); \
 	TEST_RUNNER_FEEDER_HEADLESS=1 xcodebuild test-without-building \
 		$(XCODEBUILD_IOS_FLAGS) \
 		-destination "id=$$udid" \
 		-parallel-testing-enabled NO \
 		-resultBundlePath $(IOS_UNIT_RESULT) \
-		$(call only_testing,$(IOS_UNIT_TEST))
+		$(call only_testing,$(IOS_UNIT_TEST)); \
+	trap - EXIT; \
+	stop_device
 	@$(call require_passed_tests,$(IOS_UNIT_RESULT),$(IOS_UNIT_TEST))
 endif
 
@@ -312,10 +272,13 @@ ifneq ($(filter test-all,$(MAKECMDGOALS)),)
 ifneq ($(strip $(UNIT_TEST)),FeederTests FeederiOSTests)
 $(error make test-all runs every unit test and refuses UNIT_TEST="$(UNIT_TEST)"; use make test for a selection)
 endif
+ifneq ($(origin MAC_UNIT_TEST) $(origin IOS_UNIT_TEST),file file)
+$(error make test-all runs every unit test and refuses a set MAC_UNIT_TEST or IOS_UNIT_TEST; use make test for a selection)
+endif
 RUN_START      := $(shell git rev-parse --verify -q HEAD 2>/dev/null)$(if $(shell git --no-optional-locks status --porcelain --untracked-files=normal 2>/dev/null || echo error),+dirty)
 endif
 
-test-all: lint build test ## Gate: lint + build + unit tests on both platforms, then the verify: line
+test-all: ios-device lint build test ## Gate: lint + build + unit tests on both platforms, then the verify: line
 	@set -euo pipefail; \
 	start='$(RUN_START)'; \
 	head=$$(git rev-parse --verify -q HEAD 2>/dev/null || true); \
