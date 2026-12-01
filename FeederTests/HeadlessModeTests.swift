@@ -66,4 +66,18 @@ struct HeadlessModeTests {
     for try await _ in client.fetchAllEntryPages(since: nil) { pageCount += 1 }
     #expect(pageCount == 0)
   }
+
+  // MARK: - The test host boots headless
+
+  /// `make test` sets `FEEDER_HEADLESS=1` on the host of both platforms; a
+  /// bare Cmd-U without the flag skips this, and `LaunchGateTests` still cover
+  /// the gate.
+  @Test(
+    "Under FEEDER_HEADLESS the host engine never reads the Keychain",
+    .enabled(if: HeadlessMode.isEnabled))
+  func headlessHostEngineIsUnused() {
+    let engine = AppLaunch.makeSyncEngine(environment: ProcessInfo.processInfo.environment)
+    #expect(engine.credentialStore is MemoryFeedbinCredentialStore)
+    #expect(engine.account == .unused)
+  }
 }
