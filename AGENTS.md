@@ -25,8 +25,9 @@ These reservations narrow the doctrine defaults for every task:
   unless the owner asks in that task. The lead delivers a PR that is ready
   for owner review and stops. When the owner asks the lead to merge, the lead
   uses a merge commit, and the owner decides on each pending owner-run check
-  first. A release is the owner's local `make install`
-  (`STACK.md § 16`).
+  first. A release is the owner's local `make install` for the Mac app
+  (`STACK.md § 16`) and the owner's install of the iPhone app from Xcode
+  with development signing.
 - **Governance files:** edits to `VISION.md`, `DOCTRINE.md`, this file, or
   `CLAUDE.md` need an explicit owner request.
 - **Repository settings:** `gh api` calls that change repository settings need
