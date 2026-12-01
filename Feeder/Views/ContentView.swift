@@ -741,7 +741,7 @@ struct ContentView: View {
   // MARK: - Helpers
 
   /// Must branch on exactly the launches for which
-  /// `FeederApp.usesFeedbinAccount(in:)` is false, the headless launch and
+  /// `HeadlessMode.usesFeedbinAccount(in:)` is false, the headless launch and
   /// previews: each one gets the `.unused` account phase, so
   /// `FeedbinAccountLifecycle` never boots it.
   private func bootLaunchMode() {
