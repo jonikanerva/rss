@@ -81,10 +81,9 @@ lower_priority() {
   done < <(device_processes "$1")
 }
 
-# Boot the device, keep its processes at nice 19, and wait until the summed
-# CPU of the device stays below the threshold. Each phase has a time limit.
-boot_until_quiet() {
-  local udid=$1 start quiet=0 cpu=0 count=0 boot
+# Boot the device and keep its processes at nice 19. The boot has a time limit.
+boot_device() {
+  local udid=$1 start boot
   start=$(date +%s)
   xcrun simctl boot "$udid" &
   boot=$!
@@ -97,6 +96,13 @@ boot_until_quiet() {
     sleep 0.2
   done
   wait "$boot" || fail "simulator device $udid did not boot"
+  echo "==> simulator device $udid booted after $(( $(date +%s) - start )) s"
+}
+
+# Keep the processes of the device at nice 19 and wait until their summed CPU
+# stays below the threshold. The wait has a time limit.
+wait_until_quiet() {
+  local udid=$1 start quiet=0 cpu=0 count=0
   start=$(date +%s)
   while [ "$quiet" -lt "$IOS_QUIET_SAMPLES" ]; do
     for _ in 1 2 3 4 5 6 7 8 9 10; do
@@ -147,7 +153,8 @@ ensure_template() {
     echo "==> make the simulator template $IOS_TEMPLATE_NAME, once for this Mac"
     draft=$(xcrun simctl create "$draft_name" "$IOS_DEVICE_TYPE" "$IOS_RUNTIME")
     echo "$draft" > "$state/draft"
-    boot_until_quiet "$draft"
+    boot_device "$draft"
+    wait_until_quiet "$draft"
     xcrun simctl shutdown "$draft"
     xcrun simctl rename "$draft" "$IOS_TEMPLATE_NAME"
     rm -f "$state/draft"
@@ -164,8 +171,10 @@ prepare() {
   template=$(udids_named "$IOS_TEMPLATE_NAME" | head -n 1)
   udid=$(xcrun simctl clone "$template" "$IOS_DEVICE_NAME")
   echo "$udid" > "$state/udid"
-  echo "==> boot simulator device $IOS_DEVICE_NAME ($udid) at nice 19 and wait until it is quiet"
-  boot_until_quiet "$udid"
+  # The iOS suite starts when the boot ends, while the device is still busy
+  # (STACK.md § 3 → Local services → Busy device).
+  echo "==> boot simulator device $IOS_DEVICE_NAME ($udid) at nice 19"
+  boot_device "$udid"
 }
 
 # Delete the clone and a draft of this run. Runs on exit, so it reads the
