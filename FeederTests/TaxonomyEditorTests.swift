@@ -30,7 +30,9 @@ struct TaxonomyEditorTests {
   }
 
   /// An engine with a blocked stop and no running drain. A restart clears the
-  /// stop and starts the loop; its waits block, so the loop sends nothing.
+  /// stop and starts the loop. Every seeded article is older than the article
+  /// cutoff, so the first batch sends no request, and each later loop wait
+  /// blocks.
   private func makeBlockedEngine() -> ClassificationEngine {
     let clock = ClassificationSleepRecorder()
     let engine = ClassificationEngine(

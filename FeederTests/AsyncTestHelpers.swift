@@ -29,3 +29,30 @@ func waitUntil(
     try await Task.sleep(for: .milliseconds(5))
   }
 }
+
+// MARK: - Bounded task
+
+/// Runs an operation in its own task, so a test can cancel it and wait for its
+/// end with the limit of `waitUntil`.
+@MainActor
+final class BoundedTask<Value> {
+  private(set) var result: Value?
+  private(set) var isFinished = false
+  private var task: Task<Void, Never>?
+
+  init(_ operation: @escaping @MainActor () async -> Value) {
+    task = Task {
+      result = await operation()
+      isFinished = true
+    }
+  }
+
+  func cancel() { task?.cancel() }
+
+  /// The result, or nil after an issue when the operation does not end within
+  /// `asyncTestWaitLimit`.
+  func value(_ description: String) async throws -> Value? {
+    try await waitUntil(description) { await self.isFinished }
+    return result
+  }
+}

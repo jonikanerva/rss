@@ -103,7 +103,7 @@ final class ForegroundSession {
     if scenePhase == .active { resumeClassification() }
   }
 
-  /// Classification runs only for a signed-in account, as on the Mac.
+  /// The loop starts only for a signed-in account.
   private func resumeClassification() {
     classificationEngine.resumeInForeground(writer: syncEngine.account.isSignedIn ? syncEngine.writer : nil)
   }
