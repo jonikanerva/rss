@@ -46,7 +46,8 @@ struct PeriodicSyncControl {
 /// Owns the Feedbin work and the classification of the iPhone scene
 /// (`STACK.md § 9`): the periodic sync, a sync that the user starts, the
 /// read-state routine, and the classification drain. All of it stops when the
-/// app goes to the background. An inactive scene keeps it.
+/// app goes to the background. An inactive scene keeps it. In the background,
+/// only the read-state routine of a background refresh runs.
 @MainActor
 @Observable
 final class ForegroundSession {
@@ -61,6 +62,8 @@ final class ForegroundSession {
   @ObservationIgnored
   private let periodicSync: PeriodicSyncControl
   @ObservationIgnored
+  private let backgroundRefreshSchedule: BackgroundRefreshSchedule
+  @ObservationIgnored
   private var scenePhase: ScenePhase?
   /// The sync of Try Again or of a new sign-in.
   @ObservationIgnored
@@ -70,11 +73,18 @@ final class ForegroundSession {
   /// The newest read-state routine that this session started.
   @ObservationIgnored
   private var readStateRoutine: Task<Void, Never>?
+  /// The request submit of the newest background step.
+  @ObservationIgnored
+  private var backgroundRefreshSubmit: Task<Void, Never>?
 
-  init(syncEngine: SyncEngine, classificationEngine: ClassificationEngine, periodicSync: PeriodicSyncControl? = nil) {
+  init(
+    syncEngine: SyncEngine, classificationEngine: ClassificationEngine, periodicSync: PeriodicSyncControl? = nil,
+    backgroundRefreshSchedule: BackgroundRefreshSchedule = .none
+  ) {
     self.syncEngine = syncEngine
     self.classificationEngine = classificationEngine
     self.periodicSync = periodicSync ?? .live(syncEngine)
+    self.backgroundRefreshSchedule = backgroundRefreshSchedule
   }
 
   // MARK: - Scene and sign-in
@@ -124,7 +134,8 @@ final class ForegroundSession {
   }
 
   /// iOS suspends the app soon after this step. The read and unread intents
-  /// are already queued, so the next activation pushes them.
+  /// are already queued, so the next activation or background refresh pushes
+  /// them.
   private func enterBackground() {
     userSync?.cancel()
     userSync = nil
@@ -133,6 +144,9 @@ final class ForegroundSession {
     readStateRoutine = nil
     classificationEngine.suspendInBackground()
     applyForegroundSync()
+    if syncEngine.account.isSignedIn {
+      backgroundRefreshSubmit = Task { await scheduleBackgroundRefresh() }
+    }
   }
 
   // MARK: - User actions
@@ -164,5 +178,47 @@ final class ForegroundSession {
     let routine = syncEngine.refreshReadState()
     if let routine { readStateRoutine = routine }
     return routine
+  }
+
+  // MARK: - Background refresh
+
+  /// Replaces the pending background refresh request.
+  func scheduleBackgroundRefresh() async {
+    await backgroundRefreshSchedule.submit()
+  }
+
+  /// The read-state routine of a background refresh. It starts no sync and no
+  /// classification. An active scene owns the routine: the refresh joins it
+  /// and never cancels it. Otherwise the expiration cancels the routine and
+  /// returns at once; a push that started still ends in its own task.
+  func runBackgroundReadState() async -> BackgroundRefreshOutcome {
+    // A launch in the background can have no scene phase, so nothing set the
+    // hold that keeps classification stopped.
+    if scenePhase == nil { classificationEngine.suspendInBackground() }
+    guard !Task.isCancelled else { return .expired }
+    guard var routine = syncEngine.refreshReadState() else { return .notStarted }
+    if routine.isCancelled {
+      // The background step cancelled this routine, so it pulls nothing. Wait
+      // for the end of its push, then start a new routine.
+      guard await waitUnlessCancelled(for: routine) else { return .expired }
+      guard let next = syncEngine.refreshReadState() else { return .notStarted }
+      routine = next
+    }
+    if await waitUnlessCancelled(for: routine) { return .refreshed }
+    if scenePhase != .active { routine.cancel() }
+    return .expired
+  }
+
+  /// True when `task` ends. False, at once, when the calling task is cancelled:
+  /// the stream iteration ends on cancellation, and `task` keeps running. The
+  /// watcher task ends when `task` ends.
+  private func waitUnlessCancelled(for task: Task<Void, Never>) async -> Bool {
+    let (ended, continuation) = AsyncStream<Never>.makeStream()
+    Task {
+      await task.value
+      continuation.finish()
+    }
+    for await _ in ended {}
+    return !Task.isCancelled
   }
 }

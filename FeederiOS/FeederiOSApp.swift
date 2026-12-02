@@ -2,13 +2,13 @@ import SwiftData
 import SwiftUI
 
 /// The iPhone app. It opens its own store, signs in to Feedbin on this device,
-/// syncs and classifies in the foreground, and shows the articles.
+/// syncs and classifies in the foreground, refreshes the read state in the
+/// background, and shows the articles.
 @main
 struct FeederiOSApp: App {
   let storeConfiguration: ModelConfiguration
-  /// `StoreRecovery` sets this phase. A failed open keeps every store file.
   @State
-  private var storePhase: StorePhase
+  private var launch: StoreLaunch
   @State
   private var syncEngine: SyncEngine
   @State
@@ -16,28 +16,37 @@ struct FeederiOSApp: App {
   @State
   private var session: ForegroundSession
   @State
-  private var bootstrapPhase: BootstrapPhase = .pending
-  /// A new scene during `.pending` starts a new bootstrap task. This flag keeps
-  /// one bootstrap run per store open.
-  @State
-  private var isBootstrapRunning = false
+  private var backgroundRefresh: BackgroundRefresh
 
+  /// Opens no store and reads no Keychain item: a launch in the background
+  /// can run before the first unlock. `StoreLaunch` opens the store later.
   init() {
-    let useInMemoryStore = AppLaunch.usesInMemoryStores(in: ProcessInfo.processInfo.environment)
+    let environment = ProcessInfo.processInfo.environment
+    let useInMemoryStore = AppLaunch.usesInMemoryStores(in: environment)
     let configuration = AppLaunch.makeStoreConfiguration(isStoredInMemoryOnly: useInMemoryStore)
     storeConfiguration = configuration
-    // The `ModelContainer` open runs synchronously on MainActor, here and in
-    // Start Over.
-    _storePhase = State(initialValue: AppLaunch.openStore(configuration))
-    let environment = ProcessInfo.processInfo.environment
     let engine = AppLaunch.makeSyncEngine(environment: environment)
     let classification = ClassificationEngine.make(environment: environment)
+    let launch = StoreLaunch(
+      configuration: configuration,
+      protectedData: useInMemoryStore ? .alwaysAvailable : .live(storeURL: configuration.url),
+      runBootstrap: { container in
+        await AppLaunch.bootstrap(container: container, syncEngine: engine, classificationEngine: classification)
+      })
+    let session = ForegroundSession(
+      syncEngine: engine, classificationEngine: classification,
+      backgroundRefreshSchedule: useInMemoryStore ? .none : .live())
+    _launch = State(initialValue: launch)
     _syncEngine = State(initialValue: engine)
     _classificationEngine = State(initialValue: classification)
-    _session = State(initialValue: ForegroundSession(syncEngine: engine, classificationEngine: classification))
+    _session = State(initialValue: session)
+    _backgroundRefresh = State(
+      initialValue: BackgroundRefresh(launch: launch, syncEngine: engine, session: session))
   }
 
   var body: some Scene {
+    // The task action is `@Sendable`: it captures the owner, never the state.
+    let refresh = backgroundRefresh
     WindowGroup {
       storeGate
         .environment(syncEngine)
@@ -45,46 +54,51 @@ struct FeederiOSApp: App {
         .environment(session)
         .defaultAppStorage(AppDefaults.current)
     }
+    .backgroundTask(.appRefresh(BackgroundRefresh.taskIdentifier)) {
+      _ = await refresh.run()
+    }
   }
 
   // MARK: - Store gate
 
   @ViewBuilder
   private var storeGate: some View {
-    switch storePhase {
+    switch launch.storePhase {
+    case nil:
+      StoreOpenWait(launch: launch)
     case .ready(let container):
-      bootstrapGate(container: container)
+      bootstrapGate
         .modelContainer(container)
     case .failed(let failure):
-      StoreRecoveryScreen(failure: failure, startOver: startOver)
+      StoreRecoveryScreen(failure: failure, startOver: launch.startOver)
     }
-  }
-
-  private func startOver() {
-    bootstrapPhase = .pending
-    storePhase = AppLaunch.startOver(storeConfiguration)
   }
 
   // MARK: - Bootstrap gate
 
   @ViewBuilder
-  private func bootstrapGate(container: ModelContainer) -> some View {
-    switch bootstrapPhase {
+  private var bootstrapGate: some View {
+    switch launch.bootstrapPhase {
     case .pending:
       ProgressView()
-        .task { await runBootstrap(container: container) }
+        .task { _ = await launch.bootstrap() }
     case .ready(let store):
       AccountGate(store: store)
     case .failed(let message):
       BootstrapFailedScreen(message: message)
     }
   }
+}
 
-  private func runBootstrap(container: ModelContainer) async {
-    guard !isBootstrapRunning else { return }
-    isBootstrapRunning = true
-    defer { isBootstrapRunning = false }
-    bootstrapPhase = await AppLaunch.bootstrap(
-      container: container, syncEngine: syncEngine, classificationEngine: classificationEngine)
+/// Opens the store when the scene shows or becomes active. An active scene
+/// runs on an unlocked device, so the store opens at the latest then.
+private struct StoreOpenWait: View {
+  let launch: StoreLaunch
+  @Environment(\.scenePhase)
+  private var scenePhase
+
+  var body: some View {
+    ProgressView()
+      .onChange(of: scenePhase, initial: true) { launch.openStoreIfAvailable() }
   }
 }

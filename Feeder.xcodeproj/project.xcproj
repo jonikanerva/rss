@@ -91,8 +91,21 @@
           ],
         },
       ],
+    }, {
+      "kind": "folder",
+      "path": "FeederiOS",
+      "target-membership": [
+        "FeederiOS",
+      ],
+      "membership-exceptions": [
+        {
+          "target": "FeederiOS",
+          "exclusions": [
+            "Info.plist",
+          ],
+        },
+      ],
     },
-    { "kind": "folder", "path": "FeederiOS", "target-membership": [ "FeederiOS" ] },
     { "kind": "folder", "path": "FeederiOSTests", "target-membership": [ "FeederiOSTests" ] },
     {
       "kind": "folder",
@@ -272,6 +285,7 @@
         "DEVELOPMENT_TEAM": "5J8WF2S8XK",
         "ENABLE_PREVIEWS": "YES",
         "GENERATE_INFOPLIST_FILE": "YES",
+        "INFOPLIST_FILE": "FeederiOS/Info.plist",
         "INFOPLIST_KEY_CFBundleDisplayName": "Feeder",
         "INFOPLIST_KEY_UIApplicationSceneManifest_Generation": "YES",
         "INFOPLIST_KEY_UILaunchScreen_Generation": "YES",
