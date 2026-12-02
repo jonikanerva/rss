@@ -61,6 +61,7 @@ IOS_RUNTIME     ?= com.apple.CoreSimulator.SimRuntime.iOS-27-2
 IOS_RUNTIME_VERSION ?= 27.2
 IOS_TEMPLATE_NAME := feeder-unit-tests-template-$(IOS_RUNTIME_VERSION)
 IOS_BOOT_TIMEOUT_SECONDS ?= 300
+# Only the draft of the template waits until it is quiet.
 IOS_QUIET_CPU_PERCENT ?= 100
 IOS_QUIET_SAMPLES ?= 2
 IOS_QUIET_TIMEOUT_SECONDS ?= 600
@@ -183,8 +184,8 @@ endif
 endif
 
 # Start the simulator device of the run in the background before the builds,
-# so that its boot and its quiet wait overlap them. The device ends with this
-# make process (STACK.md § 3 → Local services).
+# so that its boot overlaps them. The device ends with this make process
+# (STACK.md § 3 → Local services).
 ios-device:
 ifneq ($(strip $(IOS_UNIT_TEST)),)
 	@$(IOS_DEVICE) check-runtime
