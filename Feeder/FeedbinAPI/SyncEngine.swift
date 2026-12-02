@@ -860,15 +860,17 @@ final class SyncEngine {
 
   /// Push the queued intents, fetch the unread IDs, and apply them. Every
   /// platform and trigger calls this entry point; it needs no window. A call
-  /// during a routine returns that routine. It returns `nil` with no signed-in
-  /// account, during a sync or an account save, or with no client or writer.
-  /// Cancel the returned task to stop it; a push that started still ends.
+  /// during a routine returns that routine; after a cancel it starts a new one.
+  /// It returns `nil` with no signed-in account, during a sync or an account
+  /// save, or with no client or writer. Cancel the returned task to stop it; a
+  /// push that started still ends.
   @discardableResult
   func refreshReadState() -> Task<Void, Never>? {
-    if let readStateRefresh { return readStateRefresh }
+    if let readStateRefresh, !readStateRefresh.isCancelled { return readStateRefresh }
     // An inert client pulls an empty unread list, which would mark every
     // entry read: the headless launch and previews have no signed-in account.
     guard account.isSignedIn, !isSyncing, accountSave == nil, let client, let writer else { return nil }
+    let cancelled = readStateRefresh
     let id = UUID()
     readStateRefreshID = id
     let run = Task {
@@ -878,6 +880,9 @@ final class SyncEngine {
           readStateRefreshID = nil
         }
       }
+      // A cancelled routine can still apply its pull. A sync and an account
+      // switch wait only for the newest routine, so the newest ends last.
+      await cancelled?.value
       await runReadStateRefresh(using: client, writer: writer)
     }
     readStateRefresh = run

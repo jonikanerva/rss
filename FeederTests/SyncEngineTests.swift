@@ -745,6 +745,35 @@ struct SyncEngineTests {
     #expect(try await isRead(1, in: writer) == false)
   }
 
+  /// A call after a cancel does not join the cancelled routine, which applies
+  /// nothing. The new routine pulls after the cancelled one ends, so two
+  /// applies never interleave.
+  @Test
+  func callAfterACancelStartsANewRoutine() async throws {
+    let client = FakeFeedbinClient()
+    await client.setUnreadIDsResponse([2])
+    let gate = AsyncGate()
+    defer { gate.open() }
+    await client.holdUnreadIDs(until: gate)
+    let (engine, writer) = try await makeEngine(with: client)
+    try await seedUnreadEntries([1, 2], in: writer)
+    let cancelled = try #require(engine.refreshReadState())
+    try await waitUntil("the pull reaches the client") { await client.unreadIDsCallCount == 1 }
+    cancelled.cancel()
+
+    let next = try #require(engine.refreshReadState())
+    #expect(next != cancelled)
+    // Give a routine that does not wait the time to send its pull.
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(await client.unreadIDsCallCount == 1)
+    gate.open()
+    _ = try await BoundedTask { await next.value }.value("the new routine ends")
+
+    #expect(await client.unreadIDsCallCount == 2)
+    #expect(try await isRead(1, in: writer) == true)
+    #expect(try await isRead(2, in: writer) == false)
+  }
+
   /// The headless launch has no signed-in account and an inert client that
   /// pulls an empty unread list. The routine does not start, so the seeded
   /// entries stay unread.
