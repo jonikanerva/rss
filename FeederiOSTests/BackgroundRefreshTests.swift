@@ -319,9 +319,7 @@ struct BackgroundRefreshTests {
     #expect(app.engine.writer != nil)
   }
 
-  /// A failed read does not show that no account exists, so the refresh
-  /// still submits the next request.
-  @Test("A failed Keychain read ends the refresh before any Feedbin request")
+  @Test("A failed Keychain read ends the refresh before any Feedbin request and submits no request")
   func failedKeychainReadEndsTheRefresh() async throws {
     let app = try await makeApp(credentials: .failure(.osStatus(errSecInteractionNotAllowed)))
 
@@ -329,7 +327,7 @@ struct BackgroundRefreshTests {
 
     #expect(outcome == .notSignedIn)
     #expect(app.engine.account == .unreadable)
-    #expect(app.schedule.submitCount == 1)
+    #expect(app.schedule.submitCount == 0)
     #expect(await app.client.unreadIDsCallCount == 0)
     #expect(await app.client.deleteUnreadEntriesCallLog.isEmpty)
   }
@@ -369,8 +367,8 @@ struct BackgroundRefreshTests {
     #expect(await app.credentialStore.calls.isEmpty)
   }
 
-  /// The submit stays held while the refresh returns, so the refresh does not
-  /// wait for it after the expiration.
+  /// The refresh waits for the held submit until the expiration, and then
+  /// returns while the submit is still held.
   @Test("An expiration during the submit ends the refresh at once")
   func expirationDuringTheSubmitEndsTheRefresh() async throws {
     let submitGate = AsyncGate()
@@ -380,6 +378,7 @@ struct BackgroundRefreshTests {
 
     let run = BoundedTask { await app.refresh.run() }
     try await waitUntil("the submit starts") { await app.schedule.submitCount == 1 }
+    #expect(!run.isFinished)
     run.cancel()
 
     #expect(try await run.value("the refresh ends while the submit waits") == .protectedDataUnavailable)
@@ -553,6 +552,26 @@ struct BackgroundRefreshTests {
     #expect(try await app.isRead(2) == true)
     #expect(await app.client.unreadIDsCallCount == 1)
     app.session.sceneChanged(to: .background)
+  }
+
+  @Test("The background step cancels the routine that a refresh started")
+  func backgroundStepCancelsTheRefreshRoutine() async throws {
+    let app = try await makeApp()
+    try await app.seedUnreadEntries()
+    await app.client.setUnreadIDsResponse([])
+    let pullGate = AsyncGate()
+    defer { pullGate.open() }
+    await app.client.holdUnreadIDs(until: pullGate)
+
+    let run = BoundedTask { await app.refresh.run() }
+    try await waitUntil("the pull starts") { await app.client.unreadIDsCallCount == 1 }
+    let routine = try #require(app.engine.refreshReadState())
+    app.session.sceneChanged(to: .background)
+
+    #expect(routine.isCancelled)
+    pullGate.open()
+    _ = try await run.value("the refresh ends")
+    #expect(try await app.isRead(2) == false)
   }
 
   @Test("A refresh during the routine of an active scene joins it")

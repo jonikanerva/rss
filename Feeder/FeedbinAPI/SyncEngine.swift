@@ -880,8 +880,8 @@ final class SyncEngine {
           readStateRefreshID = nil
         }
       }
-      // A cancelled routine can still apply its pull. A sync and an account
-      // switch wait only for the newest routine, so the newest ends last.
+      // A cancel during the apply does not stop the apply. A sync and an
+      // account switch wait only for the newest routine, so it ends last.
       await cancelled?.value
       await runReadStateRefresh(using: client, writer: writer)
     }

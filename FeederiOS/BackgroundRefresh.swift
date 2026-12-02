@@ -75,14 +75,15 @@ final class BackgroundRefresh {
     self.session = session
   }
 
-  /// A run submits the next request unless the Keychain read finds no
-  /// account. No step after the protected data check runs while the device
-  /// has not been unlocked since the restart.
+  /// A run submits the next request unless the account read finds no
+  /// signed-in account, as the background step of the scene does. No step
+  /// after the protected data check runs while the device has not been
+  /// unlocked since the restart.
   func run() async -> BackgroundRefreshOutcome {
     let outcome: BackgroundRefreshOutcome
     var submit: Task<Void, Never>?
     if let stop = await stopBeforeRoutine() {
-      if syncEngine.account != .noAccount { submit = session.scheduleBackgroundRefresh() }
+      if stop != .notSignedIn { submit = session.scheduleBackgroundRefresh() }
       outcome = stop
     } else {
       submit = session.scheduleBackgroundRefresh()
