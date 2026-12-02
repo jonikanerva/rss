@@ -158,12 +158,10 @@ final class ClassificationEngine {
     stopContinuousClassification()
   }
 
-  /// The iPhone scene became active. `writer` is nil while no account is
-  /// signed in: the engine then only ends the background hold. A running loop
-  /// keeps its state, as at a Mac activation. A stopped loop starts again and
-  /// first waits for the rest of the wait that the background stop cancelled,
-  /// so a blocked or transient stop keeps its wait (`STACK.md → Cloud
-  /// classification`).
+  /// The iPhone scene became active. A nil `writer` (no signed-in account)
+  /// only ends the background hold. A running loop keeps its state, as at a
+  /// Mac activation. A stopped loop first waits for the rest of the wait that
+  /// the background stop cancelled (`STACK.md § 9`).
   func resumeInForeground(writer: DataWriter?) {
     isSuspendedInBackground = false
     guard let writer, canStartTask else { return }

@@ -74,14 +74,17 @@ struct ClassificationBackgroundTests {
     #expect(engine.lastAbort == .needsKey)
 
     engine.suspendInBackground()
+    // A batch before the wait would now classify the articles.
+    await provider.configureValidation(nil)
     engine.resumeInForeground(writer: writer)
     await clock.waitForDelays(2)
 
     let delays = await clock.delays
     #expect(delays.first == .seconds(3600))
-    #expect(delays[1] > .seconds(3500) && delays[1] <= .seconds(3600), "rest of the wait: \(delays[1])")
+    #expect(delays[1] > .seconds(3500) && delays[1] < .seconds(3600), "rest of the wait: \(delays[1])")
     #expect(engine.lastAbort == .needsKey)
     #expect(await provider.callCount == 0)
+    try await expectPending(writer, ids: 1001...1002)
     engine.stopContinuousClassification()
   }
 
@@ -129,6 +132,55 @@ struct ClassificationBackgroundTests {
 
     #expect(await clock.delays.last == .seconds(2))
     for id in 1001...1002 { #expect(try await writer.fetchEntrySnapshot(feedbinEntryID: id)?.primaryCategory == "tech") }
+    engine.stopContinuousClassification()
+  }
+
+  /// Retry ends the loop wait. A background stop during the Retry run leaves
+  /// no wait, so the return to the foreground sends at once.
+  @Test
+  func retryEndsTheWaitAlsoAcrossABackgroundStop() async throws {
+    let writer = try await fixture()
+    let provider = FakeClassificationProvider()
+    await provider.configureValidation(.needsKey)
+    let clock = ClassificationSleepRecorder()
+    let engine = ClassificationEngine(providerFactoryOverride: { provider }, sleep: { try await clock.sleep($0) })
+    engine.startContinuousClassification(writer: writer)
+    await clock.waitForDelays(1)
+    await provider.configureValidation(nil)
+    await provider.configureHold(true)
+    let retry = Task { await engine.classifyUnclassified(writer: writer) }
+    await provider.waitForCalls(1)
+
+    engine.suspendInBackground()
+    await retry.value
+    await provider.configureHold(false)
+    engine.resumeInForeground(writer: writer)
+    await clock.waitForDelays(2)
+
+    #expect(await clock.delays == [.seconds(3600), .seconds(2)])
+    for id in 1001...1002 { #expect(try await writer.fetchEntrySnapshot(feedbinEntryID: id)?.primaryCategory == "tech") }
+    engine.stopContinuousClassification()
+  }
+
+  /// The account switch keeps its own pause: a return to the foreground during
+  /// the switch starts nothing, and the end of the switch starts the loop.
+  @Test
+  func foregroundDuringAnAccountSwitchStartsNothing() async throws {
+    let writer = try await fixture()
+    let provider = FakeClassificationProvider()
+    let clock = ClassificationSleepRecorder()
+    let engine = ClassificationEngine(providerFactoryOverride: { provider }, sleep: { try await clock.sleep($0) })
+    await engine.pauseForAccountSwitch()
+    engine.suspendInBackground()
+
+    engine.resumeInForeground(writer: writer)
+    #expect(engine.currentClassificationTaskID == nil)
+    #expect(!engine.isContinuousLoopActive)
+
+    engine.resumeAfterAccountSwitch(writer: writer)
+    #expect(engine.isContinuousLoopActive)
+    await clock.waitForDelays(1)
+    #expect(await provider.callCount == 2)
     engine.stopContinuousClassification()
   }
 

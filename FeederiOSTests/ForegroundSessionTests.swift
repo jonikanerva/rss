@@ -200,11 +200,12 @@ struct ForegroundSessionTests {
     #expect(classification.isContinuousLoopActive)
 
     session.sceneChanged(to: .background)
+    // Stop here when the drain still runs: the wait below would never end.
+    try #require(classification.currentClassificationTaskID == nil)
     await classification.waitForClassificationTask()
     await provider.configureHold(false)
 
     #expect(!classification.isContinuousLoopActive)
-    #expect(classification.currentClassificationTaskID == nil)
     #expect(classification.currentEntryFailures == TransientEntryFailures())
     for id in 1...2 { #expect(try await writer.fetchEntrySnapshot(feedbinEntryID: id)?.isClassified == false) }
     session.signInChanged()
