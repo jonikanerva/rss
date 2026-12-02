@@ -204,7 +204,7 @@ final class ForegroundSession {
       guard let next = syncEngine.refreshReadState() else { return .notStarted }
       routine = next
     }
-    if await waitUnlessCancelled(for: routine) { return .refreshed }
+    if await waitUnlessCancelled(for: routine) { return .routineEnded }
     if scenePhase != .active { routine.cancel() }
     return .expired
   }

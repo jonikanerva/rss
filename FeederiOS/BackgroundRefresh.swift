@@ -32,11 +32,14 @@ enum BackgroundRefreshOutcome: Equatable {
   case protectedDataUnavailable
   /// The store did not open, or its bootstrap failed.
   case storeUnavailable
-  case noAccount
+  /// No account, or a failed Keychain read.
+  case notSignedIn
   /// The engine started no routine, for example while a sync or an account
   /// save runs.
   case notStarted
-  case refreshed
+  /// The routine ran to its end. A failed request inside it is logged by the
+  /// engine and keeps its intents queued.
+  case routineEnded
   /// The task expired before the routine ended.
   case expired
 }
@@ -73,7 +76,7 @@ final class BackgroundRefresh {
     guard launch.openStoreIfAvailable() else { return .protectedDataUnavailable }
     guard await launch.bootstrap() != nil else { return .storeUnavailable }
     await syncEngine.loadAccountAtLaunch()
-    guard syncEngine.account.isSignedIn else { return .noAccount }
+    guard syncEngine.account.isSignedIn else { return .notSignedIn }
     return await session.runBackgroundReadState()
   }
 }

@@ -31,7 +31,11 @@ struct FeederiOSApp: App {
       configuration: configuration,
       protectedData: useInMemoryStore ? .alwaysAvailable : .live(storeURL: configuration.url),
       runBootstrap: { container in
-        await AppLaunch.bootstrap(container: container, syncEngine: engine, classificationEngine: classification)
+        // The engine read the keep-days setting at init, which can run before
+        // the first unlock. The bootstrap runs after the protected-data check.
+        engine.refreshArticleCutoff()
+        return await AppLaunch.bootstrap(
+          container: container, syncEngine: engine, classificationEngine: classification)
       })
     let session = ForegroundSession(
       syncEngine: engine, classificationEngine: classification,

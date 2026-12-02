@@ -1,4 +1,5 @@
 import Foundation
+import Security
 import SwiftData
 import SwiftUI
 import Testing
@@ -171,10 +172,10 @@ struct BackgroundRefreshTests {
     let refresh: BackgroundRefresh
 
     init(
-      defaults: UserDefaults, credentials: FeedbinCredentials? = BackgroundRefreshTests.credentials,
-      isProtectedDataAvailable: Bool = true, openPhase: StorePhase? = nil
+      defaults: UserDefaults, credentials: Result<FeedbinCredentials?, KeychainError>,
+      isProtectedDataAvailable: Bool, openPhase: StorePhase?, loadGate: AsyncGate?
     ) async throws {
-      credentialStore = RecordingFeedbinCredentialStore(loadResult: .success(credentials))
+      credentialStore = RecordingFeedbinCredentialStore(loadResult: credentials, loadGate: loadGate)
       lock = DeviceLock(isProtectedDataAvailable: isProtectedDataAvailable)
       let writer = try await DataWriterTestSupport.makeWriter()
       self.writer = writer
@@ -238,12 +239,16 @@ struct BackgroundRefreshTests {
   }
 
   private func makeApp(
-    credentials: FeedbinCredentials? = Self.credentials, isProtectedDataAvailable: Bool = true,
-    openPhase: StorePhase? = nil
+    credentials: Result<FeedbinCredentials?, KeychainError> = .success(Self.credentials),
+    isProtectedDataAvailable: Bool = true, openPhase: StorePhase? = nil, loadGate: AsyncGate? = nil
   ) async throws -> Harness {
     try await Harness(
       defaults: isolatedDefaults.defaults, credentials: credentials,
-      isProtectedDataAvailable: isProtectedDataAvailable, openPhase: openPhase)
+      isProtectedDataAvailable: isProtectedDataAvailable, openPhase: openPhase, loadGate: loadGate)
+  }
+
+  private func queuedReadIDs() -> Set<Int> {
+    storedIDs(pendingReadIDsUserDefaultsKey, in: isolatedDefaults.defaults)
   }
 
   /// Gives the tasks that the test started some main-actor turns. The steps of
@@ -283,17 +288,67 @@ struct BackgroundRefreshTests {
 
   @Test("Without an account the refresh contacts no service")
   func noAccountEndsTheRefresh() async throws {
-    let app = try await makeApp(credentials: nil)
+    let app = try await makeApp(credentials: .success(nil))
 
     let outcome = try await BoundedTask { await app.refresh.run() }.value("the refresh ends")
 
-    #expect(outcome == .noAccount)
+    #expect(outcome == .notSignedIn)
     #expect(app.schedule.submitCount == 1)
     #expect(await app.client.unreadIDsCallCount == 0)
     #expect(app.engine.writer != nil)
   }
 
+  @Test("A failed Keychain read ends the refresh before any Feedbin request")
+  func failedKeychainReadEndsTheRefresh() async throws {
+    let app = try await makeApp(credentials: .failure(.osStatus(errSecInteractionNotAllowed)))
+
+    let outcome = try await BoundedTask { await app.refresh.run() }.value("the refresh ends")
+
+    #expect(outcome == .notSignedIn)
+    #expect(app.engine.account == .unreadable)
+    #expect(app.schedule.submitCount == 1)
+    #expect(await app.client.unreadIDsCallCount == 0)
+    #expect(await app.client.deleteUnreadEntriesCallLog.isEmpty)
+  }
+
+  @Test("An expiration before the routine starts sends no Feedbin request")
+  func expirationBeforeTheRoutineSendsNothing() async throws {
+    let loadGate = AsyncGate()
+    let app = try await makeApp(loadGate: loadGate)
+    app.engine.queueReadIDs([1])
+
+    let run = BoundedTask { await app.refresh.run() }
+    try await waitUntil("the account read starts") { await app.credentialStore.calls == [.load] }
+    run.cancel()
+    loadGate.open()
+
+    #expect(try await run.value("the refresh ends") == .expired)
+    #expect(app.schedule.submitCount == 1)
+    #expect(await app.client.deleteUnreadEntriesCallLog.isEmpty)
+    #expect(await app.client.unreadIDsCallCount == 0)
+    #expect(queuedReadIDs() == [1])
+  }
+
   // MARK: - Read-state routine
+
+  @Test("Failed Feedbin requests end the routine and keep the intents queued")
+  func feedbinFailureKeepsTheQueue() async throws {
+    let app = try await makeApp()
+    try await app.seedUnreadEntries()
+    app.engine.queueReadIDs([1])
+    await app.client.setDeleteUnreadEntriesError(URLError(.notConnectedToInternet))
+    await app.client.setUnreadIDsError(URLError(.notConnectedToInternet))
+
+    let outcome = try await BoundedTask { await app.refresh.run() }.value("the refresh ends")
+
+    #expect(outcome == .routineEnded)
+    #expect(app.schedule.submitCount == 1)
+    #expect(await app.client.deleteUnreadEntriesCallLog == [[1]])
+    #expect(queuedReadIDs() == [1])
+    #expect(try await app.isRead(1) == false)
+    #expect(try await app.isRead(2) == false)
+    await app.expectReadStateWorkOnly()
+  }
 
   @Test("A cold launch pushes the queue, applies the unread IDs, and starts nothing else")
   func refreshRunsTheReadStateRoutineOnly() async throws {
@@ -304,7 +359,7 @@ struct BackgroundRefreshTests {
 
     let outcome = try await BoundedTask { await app.refresh.run() }.value("the refresh ends")
 
-    #expect(outcome == .refreshed)
+    #expect(outcome == .routineEnded)
     #expect(app.schedule.submitCount == 1)
     #expect(await app.client.deleteUnreadEntriesCallLog == [[1]])
     #expect(await app.client.unreadIDsCallCount == 1)
@@ -328,7 +383,7 @@ struct BackgroundRefreshTests {
 
     let outcome = try await BoundedTask { await app.refresh.run() }.value("the refresh ends")
 
-    #expect(outcome == .refreshed)
+    #expect(outcome == .routineEnded)
     #expect(app.schedule.submitCount == 2)
     await app.expectReadStateWorkOnly()
     app.classification.startContinuousClassification(writer: app.writer)
@@ -337,7 +392,7 @@ struct BackgroundRefreshTests {
 
   @Test("The background step submits a request only for a signed-in account")
   func backgroundStepSchedulesForASignedInAccount() async throws {
-    let signedOut = try await makeApp(credentials: nil)
+    let signedOut = try await makeApp(credentials: .success(nil))
     await signedOut.engine.loadAccountAtLaunch()
     signedOut.session.sceneChanged(to: .background)
     await yieldToStartedTasks()
@@ -419,7 +474,7 @@ struct BackgroundRefreshTests {
     await yieldToStartedTasks()
     pullGate.open()
 
-    #expect(try await run.value("the refresh ends") == .refreshed)
+    #expect(try await run.value("the refresh ends") == .routineEnded)
     #expect(await app.client.deleteUnreadEntriesCallLog == [[1]])
     #expect(await app.client.unreadIDsCallCount == 1)
     #expect(try await app.isRead(2) == true)
@@ -448,7 +503,7 @@ struct BackgroundRefreshTests {
     await yieldToStartedTasks()
     pushGate.open()
 
-    #expect(try await run.value("the refresh ends") == .refreshed)
+    #expect(try await run.value("the refresh ends") == .routineEnded)
     #expect(await app.client.deleteUnreadEntriesCallLog == [[1]])
     #expect(await app.client.unreadIDsCallCount == 2)
     #expect(try await app.isRead(2) == true)
