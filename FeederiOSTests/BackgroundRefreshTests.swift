@@ -7,13 +7,37 @@ import Testing
 @testable import Feeder
 
 /// Counts the background refresh requests, so no test reaches `BGTaskScheduler`.
+/// The count changes in the step that starts the submit.
 @MainActor
 private final class RecordingSchedule {
   private(set) var submitCount = 0
+  /// Holds each submit task until the test opens the gate.
+  var gate: AsyncGate?
 
   var schedule: BackgroundRefreshSchedule {
-    BackgroundRefreshSchedule { self.submitCount += 1 }
+    BackgroundRefreshSchedule {
+      self.submitCount += 1
+      let gate = self.gate
+      return Task { await gate?.wait() }
+    }
   }
+}
+
+/// Records each request that the live schedule submits.
+private actor SubmittedRequests {
+  private(set) var earliestBeginDates: [Date] = []
+  private(set) var ranOnMainThread: [Bool] = []
+
+  func record(_ earliestBeginDate: Date, ranOnMainThread: Bool) {
+    earliestBeginDates.append(earliestBeginDate)
+    self.ranOnMainThread.append(ranOnMainThread)
+  }
+}
+
+/// Keep this function synchronous and nonisolated: `Thread.isMainThread` is
+/// unavailable in an async function, and an isolated function runs on main.
+nonisolated private func isOnMainThread() -> Bool {
+  Thread.isMainThread
 }
 
 /// Stands in for the protected-data state of the device.
@@ -147,8 +171,9 @@ struct StoreLaunchTests {
   }
 }
 
-/// Pins the app refresh task of the iPhone: the read-state routine only, one
-/// new request on every path, and the order with the scene (`STACK.md § 9`).
+/// Pins the app refresh task of the iPhone: the read-state routine only, the
+/// request for the next run, the expiration, and the order with the scene
+/// (`STACK.md § 9`).
 @MainActor
 @Suite("Background refresh", .serialized, .timeLimit(.minutes(1)))
 struct BackgroundRefreshTests {
@@ -173,7 +198,7 @@ struct BackgroundRefreshTests {
 
     init(
       defaults: UserDefaults, credentials: Result<FeedbinCredentials?, KeychainError>,
-      isProtectedDataAvailable: Bool, openPhase: StorePhase?, loadGate: AsyncGate?
+      isProtectedDataAvailable: Bool, openPhase: StorePhase?, loadGate: AsyncGate?, bootstrapGate: AsyncGate?
     ) async throws {
       credentialStore = RecordingFeedbinCredentialStore(loadResult: credentials, loadGate: loadGate)
       lock = DeviceLock(isProtectedDataAvailable: isProtectedDataAvailable)
@@ -196,6 +221,7 @@ struct BackgroundRefreshTests {
         protectedData: lock.probe,
         openStore: { _ in openPhase ?? .ready(writer.modelContainer) },
         runBootstrap: { container in
+          await bootstrapGate?.wait()
           engine.attachWriter(writer)
           let reader = await DataReader.makeDetached(modelContainer: container)
           return .ready(StoreActors(writer: writer, reader: reader))
@@ -240,22 +266,17 @@ struct BackgroundRefreshTests {
 
   private func makeApp(
     credentials: Result<FeedbinCredentials?, KeychainError> = .success(Self.credentials),
-    isProtectedDataAvailable: Bool = true, openPhase: StorePhase? = nil, loadGate: AsyncGate? = nil
+    isProtectedDataAvailable: Bool = true, openPhase: StorePhase? = nil, loadGate: AsyncGate? = nil,
+    bootstrapGate: AsyncGate? = nil
   ) async throws -> Harness {
     try await Harness(
       defaults: isolatedDefaults.defaults, credentials: credentials,
-      isProtectedDataAvailable: isProtectedDataAvailable, openPhase: openPhase, loadGate: loadGate)
+      isProtectedDataAvailable: isProtectedDataAvailable, openPhase: openPhase, loadGate: loadGate,
+      bootstrapGate: bootstrapGate)
   }
 
   private func queuedReadIDs() -> Set<Int> {
     storedIDs(pendingReadIDsUserDefaultsKey, in: isolatedDefaults.defaults)
-  }
-
-  /// Gives the tasks that the test started some main-actor turns. The steps of
-  /// a refresh before the routine wait for no request, so these turns let the
-  /// refresh reach the routine while a gate still holds that routine.
-  private func yieldToStartedTasks() async {
-    for _ in 0..<100 { await Task.yield() }
   }
 
   // MARK: - Launch paths
@@ -286,18 +307,20 @@ struct BackgroundRefreshTests {
     #expect(await app.credentialStore.calls.isEmpty)
   }
 
-  @Test("Without an account the refresh contacts no service")
+  @Test("Without an account the refresh contacts no service and submits no request")
   func noAccountEndsTheRefresh() async throws {
     let app = try await makeApp(credentials: .success(nil))
 
     let outcome = try await BoundedTask { await app.refresh.run() }.value("the refresh ends")
 
     #expect(outcome == .notSignedIn)
-    #expect(app.schedule.submitCount == 1)
+    #expect(app.schedule.submitCount == 0)
     #expect(await app.client.unreadIDsCallCount == 0)
     #expect(app.engine.writer != nil)
   }
 
+  /// A failed read does not show that no account exists, so the refresh
+  /// still submits the next request.
   @Test("A failed Keychain read ends the refresh before any Feedbin request")
   func failedKeychainReadEndsTheRefresh() async throws {
     let app = try await makeApp(credentials: .failure(.osStatus(errSecInteractionNotAllowed)))
@@ -327,6 +350,56 @@ struct BackgroundRefreshTests {
     #expect(await app.client.deleteUnreadEntriesCallLog.isEmpty)
     #expect(await app.client.unreadIDsCallCount == 0)
     #expect(queuedReadIDs() == [1])
+  }
+
+  /// The bootstrap stays held while the refresh returns, so the refresh does
+  /// not wait for it.
+  @Test("An expiration during the bootstrap ends the refresh at once")
+  func expirationDuringTheBootstrapEndsTheRefresh() async throws {
+    let bootstrapGate = AsyncGate()
+    defer { bootstrapGate.open() }
+    let app = try await makeApp(bootstrapGate: bootstrapGate)
+
+    let run = BoundedTask { await app.refresh.run() }
+    try await waitUntil("the store opens") { await app.launch.storePhase != nil }
+    run.cancel()
+
+    #expect(try await run.value("the refresh ends while the bootstrap waits") == .expired)
+    #expect(app.schedule.submitCount == 1)
+    #expect(await app.credentialStore.calls.isEmpty)
+  }
+
+  /// The submit stays held while the refresh returns, so the refresh does not
+  /// wait for it after the expiration.
+  @Test("An expiration during the submit ends the refresh at once")
+  func expirationDuringTheSubmitEndsTheRefresh() async throws {
+    let submitGate = AsyncGate()
+    defer { submitGate.open() }
+    let app = try await makeApp(isProtectedDataAvailable: false)
+    app.schedule.gate = submitGate
+
+    let run = BoundedTask { await app.refresh.run() }
+    try await waitUntil("the submit starts") { await app.schedule.submitCount == 1 }
+    run.cancel()
+
+    #expect(try await run.value("the refresh ends while the submit waits") == .protectedDataUnavailable)
+  }
+
+  @Test("The live schedule submits off the main thread, with the earliest start 15 minutes later")
+  func liveScheduleSubmitsOffTheMainThread() async throws {
+    let now = Date(timeIntervalSinceReferenceDate: 800_000_000)
+    let requests = SubmittedRequests()
+    let schedule = BackgroundRefreshSchedule.live(
+      now: { now },
+      submitRequest: { earliestBeginDate in
+        await requests.record(earliestBeginDate, ranOnMainThread: isOnMainThread())
+      })
+
+    let submit = schedule.submit()
+    _ = try await BoundedTask { await submit.value }.value("the submit ends")
+
+    #expect(await requests.earliestBeginDates == [now.addingTimeInterval(15 * 60)])
+    #expect(await requests.ranOnMainThread == [false])
   }
 
   // MARK: - Read-state routine
@@ -390,18 +463,19 @@ struct BackgroundRefreshTests {
     #expect(app.classification.currentClassificationTaskID == nil)
   }
 
+  /// The schedule counts a submit in the step that starts it, so each count
+  /// is final when the background step returns.
   @Test("The background step submits a request only for a signed-in account")
   func backgroundStepSchedulesForASignedInAccount() async throws {
     let signedOut = try await makeApp(credentials: .success(nil))
     await signedOut.engine.loadAccountAtLaunch()
     signedOut.session.sceneChanged(to: .background)
-    await yieldToStartedTasks()
     #expect(signedOut.schedule.submitCount == 0)
 
     let signedIn = try await makeApp()
     await signedIn.engine.loadAccountAtLaunch()
     signedIn.session.sceneChanged(to: .background)
-    try await waitUntil("the background step submits a request") { await signedIn.schedule.submitCount == 1 }
+    #expect(signedIn.schedule.submitCount == 1)
   }
 
   // MARK: - Expiration
@@ -419,12 +493,12 @@ struct BackgroundRefreshTests {
 
     let run = BoundedTask { await app.refresh.run() }
     try await waitUntil("the push starts") { await app.client.deleteUnreadEntriesCallLog.count == 1 }
+    let routine = try #require(app.engine.refreshReadState())
     run.cancel()
     let outcome = try await run.value("the refresh ends while the push waits")
 
     #expect(outcome == .expired)
     #expect(app.schedule.submitCount == 1)
-    let routine = try #require(app.engine.refreshReadState())
     #expect(routine.isCancelled)
     pushGate.open()
     _ = try await BoundedTask { await routine.value }.value("the cancelled routine ends")
@@ -456,6 +530,31 @@ struct BackgroundRefreshTests {
     app.session.sceneChanged(to: .background)
   }
 
+  @Test("An inactive scene keeps the routine at the expiration")
+  func inactiveSceneKeepsTheRoutine() async throws {
+    let app = try await makeApp()
+    try await app.seedUnreadEntries()
+    app.engine.queueReadIDs([1])
+    await app.client.setUnreadIDsResponse([])
+    let pullGate = AsyncGate()
+    defer { pullGate.open() }
+    await app.client.holdUnreadIDs(until: pullGate)
+
+    let run = BoundedTask { await app.refresh.run() }
+    try await waitUntil("the pull starts") { await app.client.unreadIDsCallCount == 1 }
+    let routine = try #require(app.engine.refreshReadState())
+    app.session.sceneChanged(to: .inactive)
+    run.cancel()
+    #expect(try await run.value("the refresh ends") == .expired)
+
+    #expect(!routine.isCancelled)
+    pullGate.open()
+    _ = try await BoundedTask { await routine.value }.value("the routine ends")
+    #expect(try await app.isRead(2) == true)
+    #expect(await app.client.unreadIDsCallCount == 1)
+    app.session.sceneChanged(to: .background)
+  }
+
   @Test("A refresh during the routine of an active scene joins it")
   func refreshJoinsTheForegroundRoutine() async throws {
     let app = try await makeApp()
@@ -470,8 +569,9 @@ struct BackgroundRefreshTests {
     app.session.sceneChanged(to: .active)
     try await waitUntil("the pull starts") { await app.client.unreadIDsCallCount == 1 }
 
+    // The refresh submits and joins the routine in one main-actor step.
     let run = BoundedTask { await app.refresh.run() }
-    await yieldToStartedTasks()
+    try await waitUntil("the refresh joins the routine") { await app.schedule.submitCount == 1 }
     pullGate.open()
 
     #expect(try await run.value("the refresh ends") == .routineEnded)
@@ -482,8 +582,8 @@ struct BackgroundRefreshTests {
   }
 
   /// The background step cancels the routine while its push waits. The
-  /// refresh then waits for that push and pulls in a new routine, so the
-  /// queued read goes out once.
+  /// refresh starts a new routine, which waits for the cancelled one and then
+  /// pulls, so the queued read goes out once.
   @Test("A refresh after the background step pulls in a new routine")
   func refreshReplacesACancelledRoutine() async throws {
     let app = try await makeApp()
@@ -500,7 +600,7 @@ struct BackgroundRefreshTests {
     app.session.sceneChanged(to: .background)
 
     let run = BoundedTask { await app.refresh.run() }
-    await yieldToStartedTasks()
+    try await waitUntil("the refresh reaches the routine") { await app.schedule.submitCount == 2 }
     pushGate.open()
 
     #expect(try await run.value("the refresh ends") == .routineEnded)
