@@ -4,7 +4,8 @@ import SwiftUI
 /// The folders and categories of this iPhone, as in the Categories pane of
 /// the Mac Settings. Edit mode reorders the folders, and the categories inside
 /// each folder. A tap opens the editor of a folder or a category. The system
-/// category has no editor and keeps its place.
+/// category has no editor and keeps its place. Reclassify All runs the
+/// classification again for every article.
 struct TaxonomyScreen: View {
   /// The editor that shows in a sheet.
   enum Editor: Identifiable {
@@ -13,18 +14,29 @@ struct TaxonomyScreen: View {
     case folder(Folder)
     case category(Category)
 
-    var id: String {
+    enum ID: Hashable {
+      case newFolder
+      case newCategory
+      case folder(PersistentIdentifier)
+      case category(PersistentIdentifier)
+    }
+
+    /// The model identity, not the label: the sheet can delete the model, and
+    /// a deleted model must not be read for its identity.
+    var id: ID {
       switch self {
-      case .newFolder: "new-folder"
-      case .newCategory: "new-category"
-      case .folder(let folder): "folder-\(folder.label)"
-      case .category(let category): "category-\(category.label)"
+      case .newFolder: .newFolder
+      case .newCategory: .newCategory
+      case .folder(let folder): .folder(folder.persistentModelID)
+      case .category(let category): .category(category.persistentModelID)
       }
     }
   }
 
   @Environment(SyncEngine.self)
   private var syncEngine
+  @Environment(ClassificationEngine.self)
+  private var classificationEngine
   @Query(sort: \Folder.sortOrder)
   private var folders: [Folder]
   @Query(sort: \Category.sortOrder)
@@ -33,6 +45,8 @@ struct TaxonomyScreen: View {
   private var rootCategories: [Category]
   @State
   private var editor: Editor?
+  @State
+  private var isReclassifyConfirmationPresented = false
   /// Owns the one reorder or move write in flight. A move that starts while
   /// another runs is refused, because its order comes from a stale snapshot.
   @State
@@ -80,6 +94,12 @@ struct TaxonomyScreen: View {
     }
     .onDisappear { operation.cancel() }
     .taxonomyFailureAlert(operation)
+    .alert("Reclassify All Articles?", isPresented: $isReclassifyConfirmationPresented) {
+      Button("Reclassify", role: .destructive, action: reclassifyAll)
+      Button("Cancel", role: .cancel) {}
+    } message: {
+      Text("This replaces the category assignments of all articles with the current categories.")
+    }
   }
 
   // MARK: - List
@@ -116,7 +136,29 @@ struct TaxonomyScreen: View {
           if !folders.isEmpty { Text("No Folder") }
         }
       }
+      reclassifySection
     }
+  }
+
+  /// The progress of a running drain replaces the button, as on the Mac.
+  private var reclassifySection: some View {
+    Section {
+      if classificationEngine.isClassifying {
+        ProgressView {
+          Text(classificationEngine.progress)
+        }
+      } else {
+        Button("Reclassify All") { isReclassifyConfirmationPresented = true }
+          .disabled(allCategories.isEmpty)
+      }
+    } footer: {
+      Text("Runs the classification again for every article with the current categories.")
+    }
+  }
+
+  private func reclassifyAll() {
+    guard let writer = syncEngine.writer else { return }
+    Task { await classificationEngine.reclassifyAll(writer: writer) }
   }
 
   /// A folder with no category shows only in the Folders section.
@@ -214,7 +256,8 @@ private struct TaxonomyCategoryRow: View {
 
 @MainActor
 private func taxonomyPreview(
-  operation: TaxonomyOperation = TaxonomyOperation(), seed: (ModelContext) -> Void
+  operation: TaxonomyOperation = TaxonomyOperation(), classification: ClassificationEngine = ClassificationEngine(),
+  seed: (ModelContext) -> Void
 ) -> some View {
   let container = PreviewSupport.makeContainer()
   seed(container.mainContext)
@@ -224,6 +267,7 @@ private func taxonomyPreview(
     TaxonomyScreen(operation: operation)
   }
   .environment(engine)
+  .environment(classification)
   .modelContainer(container)
 }
 
@@ -253,6 +297,13 @@ private func seedTaxonomy(_ context: ModelContext) {
 
 #Preview("Categories - Empty") {
   taxonomyPreview(seed: { _ in })
+}
+
+#Preview("Categories - Reclassifying") {
+  let classification = ClassificationEngine()
+  classification.applyPreviewState(
+    isClassifying: true, progress: "Categorizing 12/200 (Apple FM)", classifiedCount: 12, totalToClassify: 200)
+  return taxonomyPreview(classification: classification, seed: seedTaxonomy)
 }
 
 #Preview("Categories - Move Failed") {

@@ -26,12 +26,14 @@ struct ScopeListView: View {
   let rootCategories: [ScopeCategory]
   let onSignInAgain: () -> Void
   let onShowSettings: () -> Void
+  let onShowClassificationSettings: () -> Void
   @Environment(ForegroundSession.self)
   private var session
 
   var body: some View {
     List {
       SyncFailureSection(onSignInAgain: onSignInAgain)
+      ClassificationFailureSection(onOpenSettings: onShowClassificationSettings)
       Section {
         scopeRow(.allArticles, title: "All Articles", systemImage: "tray.full", count: badgeCounts.allArticles)
       }
@@ -80,7 +82,9 @@ struct ScopeListView: View {
 // MARK: - Previews
 
 @MainActor
-private func scopeListPreview(syncEngine: SyncEngine = SyncEngine.preview()) -> some View {
+private func scopeListPreview(
+  syncEngine: SyncEngine = SyncEngine.preview(), classification: ClassificationEngine = ClassificationEngine()
+) -> some View {
   let snapshot = UnreadCountsSnapshot(
     categoryCounts: ["apple": 3, "world": 12], folderCounts: ["technology": 3],
     unreadFeedbinEntryIDs: Set(1...20), unreadIDByCategory: [:], unreadIDByFolder: [:], totalUnread: 20)
@@ -99,10 +103,24 @@ private func scopeListPreview(syncEngine: SyncEngine = SyncEngine.preview()) -> 
         ScopeCategory(label: "world", displayName: "World News"),
         ScopeCategory(label: "uncategorized", displayName: "Uncategorized"),
       ],
-      onSignInAgain: {}, onShowSettings: {})
+      onSignInAgain: {}, onShowSettings: {}, onShowClassificationSettings: {})
   }
   .environment(syncEngine)
-  .environment(ForegroundSession(syncEngine: syncEngine))
+  .environment(classification)
+  .environment(ForegroundSession(syncEngine: syncEngine, classificationEngine: classification))
+}
+
+@MainActor
+private func classificationEngine(
+  abort: ClassificationAbortReason? = nil, provider: ClassificationProviderKind = .vercel, classified: Int? = nil
+) -> ClassificationEngine {
+  let engine = ClassificationEngine()
+  if let classified {
+    engine.applyPreviewState(isClassifying: true, classifiedCount: classified, totalToClassify: 480)
+  } else {
+    engine.applyPreviewState(lastAbort: abort, provider: provider)
+  }
+  return engine
 }
 
 @MainActor
@@ -148,6 +166,32 @@ private func syncedEngine() -> SyncEngine {
 
 #Preview("Scopes - Offline") {
   scopeListPreview(syncEngine: failedSyncEngine(.network("The Internet connection appears to be offline.")))
+}
+
+#Preview("Scopes - Syncing and Categorizing") {
+  scopeListPreview(syncEngine: syncingEngine(fetched: 480, total: 1000), classification: classificationEngine(classified: 120))
+}
+
+#Preview("Scopes - Categorizing, Largest Text") {
+  scopeListPreview(syncEngine: syncedEngine(), classification: classificationEngine(classified: 999))
+    .dynamicTypeSize(.accessibility5)
+}
+
+#Preview("Scopes - Classification Needs Key") {
+  scopeListPreview(syncEngine: syncedEngine(), classification: classificationEngine(abort: .needsKey))
+}
+
+#Preview("Scopes - Apple Intelligence Unavailable") {
+  scopeListPreview(
+    syncEngine: syncedEngine(), classification: classificationEngine(abort: .appleIntelligenceUnavailable, provider: .appleFM))
+}
+
+#Preview("Scopes - Sync and Classification Failed, Largest Text") {
+  scopeListPreview(
+    syncEngine: failedSyncEngine(.network("The Internet connection appears to be offline.")),
+    classification: classificationEngine(abort: .offline)
+  )
+  .dynamicTypeSize(.accessibility5)
 }
 
 #Preview("Scopes - Sign In Expired, Largest Text") {

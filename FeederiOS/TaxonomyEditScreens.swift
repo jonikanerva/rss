@@ -9,6 +9,8 @@ import SwiftUI
 struct CategoryEditScreen: View {
   @Environment(SyncEngine.self)
   private var syncEngine
+  @Environment(ClassificationEngine.self)
+  private var classificationEngine
   @Environment(\.dismiss)
   private var dismiss
   @Query(sort: \Category.sortOrder)
@@ -113,18 +115,18 @@ struct CategoryEditScreen: View {
     if let category {
       editor.updateCategory(
         label: category.label, name: name, description: description, currentFolderLabel: category.folderLabel,
-        folderLabel: folderLabel, sortOrder: sortOrder, onSuccess: { dismiss() })
+        folderLabel: folderLabel, sortOrder: sortOrder, restarting: classificationEngine, onSuccess: { dismiss() })
     } else {
       editor.createCategory(
         name: name, description: description, folderLabel: folderLabel, sortOrder: sortOrder,
-        onSuccess: { dismiss() })
+        restarting: classificationEngine, onSuccess: { dismiss() })
     }
   }
 
   private func beginDelete() {
     guard let writer = syncEngine.writer, let category else { return }
     TaxonomyEditor(writer: writer, operation: operation).beginCategoryRemoval(
-      label: category.label,
+      label: category.label, restarting: classificationEngine,
       onRemoved: { dismiss() },
       onArticlesFound: { count in
         articleCount = count
@@ -137,7 +139,7 @@ struct CategoryEditScreen: View {
   private func reassignAndDelete(targetLabel: String) {
     guard let writer = syncEngine.writer, let category else { return }
     TaxonomyEditor(writer: writer, operation: operation).removeCategory(
-      label: category.label, movingArticlesTo: targetLabel,
+      label: category.label, movingArticlesTo: targetLabel, restarting: classificationEngine,
       onFailure: { isReassignPresented = false },
       onSuccess: {
         isReassignPresented = false
@@ -286,6 +288,7 @@ private func editPreview<Content: View>(_ content: (ModelContext) -> Content) ->
   return
     view
     .environment(SyncEngine.preview(account: .signedIn(username: "reader@example.com")))
+    .environment(ClassificationEngine())
     .modelContainer(container)
 }
 

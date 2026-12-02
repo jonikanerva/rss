@@ -43,9 +43,24 @@ struct TaxonomyEditor {
 
   // MARK: - Categories
 
+  /// A committed category create, edit, or removal restarts the drain of
+  /// `classification` before `onSuccess` runs, so a fix ends a blocked drain at
+  /// once (`STACK.md → Cloud classification`).
+  private func definitionsChanged(_ classification: ClassificationEngine, then onSuccess: @escaping () -> Void)
+    -> () -> Void
+  {
+    let writer = writer
+    return {
+      classification.configurationChanged(writer: writer)
+      onSuccess()
+    }
+  }
+
   func createCategory(
-    name: String, description: String, folderLabel: String?, sortOrder: Int, onSuccess: @escaping () -> Void
+    name: String, description: String, folderLabel: String?, sortOrder: Int, restarting classification: ClassificationEngine,
+    onSuccess: @escaping () -> Void
   ) {
+    let onCommit = definitionsChanged(classification, then: onSuccess)
     let displayName = Self.trimmed(name)
     let description = Self.trimmed(description)
     let label = makeUniqueLabel(from: displayName, fallbackPrefix: "category")
@@ -57,7 +72,7 @@ struct TaxonomyEditor {
           label: label, displayName: displayName, description: description, sortOrder: sortOrder,
           folderLabel: folderLabel)
       },
-      onSuccess: { onSuccess() }
+      onSuccess: { onCommit() }
     )
   }
 
@@ -66,8 +81,9 @@ struct TaxonomyEditor {
   /// field update is idempotent.
   func updateCategory(
     label: String, name: String, description: String, currentFolderLabel: String?, folderLabel: String?,
-    sortOrder: Int, onSuccess: @escaping () -> Void
+    sortOrder: Int, restarting classification: ClassificationEngine, onSuccess: @escaping () -> Void
   ) {
+    let onCommit = definitionsChanged(classification, then: onSuccess)
     let displayName = Self.trimmed(name)
     let description = Self.trimmed(description)
     let movesFolder = currentFolderLabel != folderLabel
@@ -80,7 +96,7 @@ struct TaxonomyEditor {
           try await writer.moveCategoryToFolder(label: label, folderLabel: folderLabel, sortOrder: sortOrder)
         }
       },
-      onSuccess: { onSuccess() }
+      onSuccess: { onCommit() }
     )
   }
 
@@ -89,8 +105,10 @@ struct TaxonomyEditor {
   /// some, `onArticlesFound` gets the count and the caller asks for a move
   /// target. A failed count stops the removal: it is no evidence of zero.
   func beginCategoryRemoval(
-    label: String, onRemoved: @escaping () -> Void, onArticlesFound: @escaping (Int) -> Void
+    label: String, restarting classification: ClassificationEngine, onRemoved: @escaping () -> Void,
+    onArticlesFound: @escaping (Int) -> Void
   ) {
+    let onCommit = definitionsChanged(classification, then: onRemoved)
     let writer = writer
     let operation = operation
     operation.submit(
@@ -104,7 +122,7 @@ struct TaxonomyEditor {
         operation.submit(
           failure: .remove("category"),
           work: { try await writer.deleteCategory(label: label) },
-          onSuccess: { onRemoved() }
+          onSuccess: { onCommit() }
         )
       }
     )
@@ -113,9 +131,10 @@ struct TaxonomyEditor {
   /// Move every article of `label` to `targetLabel` and remove `label`, in one
   /// commit. A typed reassign error shows its own text.
   func removeCategory(
-    label: String, movingArticlesTo targetLabel: String, onFailure: @escaping () -> Void,
-    onSuccess: @escaping () -> Void
+    label: String, movingArticlesTo targetLabel: String, restarting classification: ClassificationEngine,
+    onFailure: @escaping () -> Void, onSuccess: @escaping () -> Void
   ) {
+    let onCommit = definitionsChanged(classification, then: onSuccess)
     let writer = writer
     operation.submit(
       failure: { error in
@@ -124,7 +143,7 @@ struct TaxonomyEditor {
       },
       work: { _ = try await writer.removeCategoryAndReassignArticles(label, to: targetLabel) },
       onFailure: { onFailure() },
-      onSuccess: { onSuccess() }
+      onSuccess: { onCommit() }
     )
   }
 

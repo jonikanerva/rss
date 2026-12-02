@@ -185,14 +185,14 @@ struct CategoryEditSheet: View {
     let editor = TaxonomyEditor(writer: writer, operation: operation)
     let folder = selectedFolderLabel
     let sortOrder = TaxonomyEditor.appendedSortOrder(inFolder: folder, among: allCategories)
-    let onSuccess = { finishDefinitionChange(writer: writer) }
     if let category {
       editor.updateCategory(
         label: category.label, name: name, description: description, currentFolderLabel: category.folderLabel,
-        folderLabel: folder, sortOrder: sortOrder, onSuccess: onSuccess)
+        folderLabel: folder, sortOrder: sortOrder, restarting: classificationEngine, onSuccess: { dismiss() })
     } else {
       editor.createCategory(
-        name: name, description: description, folderLabel: folder, sortOrder: sortOrder, onSuccess: onSuccess)
+        name: name, description: description, folderLabel: folder, sortOrder: sortOrder,
+        restarting: classificationEngine, onSuccess: { dismiss() })
     }
   }
 
@@ -201,8 +201,8 @@ struct CategoryEditSheet: View {
   private func beginDelete() {
     guard let writer = syncEngine.writer, let category else { return }
     TaxonomyEditor(writer: writer, operation: operation).beginCategoryRemoval(
-      label: category.label,
-      onRemoved: { finishDefinitionChange(writer: writer) },
+      label: category.label, restarting: classificationEngine,
+      onRemoved: { dismiss() },
       onArticlesFound: { count in
         orphanCount = count
         reassignTarget = uncategorizedLabel
@@ -214,23 +214,15 @@ struct CategoryEditSheet: View {
   private func performReassignAndDelete(targetLabel: String) {
     guard let writer = syncEngine.writer, let category else { return }
     TaxonomyEditor(writer: writer, operation: operation).removeCategory(
-      label: category.label, movingArticlesTo: targetLabel,
+      label: category.label, movingArticlesTo: targetLabel, restarting: classificationEngine,
       // Close the reassign sheet before the alert shows: stacking an alert on a
       // sheet is undefined on macOS.
       onFailure: { reassignSheetIsPresented = false },
       onSuccess: {
         reassignSheetIsPresented = false
-        finishDefinitionChange(writer: writer)
+        dismiss()
       }
     )
-  }
-
-  /// Call only after a committed write that can change the category
-  /// definitions. The restart lets a fix end a blocked drain at once
-  /// (`STACK.md → Cloud classification`).
-  private func finishDefinitionChange(writer: DataWriter) {
-    classificationEngine.configurationChanged(writer: writer)
-    dismiss()
   }
 }
 

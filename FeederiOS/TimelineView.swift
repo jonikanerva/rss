@@ -209,7 +209,7 @@ private struct TimelinePreviewHost: View {
       reader = await DataReader.makeDetached(modelContainer: container)
     }
     .environment(syncEngine)
-    .environment(ForegroundSession(syncEngine: syncEngine))
+    .environment(ForegroundSession(syncEngine: syncEngine, classificationEngine: ClassificationEngine()))
     .modelContainer(container)
   }
 

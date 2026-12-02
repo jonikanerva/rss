@@ -294,7 +294,8 @@ final class SyncEngine {
   /// read-state queues. A test passes an isolated suite, or parallel suites
   /// race on the shared keys.
   private let defaults: UserDefaults
-  /// The device clock behind `lastSyncDate` and the read cutoff.
+  /// The device clock behind `lastSyncDate`, the read cutoff, and the retention
+  /// purge.
   private let now: @MainActor () -> Date
   /// The longest wait from a queued intent to the start of its push.
   private let readPushDelay: Duration
@@ -1229,12 +1230,12 @@ final class SyncEngine {
   /// because a list can still show their rows. Returns the deleted model IDs:
   /// a caller closes an article whose model is among them.
   @discardableResult
-  func purgeExpiredEntries(keeping kept: Set<Int>, now: Date = .now) async -> Set<PersistentIdentifier> {
+  func purgeExpiredEntries(keeping kept: Set<Int>) async -> Set<PersistentIdentifier> {
     guard let writer else { return [] }
     let days = Int(maxRetentionAge / 86_400)
     let outcome: PurgeOutcome
     do {
-      outcome = try await writer.purgeEntriesOlderThan(days, now: now, keeping: kept)
+      outcome = try await writer.purgeEntriesOlderThan(days, now: now(), keeping: kept)
     } catch {
       logger.error("Purge failed: \(error.localizedDescription)")
       return []

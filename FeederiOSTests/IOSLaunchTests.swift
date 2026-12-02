@@ -105,4 +105,15 @@ struct IOSLaunchTests {
   func syncedStatusTextNamesTheUpdate() {
     #expect(SyncStatusDisplay.synced(Self.lastSync).statusText.hasPrefix("Updated "))
   }
+
+  /// The second line of the bottom bar shows only a drain that reports a count.
+  @Test(
+    arguments: [
+      (true, 12, 200, "Categorizing 12 of 200"),
+      (true, 0, 0, nil),
+      (false, 12, 200, nil),
+    ] as [(Bool, Int, Int, String?)])
+  func categorizingTextNeedsARunningDrainWithACount(isClassifying: Bool, classified: Int, total: Int, text: String?) {
+    #expect(categorizingStatusText(isClassifying: isClassifying, classifiedCount: classified, totalToClassify: total) == text)
+  }
 }

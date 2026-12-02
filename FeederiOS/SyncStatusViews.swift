@@ -39,16 +39,34 @@ enum SyncStatusDisplay: Equatable {
   }
 }
 
-/// The one-line sync state in the bottom bar of the scope list.
+/// The text of the classification progress, or nil while no drain reports a
+/// count.
+nonisolated func categorizingStatusText(isClassifying: Bool, classifiedCount: Int, totalToClassify: Int) -> String? {
+  guard isClassifying, totalToClassify > 0 else { return nil }
+  return "Categorizing \(classifiedCount) of \(totalToClassify)"
+}
+
+/// The sync state in the bottom bar of the scope list, and below it the
+/// classification progress while a drain runs.
 struct SyncStatusLabel: View {
   @Environment(SyncEngine.self)
   private var syncEngine
+  @Environment(ClassificationEngine.self)
+  private var classificationEngine
 
   var body: some View {
-    Text(SyncStatusDisplay.of(syncEngine).statusText)
-      .font(.caption)
-      .foregroundStyle(.secondary)
-      .lineLimit(1)
+    VStack(spacing: 0) {
+      Text(SyncStatusDisplay.of(syncEngine).statusText)
+      if let categorizing = categorizingStatusText(
+        isClassifying: classificationEngine.isClassifying, classifiedCount: classificationEngine.classifiedCount,
+        totalToClassify: classificationEngine.totalToClassify)
+      {
+        Text(categorizing)
+      }
+    }
+    .font(.caption)
+    .foregroundStyle(.secondary)
+    .lineLimit(1)
   }
 }
 
@@ -98,6 +116,44 @@ private struct SyncFailureRows: View {
   }
 }
 
+/// The last classification stop, at the top of the scope list. A cause that
+/// the user can fix in Settings offers Open Settings; a self-healing cause
+/// offers no button, as the Mac banner does. It shows nothing without a stop.
+struct ClassificationFailureSection: View {
+  @Environment(ClassificationEngine.self)
+  private var classificationEngine
+  let onOpenSettings: () -> Void
+
+  var body: some View {
+    if let abort = classificationEngine.lastAbort {
+      ClassificationFailureRows(
+        abort: abort, provider: classificationEngine.lastAbortProvider, onOpenSettings: onOpenSettings)
+    }
+  }
+}
+
+/// The rows of `ClassificationFailureSection`. The words carry the meaning,
+/// never the color alone.
+private struct ClassificationFailureRows: View {
+  let abort: ClassificationAbortReason
+  let provider: ClassificationProviderKind?
+  let onOpenSettings: () -> Void
+
+  var body: some View {
+    Section {
+      Label {
+        Text(abort.displayLabel(reportedBy: provider))
+      } icon: {
+        Image(systemName: abort.symbolName)
+          .foregroundStyle(.orange)
+      }
+      if abort.offersSettings {
+        Button("Open Settings", action: onOpenSettings)
+      }
+    }
+  }
+}
+
 extension SyncError {
   fileprivate var isAuthFailure: Bool {
     if case .authFailed = self { return true }
@@ -125,4 +181,37 @@ extension SyncError {
     SyncFailureRows(error: .authFailed("Invalid Feedbin credentials"), onTryAgain: {}, onSignInAgain: {})
   }
   .dynamicTypeSize(.accessibility5)
+}
+
+#Preview("Classification Stop - Needs Key") {
+  List {
+    ClassificationFailureRows(abort: .needsKey, provider: .vercel, onOpenSettings: {})
+  }
+}
+
+#Preview("Classification Stop - Quota, Largest Text") {
+  List {
+    ClassificationFailureRows(abort: .quotaExhausted, provider: .vercel, onOpenSettings: {})
+  }
+  .dynamicTypeSize(.accessibility5)
+}
+
+#Preview("Classification Stop - Apple Intelligence Unavailable, Largest Text") {
+  List {
+    ClassificationFailureRows(abort: .appleIntelligenceUnavailable, provider: .appleFM, onOpenSettings: {})
+  }
+  .dynamicTypeSize(.accessibility5)
+}
+
+#Preview("Classification Stop - Categories Declined") {
+  List {
+    ClassificationFailureRows(abort: .categoriesDeclined, provider: .appleFM, onOpenSettings: {})
+  }
+}
+
+#Preview("Classification Stop - Offline, Dark") {
+  List {
+    ClassificationFailureRows(abort: .offline, provider: .vercel, onOpenSettings: {})
+  }
+  .preferredColorScheme(.dark)
 }

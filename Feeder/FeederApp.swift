@@ -11,10 +11,8 @@ struct FeederApp: App {
 
   @State
   private var syncEngine = AppLaunch.makeSyncEngine(environment: ProcessInfo.processInfo.environment)
-  /// Built by `makeClassificationEngine()`, so a headless launch carries the
-  /// no-op provider and never reaches `buildProvider()` or its Keychain read.
   @State
-  private var classificationEngine = FeederApp.makeClassificationEngine()
+  private var classificationEngine = ClassificationEngine.make(environment: ProcessInfo.processInfo.environment)
   @State
   private var bootstrapPhase: BootstrapPhase = .pending
   /// A reopen during `.pending`, from the Dock or from Window → Feeder, creates
@@ -41,17 +39,6 @@ struct FeederApp: App {
     // Start Over. `DataWriter.bootstrap()` handles everything after it on the
     // background actor.
     _storePhase = State(initialValue: AppLaunch.openStore(configuration))
-  }
-
-  /// Build the classification engine, injecting the headless no-op provider
-  /// when `HeadlessMode.isEnabled`. The override needs an explicitly typed
-  /// local: a bare conditional in the `@State` initialiser defeats inference.
-  private static func makeClassificationEngine() -> ClassificationEngine {
-    let headlessOverride: (@Sendable () -> any ClassificationProvider)? =
-      HeadlessMode.isEnabled
-      ? { @Sendable () -> any ClassificationProvider in HeadlessClassificationProvider() }
-      : nil
-    return ClassificationEngine(providerFactoryOverride: headlessOverride)
   }
 
   var body: some Scene {
