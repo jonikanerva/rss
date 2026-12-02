@@ -73,7 +73,7 @@ final class ForegroundSession {
   /// The newest read-state routine that this session started.
   @ObservationIgnored
   private var readStateRoutine: Task<Void, Never>?
-  /// The request submit of the newest background step.
+  /// The newest background refresh request submit.
   @ObservationIgnored
   private var backgroundRefreshSubmit: Task<Void, Never>?
 
@@ -144,9 +144,7 @@ final class ForegroundSession {
     readStateRoutine = nil
     classificationEngine.suspendInBackground()
     applyForegroundSync()
-    if syncEngine.account.isSignedIn {
-      backgroundRefreshSubmit = Task { await scheduleBackgroundRefresh() }
-    }
+    if syncEngine.account.isSignedIn { scheduleBackgroundRefresh() }
   }
 
   // MARK: - User actions
@@ -182,43 +180,28 @@ final class ForegroundSession {
 
   // MARK: - Background refresh
 
-  /// Replaces the pending background refresh request.
-  func scheduleBackgroundRefresh() async {
-    await backgroundRefreshSchedule.submit()
+  /// Replaces the pending background refresh request. The submit runs in the
+  /// returned task, so the caller decides whether to wait for it.
+  @discardableResult
+  func scheduleBackgroundRefresh() -> Task<Void, Never> {
+    let submit = backgroundRefreshSchedule.submit()
+    backgroundRefreshSubmit = submit
+    return submit
   }
 
   /// The read-state routine of a background refresh. It starts no sync and no
-  /// classification. An active scene owns the routine: the refresh joins it
-  /// and never cancels it. Otherwise the expiration cancels the routine and
-  /// returns at once; a push that started still ends in its own task.
+  /// classification. The session owns the routine, so an activation joins it
+  /// and the background step cancels it. An expiration cancels it only in the
+  /// background or with no scene phase, and returns at once; a push that
+  /// started still ends in its own task.
   func runBackgroundReadState() async -> BackgroundRefreshOutcome {
     // A launch in the background can have no scene phase, so nothing set the
     // hold that keeps classification stopped.
     if scenePhase == nil { classificationEngine.suspendInBackground() }
     guard !Task.isCancelled else { return .expired }
-    guard var routine = syncEngine.refreshReadState() else { return .notStarted }
-    if routine.isCancelled {
-      // The background step cancelled this routine, so it pulls nothing. Wait
-      // for the end of its push, then start a new routine.
-      guard await waitUnlessCancelled(for: routine) else { return .expired }
-      guard let next = syncEngine.refreshReadState() else { return .notStarted }
-      routine = next
-    }
-    if await waitUnlessCancelled(for: routine) { return .routineEnded }
-    if scenePhase != .active { routine.cancel() }
+    guard let routine = startReadStateRoutine() else { return .notStarted }
+    if await routine.valueUnlessCancelled() != nil { return .routineEnded }
+    if scenePhase == nil || scenePhase == .background { routine.cancel() }
     return .expired
-  }
-
-  /// True when `task` ends. False, at once, when the calling task is cancelled:
-  /// the stream iteration ends on cancellation, and `task` keeps running. The
-  /// watcher task ends when `task` ends.
-  private func waitUnlessCancelled(for task: Task<Void, Never>) async -> Bool {
-    let (ended, continuation) = AsyncStream<Never>.makeStream()
-    Task {
-      await task.value
-      continuation.finish()
-    }
-    for await _ in ended {}
-    return !Task.isCancelled
   }
 }
