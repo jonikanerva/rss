@@ -25,7 +25,7 @@ private final class RecordingPeriodicSync {
 /// Pins the Feedbin work and the classification of the iPhone scene
 /// (`STACK.md § 9`).
 @MainActor
-@Suite("Foreground session", .serialized)
+@Suite("Foreground session", .serialized, .timeLimit(.minutes(1)))
 struct ForegroundSessionTests {
   nonisolated private static let timeout = VercelClassificationError.network(.timedOut)
   private let isolatedDefaults: IsolatedDefaults
@@ -118,7 +118,7 @@ struct ForegroundSessionTests {
     session.sceneChanged(to: .active)
     // A call during a routine joins that routine, so this waits until the
     // first routine ends.
-    await session.refreshReadState()
+    try #require(try await BoundedTask { await session.refreshReadState() }.value("the first routine ends") != nil)
     #expect(await client.unreadIDsCallCount == 1)
     session.sceneChanged(to: .inactive)
     session.sceneChanged(to: .active)
@@ -137,7 +137,7 @@ struct ForegroundSessionTests {
     await client.setUnreadIDsResponse([2])
     let session = makeSession(engine, periodicSync: RecordingPeriodicSync().control)
 
-    await session.refreshReadState()
+    try #require(try await BoundedTask { await session.refreshReadState() }.value("the routine ends") != nil)
 
     #expect(try await writer.fetchEntrySnapshot(feedbinEntryID: 1)?.isRead == true)
     #expect(try await writer.fetchEntrySnapshot(feedbinEntryID: 2)?.isRead == false)
@@ -195,14 +195,15 @@ struct ForegroundSessionTests {
     let session = makeSession(engine, classification: classification, periodicSync: RecordingPeriodicSync().control)
 
     session.sceneChanged(to: .active)
-    await provider.waitForCalls(2)
+    try await waitUntil("the drain sends both articles") { await provider.callCount >= 2 }
+    try #require(await provider.callCount >= 2)
     session.sceneChanged(to: .inactive)
     #expect(classification.isContinuousLoopActive)
 
     session.sceneChanged(to: .background)
-    // Stop here when the drain still runs: the wait below would never end.
     try #require(classification.currentClassificationTaskID == nil)
-    await classification.waitForClassificationTask()
+    try #require(
+      try await BoundedTask { await classification.waitForClassificationTask() }.value("the drain ends") != nil)
     await provider.configureHold(false)
 
     #expect(!classification.isContinuousLoopActive)
