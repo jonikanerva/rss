@@ -137,6 +137,7 @@
             "PasteboardLinkTests.swift",
             "PersistedColumnWidthTests.swift",
             "SettingsPaneTests.swift",
+            "SetupFlowTests.swift",
             "SidebarUnreadCountsTests.swift",
             "SidebarViewEqualityTests.swift",
             "SignedInSessionStartTests.swift",

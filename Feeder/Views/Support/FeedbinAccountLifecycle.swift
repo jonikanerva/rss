@@ -8,27 +8,21 @@ nonisolated func startsSignedInSession(isSignedIn: Bool, isPeriodicSyncActive: B
   isSignedIn && !isPeriodicSyncActive
 }
 
+/// Reads the account at launch and starts the session at the sign-in. The
+/// Set Up Feeder window owns the phases without an account or with a setup
+/// that is not complete (`SetupWindowRoute`).
 struct FeedbinAccountLifecycle: ViewModifier {
   @Environment(SyncEngine.self)
   private var syncEngine
   let startSync: () -> Void
 
   func body(content: Content) -> some View {
-    // Read the phase in the body so that observation tracks it: the sheet must
-    // close as soon as the phase leaves `.noAccount`.
-    let needsOnboarding = syncEngine.account == .noAccount
     content
       .task { await syncEngine.loadAccountAtLaunch() }
       .onChange(of: syncEngine.account.isSignedIn, initial: true) { _, isSignedIn in
         if startsSignedInSession(isSignedIn: isSignedIn, isPeriodicSyncActive: syncEngine.isPeriodicSyncActive) {
           startSync()
         }
-      }
-      .sheet(isPresented: .constant(needsOnboarding)) {
-        OnboardingView()
-          .environment(syncEngine)
-          // Only a phase change may close the sheet.
-          .interactiveDismissDisabled()
       }
   }
 }

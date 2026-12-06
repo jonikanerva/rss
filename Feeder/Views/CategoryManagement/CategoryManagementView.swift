@@ -38,8 +38,11 @@ struct CategoryManagementView: View {
   /// another runs is refused, because its order comes from a stale snapshot.
   @State
   private var operation: TaxonomyOperation
+  /// The setup variant hides Reclassify All.
+  private let variant: SettingsPaneVariant
 
-  init(operation: TaxonomyOperation = TaxonomyOperation()) {
+  init(variant: SettingsPaneVariant = .settings, operation: TaxonomyOperation = TaxonomyOperation()) {
+    self.variant = variant
     self._operation = State(initialValue: operation)
   }
 
@@ -134,7 +137,8 @@ struct CategoryManagementView: View {
   /// The four move buttons. The directional moves carry shortcuts, so they
   /// surface in the row's context menu and stay discoverable
   /// (`STACK.md § 11 → Keyboard`). The to-top and to-bottom moves carry none,
-  /// matching the platform convention.
+  /// matching the platform convention. The setup variant has no directional
+  /// shortcuts, because Command-[ is Back in the Set Up Feeder window.
   @ViewBuilder
   private func folderReorderMenu(for folder: Folder) -> some View {
     let canMoveUp = canMoveFolderUp(label: folder.label)
@@ -142,12 +146,12 @@ struct CategoryManagementView: View {
     Button("Move Up") {
       moveFolder(label: folder.label, direction: .up)
     }
-    .keyboardShortcut("[", modifiers: .command)
+    .keyboardShortcut(variant == .settings ? KeyboardShortcut("[", modifiers: .command) : nil)
     .disabled(!canMoveUp)
     Button("Move Down") {
       moveFolder(label: folder.label, direction: .down)
     }
-    .keyboardShortcut("]", modifiers: .command)
+    .keyboardShortcut(variant == .settings ? KeyboardShortcut("]", modifiers: .command) : nil)
     .disabled(!canMoveDown)
     Divider()
     Button("Move to Top") {
@@ -215,7 +219,9 @@ struct CategoryManagementView: View {
 
   private var actionButtons: some View {
     HStack {
-      if classificationEngine.isClassifying {
+      if variant == .setup {
+        EmptyView()
+      } else if classificationEngine.isClassifying {
         ProgressView()
           .scaleEffect(0.7)
         Text(classificationEngine.progress)
@@ -348,12 +354,18 @@ struct CategoryManagementView: View {
   categoryManagementPreview(operation: TaxonomyOperation(phase: .failed(.move("folder"))))
 }
 
+#Preview("Category Management - Setup") {
+  categoryManagementPreview(variant: .setup)
+}
+
 #Preview("Category Management - Multiple Folders") {
   categoryManagementMultipleFoldersPreview()
 }
 
 @MainActor
-private func categoryManagementPreview(operation: TaxonomyOperation = TaxonomyOperation()) -> some View {
+private func categoryManagementPreview(
+  variant: SettingsPaneVariant = .settings, operation: TaxonomyOperation = TaxonomyOperation()
+) -> some View {
   let container = PreviewSupport.makeContainer()
   let context = container.mainContext
 
@@ -372,7 +384,7 @@ private func categoryManagementPreview(operation: TaxonomyOperation = TaxonomyOp
   context.insert(world)
   try? context.save()
 
-  return CategoryManagementView(operation: operation)
+  return CategoryManagementView(variant: variant, operation: operation)
     .environment(ClassificationEngine())
     .environment(SyncEngine.preview())
     .environment(AppFontSettings())

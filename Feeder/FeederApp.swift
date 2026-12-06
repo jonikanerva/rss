@@ -49,6 +49,21 @@ struct FeederApp: App {
     }
     .commands { FeederCommands() }
 
+    // The main window is the launch scene. Only `MainWindowGate` opens this
+    // window, so it needs no launch presentation, no restoration, and no
+    // Window menu item.
+    Window(SetupWindow.title, id: SetupWindow.sceneID) {
+      setupWindowContent
+        .environment(syncEngine)
+        .environment(classificationEngine)
+        .environment(fontSettings)
+        .defaultAppStorage(AppDefaults.current)
+    }
+    .defaultLaunchBehavior(.suppressed)
+    .restorationBehavior(.disabled)
+    .commandsRemoved()
+    .windowResizability(.contentSize)
+
     Settings {
       settingsContent
         .environment(syncEngine)
@@ -96,6 +111,20 @@ struct FeederApp: App {
     }
   }
 
+  /// The main window runs the bootstrap and reads the account before it opens
+  /// this window, so the spinner shows only if that order breaks.
+  @ViewBuilder
+  private var setupWindowContent: some View {
+    switch (storePhase, bootstrapPhase) {
+    case (.ready(let container), .ready):
+      SetupWindowContent()
+        .modelContainer(container)
+    default:
+      bootstrapPendingView
+        .frame(width: SetupView.width, height: SetupView.height)
+    }
+  }
+
   private func startOver() {
     bootstrapPhase = .pending
     storePhase = AppLaunch.startOver(storeConfiguration)
@@ -110,7 +139,7 @@ struct FeederApp: App {
       bootstrapPendingView
         .task { await runBootstrap(container: container) }
     case .ready(let store):
-      ContentView(store: store, readQueue: syncEngine)
+      MainWindowGate(store: store)
     case .failed(let message):
       bootstrapFailedView(message: message)
     }

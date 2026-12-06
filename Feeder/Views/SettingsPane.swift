@@ -16,3 +16,16 @@ nonisolated enum SettingsPane: String, Sendable {
     defaults.set(pane.rawValue, forKey: userDefaultsKey)
   }
 }
+
+/// The context of a settings pane. The setup variant hides every control that
+/// starts or reports work: no work starts before the setup is complete.
+nonisolated enum SettingsPaneVariant: Sendable {
+  case settings
+  case setup
+
+  /// The Settings window also uses the setup variant while the account phase
+  /// belongs to the Set Up Feeder window.
+  init(phase: FeedbinAccountPhase) {
+    self = SetupWindowRoute(phase: phase) == .setup ? .setup : .settings
+  }
+}
