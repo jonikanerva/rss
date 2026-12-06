@@ -182,6 +182,32 @@ struct AccountSwitchResetTests {
   }
 
   @Test
+  func switchWhileAwaitingStartClearsThePreviousAccount() async throws {
+    let fixture = try await makeFixture(account: .awaitingStart(username: Self.previous.username))
+
+    let saved = try await fixture.engine.saveAccount(username: Self.next.username, password: Self.next.password)
+
+    #expect(saved)
+    #expect(fixture.events.events == ["pause", "window", "delete", "refresh", "resume"])
+    #expect(try await fixture.writer.entryCount() == 0)
+    #expect(try await fixture.writer.feedCount() == 0)
+    #expect(fixture.engine.lastSyncDate == nil)
+    #expect(fixture.engine.account == .awaitingStart(username: Self.next.username))
+  }
+
+  @Test
+  func sameUsernameWhileAwaitingStartKeepsTheData() async throws {
+    let fixture = try await makeFixture(account: .awaitingStart(username: Self.previous.username))
+
+    let saved = try await fixture.engine.saveAccount(username: Self.previous.username, password: "changed-secret")
+
+    #expect(saved)
+    #expect(fixture.events.events.isEmpty)
+    #expect(try await fixture.writer.entryCount() == 2)
+    #expect(fixture.engine.account == .awaitingStart(username: Self.previous.username))
+  }
+
+  @Test
   func firstSignInResetsNothing() async throws {
     let fixture = try await makeFixture(account: .noAccount)
     let saved = try await fixture.engine.saveAccount(username: Self.next.username, password: Self.next.password)

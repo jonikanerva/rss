@@ -264,12 +264,14 @@ struct BackgroundRefreshTests {
     isolatedDefaults = try IsolatedDefaults("BackgroundRefresh")
   }
 
+  /// The default install has a complete setup.
   private func makeApp(
     credentials: Result<FeedbinCredentials?, KeychainError> = .success(Self.credentials),
     isProtectedDataAvailable: Bool = true, openPhase: StorePhase? = nil, loadGate: AsyncGate? = nil,
-    bootstrapGate: AsyncGate? = nil
+    bootstrapGate: AsyncGate? = nil, setupMarker: SetupMarker? = .complete
   ) async throws -> Harness {
-    try await Harness(
+    isolatedDefaults.defaults.set(setupMarker?.rawValue, forKey: setupMarkerUserDefaultsKey)
+    return try await Harness(
       defaults: isolatedDefaults.defaults, credentials: credentials,
       isProtectedDataAvailable: isProtectedDataAvailable, openPhase: openPhase, loadGate: loadGate,
       bootstrapGate: bootstrapGate)
@@ -317,6 +319,20 @@ struct BackgroundRefreshTests {
     #expect(app.schedule.submitCount == 0)
     #expect(await app.client.unreadIDsCallCount == 0)
     #expect(app.engine.writer != nil)
+  }
+
+  @Test("A stored account that awaits the start of its setup ends the refresh like no account")
+  func awaitingStartEndsTheRefresh() async throws {
+    let app = try await makeApp(setupMarker: nil)
+
+    let outcome = try await BoundedTask { await app.refresh.run() }.value("the refresh ends")
+
+    #expect(outcome == .notSignedIn)
+    #expect(app.engine.account == .awaitingStart(username: Self.credentials.username))
+    #expect(app.schedule.submitCount == 0)
+    #expect(await app.client.unreadIDsCallCount == 0)
+    #expect(await app.client.deleteUnreadEntriesCallLog.isEmpty)
+    await app.expectReadStateWorkOnly()
   }
 
   @Test("A failed Keychain read ends the refresh before any Feedbin request and submits no request")

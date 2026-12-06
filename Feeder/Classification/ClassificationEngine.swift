@@ -51,6 +51,17 @@ nonisolated struct ProgressSnapshot: Sendable {
   }
 }
 
+/// An independent reason that keeps `ClassificationEngine` from starting a
+/// task. Each hold has its own owner, and each owner removes only its own hold.
+nonisolated enum ClassificationHold: Hashable, Sendable {
+  /// The setup of the install is not complete (`SyncEngine.isSetupComplete`).
+  case setupIncomplete
+  /// An account switch runs.
+  case accountSwitch
+  /// The iPhone app is in the background (`STACK.md § 9`).
+  case background
+}
+
 @MainActor
 @Observable
 final class ClassificationEngine {
@@ -71,12 +82,8 @@ final class ClassificationEngine {
   private var classificationTask: Task<ClassificationBatchOutcome, Never>?
   private var classificationTaskID: UUID?
   private var isContinuousModeActive = false
-  /// While true, no entry point starts a task. An account switch sets it.
-  private var isPausedForAccountSwitch = false
-  /// While true, no entry point starts a task. Only the iPhone scene sets it,
-  /// while the app is in the background (`STACK.md § 9`). It is independent of
-  /// the account-switch pause.
-  private var isSuspendedInBackground = false
+  /// While any hold is set, no entry point starts a task.
+  private var holds: Set<ClassificationHold>
   /// The end of the current wait of the continuous loop. A past instant means
   /// that no wait runs. Each new task clears it.
   @ObservationIgnored
@@ -94,15 +101,24 @@ final class ClassificationEngine {
   private let providerFactoryOverride: (@Sendable () -> any ClassificationProvider)?
   private let sleep: @Sendable (Duration) async throws -> Void
 
+  /// A test and a preview start with no hold: their setup counts as complete.
   init(
     providerFactoryOverride: (@Sendable () -> any ClassificationProvider)? = nil,
-    sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+    holds: Set<ClassificationHold> = []
   ) {
     self.providerFactoryOverride = providerFactoryOverride
     self.sleep = sleep
+    self.holds = holds
   }
 
-  private var canStartTask: Bool { !isPausedForAccountSwitch && !isSuspendedInBackground }
+  private var canStartTask: Bool { holds.isEmpty }
+
+  /// Ends the setup hold. `SyncEngine.attachSetupCompletion(_:)` calls it.
+  /// It starts no task: the sign-in starts the session.
+  func setupCompleted() {
+    holds.remove(.setupIncomplete)
+  }
 
   func startContinuousClassification(writer: DataWriter) {
     guard canStartTask else { return }
@@ -123,7 +139,7 @@ final class ClassificationEngine {
   /// the previous account reaches the store. No task starts until
   /// `resumeAfterAccountSwitch(writer:)`.
   func pauseForAccountSwitch() async {
-    isPausedForAccountSwitch = true
+    holds.insert(.accountSwitch)
     let task = classificationTask
     stopContinuousClassification()
     _ = await task?.value
@@ -131,7 +147,7 @@ final class ClassificationEngine {
 
   /// Restart continuous classification for the new account with no strikes.
   func resumeAfterAccountSwitch(writer: DataWriter) {
-    isPausedForAccountSwitch = false
+    holds.remove(.accountSwitch)
     configurationChanged(writer: writer)
   }
 
@@ -139,7 +155,7 @@ final class ClassificationEngine {
   /// stop (`STACK.md → Cloud classification`). Keeps the strikes. Any other
   /// state returns without work, because this runs on every app activation.
   func applicationDidBecomeActive() {
-    guard isContinuousModeActive, !isClassifying, oneShotTaskID == nil, let writer = continuousWriter,
+    guard canStartTask, isContinuousModeActive, !isClassifying, oneShotTaskID == nil, let writer = continuousWriter,
       endsLoopWaitOnActivation
     else { return }
     _ = replaceTask(writer: writer, operation: .continuous(nil))
@@ -154,7 +170,7 @@ final class ClassificationEngine {
   /// Reclassify All run, and start none until `resumeInForeground(writer:)`.
   /// Keeps the strikes and the banner. A cancelled drain records no skip.
   func suspendInBackground() {
-    isSuspendedInBackground = true
+    holds.insert(.background)
     stopContinuousClassification()
   }
 
@@ -163,7 +179,7 @@ final class ClassificationEngine {
   /// Mac activation. A stopped loop first waits for the rest of the wait that
   /// the background stop cancelled (`STACK.md § 9`).
   func resumeInForeground(writer: DataWriter?) {
-    isSuspendedInBackground = false
+    holds.remove(.background)
     guard let writer, canStartTask else { return }
     guard !isContinuousModeActive else {
       applicationDidBecomeActive()
@@ -277,6 +293,7 @@ final class ClassificationEngine {
     var isContinuousLoopActive: Bool { isContinuousModeActive }
     var currentClassificationTaskID: UUID? { classificationTaskID }
     var currentEntryFailures: TransientEntryFailures { entryFailures }
+    var currentHolds: Set<ClassificationHold> { holds }
     private(set) var lastAbortWriteCount = 0
 
     /// Waits until the current classification task ends, or returns at once
@@ -362,10 +379,14 @@ final class ClassificationEngine {
   }
 
   /// A headless launch gets the no-op provider, so it never reaches
-  /// `buildProvider()` or its Keychain read.
+  /// `buildProvider()` or its Keychain read. A launch with the Feedbin account
+  /// starts with the setup hold; the headless host and previews start with
+  /// none.
   static func make(environment: [String: String]) -> ClassificationEngine {
-    guard HeadlessMode.isEnabled(in: environment) else { return ClassificationEngine() }
-    return ClassificationEngine(providerFactoryOverride: { HeadlessClassificationProvider() })
+    if HeadlessMode.isEnabled(in: environment) {
+      return ClassificationEngine(providerFactoryOverride: { HeadlessClassificationProvider() })
+    }
+    return ClassificationEngine(holds: HeadlessMode.usesFeedbinAccount(in: environment) ? [.setupIncomplete] : [])
   }
 }
 

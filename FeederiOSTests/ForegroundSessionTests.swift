@@ -238,4 +238,59 @@ struct ForegroundSessionTests {
 
     #expect(classification.currentClassificationTaskID == nil)
   }
+
+  // MARK: - Setup gate
+
+  /// The engine reaches `.awaitingStart` through the launch read of a stored
+  /// account with no setup marker and no sync evidence. The classification
+  /// engine starts with the setup hold, and the bootstrap wiring releases it.
+  @Test("A scene in awaitingStart starts nothing, and the start begins the sync and the drain once")
+  func awaitingStartStartsNothingUntilTheSetupCompletes() async throws {
+    let client = FakeFeedbinClient()
+    let writer = try await DataWriterTestSupport.makeWriter()
+    let timer = timer
+    let engine = SyncEngine(
+      defaults: isolatedDefaults.defaults,
+      credentialStore: MemoryFeedbinCredentialStore(
+        credentials: FeedbinCredentials(username: "reader@example.com", password: "secret")),
+      makeClient: { _ in client }, sleep: { try await timer.sleep($0) })
+    engine.attachWriter(writer)
+    let clock = classificationClock
+    let classification = ClassificationEngine(
+      providerFactoryOverride: { FakeClassificationProvider() }, sleep: { try await clock.sleep($0) },
+      holds: [.setupIncomplete])
+    engine.attachSetupCompletion { classification.setupCompleted() }
+    let submits = StartMarker()
+    let periodicSync = RecordingPeriodicSync()
+    let session = ForegroundSession(
+      syncEngine: engine, classificationEngine: classification, periodicSync: periodicSync.control,
+      backgroundRefreshSchedule: BackgroundRefreshSchedule {
+        submits.mark()
+        return Task {}
+      })
+    await engine.loadAccountAtLaunch()
+    try #require(engine.account == .awaitingStart(username: "reader@example.com"))
+
+    session.sceneChanged(to: .active)
+    session.signInChanged()
+    await session.refreshReadState()
+    #expect(periodicSync.startCount == 0)
+    #expect(session.sessionStartCount == 0)
+    #expect(classification.currentClassificationTaskID == nil)
+    session.sceneChanged(to: .background)
+    #expect(submits.marks == 0)
+    session.sceneChanged(to: .active)
+    #expect(await client.unreadIDsCallCount == 0)
+    #expect(await client.fetchSubscriptionsCallCount == 0)
+
+    engine.completeSetup()
+    session.signInChanged()
+    session.signInChanged()
+
+    #expect(periodicSync.startCount == 1)
+    #expect(session.sessionStartCount == 1)
+    #expect(classification.currentClassificationTaskID != nil)
+    session.sceneChanged(to: .background)
+    #expect(submits.marks == 1)
+  }
 }

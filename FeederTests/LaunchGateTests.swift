@@ -55,6 +55,27 @@ struct LaunchGateTests {
     let engine = AppLaunch.makeSyncEngine(environment: [:])
     #expect(engine.credentialStore is KeychainFeedbinCredentialStore)
     #expect(engine.account == .checking)
+    #expect(engine.setupCompletion == .atOnce)
+  }
+
+  // MARK: - Setup hold of the classification engine
+
+  @Test(arguments: [
+    [:],
+    ["FEEDER_HEADLESS": "0"],
+    ["XCTestConfigurationFilePath": "/x"],
+  ])
+  func productionClassificationStartsWithTheSetupHold(environment: [String: String]) {
+    #expect(ClassificationEngine.make(environment: environment).currentHolds == [.setupIncomplete])
+  }
+
+  @Test(arguments: [
+    ["FEEDER_HEADLESS": "1"],
+    ["XCODE_RUNNING_FOR_PREVIEWS": "1"],
+  ])
+  func headlessAndPreviewClassificationCountAsSetUp(environment: [String: String]) {
+    #expect(ClassificationEngine.make(environment: environment).currentHolds.isEmpty)
+    #expect(AppLaunch.makeSyncEngine(environment: environment).isSetupComplete)
   }
 
   @Test
