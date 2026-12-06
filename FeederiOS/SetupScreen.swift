@@ -79,7 +79,7 @@ private struct SetupStepScreen: View {
         }
       }
       .safeAreaBar(edge: .bottom) {
-        SetupPrimaryButton(flow: flow, username: username, password: password)
+        SetupPrimaryButton(step: step, flow: flow, username: username, password: password)
       }
   }
 
@@ -166,8 +166,11 @@ private struct SetupSummaryForm: View {
 
 // MARK: - Primary action
 
-/// Continue on each step, and Start Reading on the Ready step.
+/// Continue on each step, and Start Reading on the Ready step. The stack keeps
+/// the screens below the top step, so only the button of the current step
+/// acts.
 private struct SetupPrimaryButton: View {
+  let step: SetupStep
   let flow: SetupFlow
   let username: String
   let password: String
@@ -175,7 +178,7 @@ private struct SetupPrimaryButton: View {
   var body: some View {
     Button(action: action) {
       Group {
-        if flow.phase == .signingIn {
+        if signsIn, flow.phase == .signingIn {
           ProgressView()
             .accessibilityLabel("Connecting")
         } else {
@@ -192,19 +195,21 @@ private struct SetupPrimaryButton: View {
   }
 
   private var title: String {
-    flow.step == .ready ? SetupCopy.startTitle : SetupCopy.continueTitle
+    step == .ready ? SetupCopy.startTitle : SetupCopy.continueTitle
   }
 
-  private var signsIn: Bool { flow.step == .account && flow.needsSignIn }
+  private var signsIn: Bool { step == .account && flow.needsSignIn }
 
   private var isEnabled: Bool {
-    if flow.step == .ready { return flow.canStart }
+    guard flow.step == step else { return false }
+    if step == .ready { return flow.canStart }
     if signsIn { return !username.isEmpty && !password.isEmpty && flow.phase != .signingIn }
     return flow.canContinue
   }
 
   private func action() {
-    if flow.step == .ready {
+    guard flow.step == step else { return }
+    if step == .ready {
       flow.start()
     } else if signsIn {
       Task { await flow.signIn(username: username, password: password) }
