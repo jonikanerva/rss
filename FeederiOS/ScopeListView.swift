@@ -19,11 +19,14 @@ nonisolated struct ScopeCategory: Equatable, Identifiable, Sendable {
 
 /// The first screen of the iPhone: the Mac sidebar content as a list. All
 /// Articles comes first, then each folder with its categories, then the
-/// categories outside a folder. Each row shows its unread count.
+/// categories outside a folder. A folder row only expands and collapses the
+/// folder; its first child row opens the folder timeline.
 struct ScopeListView: View {
   let badgeCounts: SidebarBadgeCounts
   let folderGroups: [ScopeFolderGroup]
   let rootCategories: [ScopeCategory]
+  @Binding
+  var collapsedFolders: SidebarCollapsedFolders
   let onSignInAgain: () -> Void
   let onShowSettings: () -> Void
   let onShowClassificationSettings: () -> Void
@@ -39,10 +42,7 @@ struct ScopeListView: View {
       }
       ForEach(folderGroups) { group in
         Section {
-          scopeRow(
-            .folder(group.label), title: group.displayName, systemImage: "folder",
-            count: badgeCounts.byFolder[group.label, default: 0])
-          ForEach(group.categories) { categoryRow($0) }
+          folderGroup(group)
         }
       }
       if !rootCategories.isEmpty {
@@ -59,6 +59,20 @@ struct ScopeListView: View {
         Button("Settings", systemImage: "gearshape", action: onShowSettings)
       }
       StatusSubtitleToolbar()
+    }
+  }
+
+  /// The folder row is a plain label, not a navigation link: a link in the
+  /// label would open the timeline and toggle the folder in one activation.
+  private func folderGroup(_ group: ScopeFolderGroup) -> some View {
+    DisclosureGroup(isExpanded: $collapsedFolders[isExpanded: group.label]) {
+      NavigationLink(value: ReadingRoute.scope(.folder(group.label))) {
+        Label("All \(group.displayName)", systemImage: "tray.full")
+      }
+      ForEach(group.categories) { categoryRow($0) }
+    } label: {
+      Label(group.displayName, systemImage: "folder")
+        .badge(badgeCounts.byFolder[group.label, default: 0])
     }
   }
 
@@ -81,31 +95,49 @@ struct ScopeListView: View {
 
 @MainActor
 private func scopeListPreview(
-  syncEngine: SyncEngine = SyncEngine.preview(), classification: ClassificationEngine = ClassificationEngine()
+  syncEngine: SyncEngine = SyncEngine.preview(), classification: ClassificationEngine = ClassificationEngine(),
+  collapsedFolderLabels: Set<String> = [], technologyName: String = "Technology"
 ) -> some View {
   let snapshot = UnreadCountsSnapshot(
-    categoryCounts: ["apple": 3, "world": 12], folderCounts: ["technology": 3],
+    categoryCounts: ["apple": 3, "world": 12, "movies": 4], folderCounts: ["technology": 3, "media": 4],
     unreadFeedbinEntryIDs: Set(1...20), unreadIDByCategory: [:], unreadIDByFolder: [:], totalUnread: 20)
   return NavigationStack {
-    ScopeListView(
+    ScopeListPreviewHost(
       badgeCounts: SidebarBadgeCounts(snapshot: snapshot, pendingReadIDs: []),
       folderGroups: [
         ScopeFolderGroup(
-          label: "technology", displayName: "Technology",
+          label: "technology", displayName: technologyName,
           categories: [
             ScopeCategory(label: "apple", displayName: "Apple"),
             ScopeCategory(label: "ai", displayName: "AI"),
-          ])
+          ]),
+        ScopeFolderGroup(
+          label: "media", displayName: "Media",
+          categories: [ScopeCategory(label: "movies", displayName: "Movies")]),
       ],
-      rootCategories: [
-        ScopeCategory(label: "world", displayName: "World News"),
-        ScopeCategory(label: "uncategorized", displayName: "Uncategorized"),
-      ],
-      onSignInAgain: {}, onShowSettings: {}, onShowClassificationSettings: {})
+      collapsedFolders: SidebarCollapsedFolders(labels: collapsedFolderLabels))
   }
   .environment(syncEngine)
   .environment(classification)
   .environment(ForegroundSession(syncEngine: syncEngine, classificationEngine: classification))
+}
+
+/// Holds the collapse state, so a folder expands and collapses in the canvas.
+private struct ScopeListPreviewHost: View {
+  let badgeCounts: SidebarBadgeCounts
+  let folderGroups: [ScopeFolderGroup]
+  @State
+  var collapsedFolders: SidebarCollapsedFolders
+
+  var body: some View {
+    ScopeListView(
+      badgeCounts: badgeCounts, folderGroups: folderGroups,
+      rootCategories: [
+        ScopeCategory(label: "world", displayName: "World News"),
+        ScopeCategory(label: "uncategorized", displayName: "Uncategorized"),
+      ],
+      collapsedFolders: $collapsedFolders, onSignInAgain: {}, onShowSettings: {}, onShowClassificationSettings: {})
+  }
 }
 
 @MainActor
@@ -144,6 +176,27 @@ private func syncedEngine(daysAgo: Int = 0) -> SyncEngine {
 
 #Preview("Scopes - Not Synced Yet") {
   scopeListPreview()
+}
+
+#Preview("Scopes - Folders Expanded") {
+  scopeListPreview(syncEngine: syncedEngine())
+}
+
+#Preview("Scopes - Folders Collapsed") {
+  scopeListPreview(syncEngine: syncedEngine(), collapsedFolderLabels: ["technology", "media"])
+}
+
+#Preview("Scopes - Long Folder Name") {
+  scopeListPreview(
+    syncEngine: syncedEngine(), technologyName: "Technology, Science, and the Business of Consumer Electronics")
+}
+
+#Preview("Scopes - Folders, Largest Text") {
+  scopeListPreview(
+    syncEngine: syncedEngine(), collapsedFolderLabels: ["media"],
+    technologyName: "Technology, Science, and the Business of Consumer Electronics"
+  )
+  .dynamicTypeSize(.accessibility5)
 }
 
 #Preview("Scopes - Syncing") {

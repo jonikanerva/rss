@@ -37,6 +37,9 @@ struct ReadingRootView: View {
   /// The Settings sheet and the pane that it opens on.
   @State
   private var settingsSheet: SettingsSheet?
+  /// The same key as the Mac sidebar. The value does not sync to other devices.
+  @AppStorage("sidebar.collapsedFolders")
+  private var collapsedFolders: SidebarCollapsedFolders = .init()
 
   init(store: StoreActors, readQueue: SyncEngine) {
     self.store = store
@@ -47,7 +50,7 @@ struct ReadingRootView: View {
     NavigationStack(path: $path) {
       ScopeListView(
         badgeCounts: SidebarBadgeCounts(snapshot: timeline.unreadSnapshot, pendingReadIDs: timeline.pendingReadIDs),
-        folderGroups: folderGroups, rootCategories: rootCategoryRows,
+        folderGroups: folderGroups, rootCategories: rootCategoryRows, collapsedFolders: $collapsedFolders,
         onSignInAgain: { isSignInPresented = true }, onShowSettings: { settingsSheet = SettingsSheet(route: nil) },
         onShowClassificationSettings: { settingsSheet = SettingsSheet(route: .classification) }
       )
