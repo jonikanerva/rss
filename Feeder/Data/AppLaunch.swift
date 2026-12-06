@@ -29,18 +29,7 @@ enum AppLaunch {
     guard HeadlessMode.usesFeedbinAccount(in: environment) else {
       return SyncEngine(credentialStore: store, account: .unused) { _ in InertFeedbinClient() }
     }
-    return SyncEngine(credentialStore: store, setupCompletion: setupCompletion)
-  }
-
-  /// The Mac shows the setup steps and waits for Start Reading. The iPhone
-  /// shows no setup steps, so a verified or stored account completes the setup
-  /// at once.
-  static var setupCompletion: SetupCompletion {
-    #if os(macOS)
-      .waitsForStart
-    #else
-      .atOnce
-    #endif
+    return SyncEngine(credentialStore: store)
   }
 
   // MARK: - Store
