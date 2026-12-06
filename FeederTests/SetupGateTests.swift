@@ -353,10 +353,45 @@ struct SetupGateTests {
 
     #expect(engine.account == .noAccount)
     #expect(marker == SetupMarker.pending.rawValue)
+    #expect(!engine.hasPendingClient)
     engine.completeSetup()
     #expect(engine.account == .noAccount)
     await pushReadState(through: engine)
     #expect(await client.deleteUnreadEntriesCallLog.isEmpty)
+  }
+
+  /// A save can still replace the pending client or fail, so a start during
+  /// the save must not sign in with the earlier client.
+  @Test
+  func completeSetupDoesNothingWhileAnAccountSaveRuns() async throws {
+    let store = RecordingFeedbinCredentialStore(loadResult: .success(Self.stored))
+    let storedClient = FakeFeedbinClient()
+    let savedClient = FakeFeedbinClient()
+    let changed = FeedbinCredentials(username: Self.stored.username, password: "changed-secret")
+    let engine = makeEngine(
+      store: store, factory: RecordingClientFactory { $0 == changed ? savedClient : storedClient })
+    await engine.loadAccountAtLaunch()
+    try #require(engine.account == .awaitingStart(username: Self.stored.username))
+    let gate = AsyncGate()
+    await store.holdAdd(until: gate)
+
+    let saving = Task { try await save(changed, with: engine) }
+    try await waitUntil("the save reaches the Keychain add") { await store.calls.contains(.add(changed)) }
+    #expect(engine.isSavingAccount)
+    engine.completeSetup()
+    #expect(engine.account == .awaitingStart(username: Self.stored.username))
+    #expect(marker == SetupMarker.pending.rawValue)
+    gate.open()
+    #expect(try await saving.value)
+    #expect(!engine.isSavingAccount)
+    #expect(engine.account == .awaitingStart(username: Self.stored.username))
+
+    engine.completeSetup()
+    #expect(engine.account == .signedIn(username: Self.stored.username))
+    #expect(marker == SetupMarker.complete.rawValue)
+    await pushReadState(through: engine)
+    #expect(await savedClient.deleteUnreadEntriesCallLog == [[42]])
+    #expect(await storedClient.deleteUnreadEntriesCallLog.isEmpty)
   }
 
   @Test(arguments: [true, false])

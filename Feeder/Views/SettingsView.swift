@@ -8,94 +8,40 @@ struct SettingsView: View {
   private var classificationEngine
   @Environment(AppFontSettings.self)
   private var fontSettings
-  @Environment(\.modelContext)
-  private var modelContext
   @AppStorage(SettingsPane.userDefaultsKey)
   private var selectedPane: SettingsPane = .default
-  /// Category list, used only for its count. The set is small enough that the
-  /// full query is cheap, and staying reactive keeps the Data section in step
-  /// when the user edits categories in another tab.
-  @Query
-  private var categories: [Category]
-  /// Entry count, fetched as an aggregate rather than materialised: entries run
-  /// into the thousands. Sync is the only path that changes it while Settings is
-  /// open, so it refreshes on sync completion.
-  @State
-  private var entryCount: Int = 0
-  @State
-  private var showAccountEditor = false
-  @State
-  private var syncInterval: Double = SyncSchedule.interval()
-  @State
-  private var keepDays: Int = articleKeepDays
 
   var body: some View {
+    let variant = SettingsPaneVariant(phase: syncEngine.account)
     TabView(selection: $selectedPane) {
       Tab("Account", systemImage: "person.crop.circle", value: .account) {
-        accountTab
+        FeedbinAccountPane(variant: variant)
       }
 
       Tab("Appearance", systemImage: "textformat.size", value: .appearance) {
         appearanceTab
       }
 
-      Tab("Sync", systemImage: "arrow.triangle.2.circlepath", value: .sync) {
-        syncTab
+      Tab("Classification", systemImage: "brain", value: .classification) {
+        ClassificationSettingsView(variant: variant)
+          .environment(classificationEngine)
+          .environment(syncEngine)
       }
 
       Tab("Categories", systemImage: "tag", value: .categories) {
-        categoriesTab
+        CategoryManagementView(variant: variant)
+          .environment(classificationEngine)
+          .environment(syncEngine)
       }
 
-      Tab("Classification", systemImage: "brain", value: .classification) {
-        classificationTab
+      Tab("Sync", systemImage: "arrow.triangle.2.circlepath", value: .sync) {
+        SyncSettingsPane(variant: variant)
       }
     }
     .frame(
       minWidth: 420, idealWidth: 480, maxWidth: 550,
       minHeight: 450, idealHeight: 550, maxHeight: 700
     )
-    .task(id: syncEngine.isSyncing) {
-      entryCount = (try? modelContext.fetchCount(FetchDescriptor<Entry>())) ?? 0
-    }
-  }
-
-  // MARK: - Account Tab
-
-  private var accountTab: some View {
-    Form {
-      Section("Feedbin Account") {
-        let rows = FeedbinAccountRows(phase: syncEngine.account)
-        LabeledContent("Email") {
-          Text(rows.email)
-            .foregroundStyle(rows.isPlaceholder ? .tertiary : .secondary)
-        }
-        LabeledContent("Password") {
-          Text(rows.password)
-            .foregroundStyle(rows.isPlaceholder ? .tertiary : .secondary)
-        }
-        Button("Edit") {
-          showAccountEditor = true
-        }
-        .disabled(!rows.isEditEnabled)
-        .accessibilityIdentifier("settings.account.edit")
-      }
-
-      Section("Data") {
-        LabeledContent("Articles") {
-          Text("\(entryCount)")
-            .monospacedDigit()
-        }
-        LabeledContent("Categories") {
-          Text("\(categories.count)")
-            .monospacedDigit()
-        }
-      }
-    }
-    .formStyle(.grouped)
-    .sheet(isPresented: $showAccountEditor) {
-      AccountEditSheet(initialEmail: syncEngine.account.signedInUsername ?? "")
-    }
   }
 
   // MARK: - Appearance Tab
@@ -118,10 +64,91 @@ struct SettingsView: View {
     }
     .formStyle(.grouped)
   }
+}
 
-  // MARK: - Sync Tab
+// MARK: - Account Pane
 
-  private var syncTab: some View {
+/// The Feedbin account rows and the account editor. The setup variant hides
+/// the Data section.
+struct FeedbinAccountPane: View {
+  let variant: SettingsPaneVariant
+  @Environment(SyncEngine.self)
+  private var syncEngine
+  @Environment(\.modelContext)
+  private var modelContext
+  /// Category list, used only for its count. The set is small enough that the
+  /// full query is cheap, and staying reactive keeps the Data section in step
+  /// when the user edits categories in another tab.
+  @Query
+  private var categories: [Category]
+  /// Entry count, fetched as an aggregate rather than materialised: entries run
+  /// into the thousands. Sync is the only path that changes it while Settings is
+  /// open, so it refreshes on sync completion.
+  @State
+  private var entryCount: Int = 0
+  @State
+  private var showAccountEditor = false
+
+  var body: some View {
+    Form {
+      Section("Feedbin Account") {
+        let rows = FeedbinAccountRows(phase: syncEngine.account)
+        LabeledContent("Email") {
+          Text(rows.email)
+            .foregroundStyle(rows.isPlaceholder ? .tertiary : .secondary)
+        }
+        LabeledContent("Password") {
+          Text(rows.password)
+            .foregroundStyle(rows.isPlaceholder ? .tertiary : .secondary)
+        }
+        Button("Edit") {
+          showAccountEditor = true
+        }
+        .disabled(!rows.isEditEnabled)
+        .accessibilityIdentifier("settings.account.edit")
+      }
+
+      if variant == .settings {
+        Section("Data") {
+          LabeledContent("Articles") {
+            Text("\(entryCount)")
+              .monospacedDigit()
+          }
+          LabeledContent("Categories") {
+            Text("\(categories.count)")
+              .monospacedDigit()
+          }
+        }
+      }
+    }
+    .formStyle(.grouped)
+    .sheet(isPresented: $showAccountEditor) {
+      AccountEditSheet(initialEmail: syncEngine.account.storedUsername ?? "")
+    }
+    .task(id: syncEngine.isSyncing) {
+      guard variant == .settings else { return }
+      entryCount = (try? modelContext.fetchCount(FetchDescriptor<Entry>())) ?? 0
+    }
+  }
+}
+
+// MARK: - Sync Pane
+
+/// The sync schedule. The setup variant hides the status and Sync Now.
+struct SyncSettingsPane: View {
+  let variant: SettingsPaneVariant
+  @Environment(SyncEngine.self)
+  private var syncEngine
+  @Environment(ClassificationEngine.self)
+  private var classificationEngine
+  @Environment(AppFontSettings.self)
+  private var fontSettings
+  @State
+  private var syncInterval: Double = SyncSchedule.interval()
+  @State
+  private var keepDays: Int = articleKeepDays
+
+  var body: some View {
     Form {
       Section("Sync Schedule") {
         Picker("Interval", selection: $syncInterval) {
@@ -147,56 +174,45 @@ struct SettingsView: View {
         }
       }
 
-      Section("Status") {
-        LabeledContent("Last sync") {
-          if let date = syncEngine.lastSyncDate {
-            Text(formatEntryDate(date))
-              .foregroundStyle(.secondary)
-          } else {
-            Text("Never")
-              .foregroundStyle(.tertiary)
-          }
-        }
-
-        if let error = syncEngine.lastError {
-          LabeledContent("Error") {
-            Text(error.message)
-              .foregroundStyle(Color(nsColor: .systemRed))
-              .font(fontSettings.caption)
-          }
-        }
-      }
-
-      Section {
-        Button("Sync Now") {
-          Task {
-            await syncEngine.sync()
-            if let writer = syncEngine.writer {
-              await classificationEngine.classifyUnclassified(writer: writer)
+      if variant == .settings {
+        statusSection
+        Section {
+          Button("Sync Now") {
+            Task {
+              await syncEngine.sync()
+              if let writer = syncEngine.writer {
+                await classificationEngine.classifyUnclassified(writer: writer)
+              }
             }
           }
+          .disabled(syncEngine.isSyncing || classificationEngine.isClassifying)
+          .accessibilityIdentifier("settings.sync.now")
         }
-        .disabled(syncEngine.isSyncing || classificationEngine.isClassifying)
-        .accessibilityIdentifier("settings.sync.now")
       }
     }
     .formStyle(.grouped)
   }
 
-  // MARK: - Categories Tab (inline editor)
+  private var statusSection: some View {
+    Section("Status") {
+      LabeledContent("Last sync") {
+        if let date = syncEngine.lastSyncDate {
+          Text(formatEntryDate(date))
+            .foregroundStyle(.secondary)
+        } else {
+          Text("Never")
+            .foregroundStyle(.tertiary)
+        }
+      }
 
-  private var categoriesTab: some View {
-    CategoryManagementView()
-      .environment(classificationEngine)
-      .environment(syncEngine)
-  }
-
-  // MARK: - Classification Tab
-
-  private var classificationTab: some View {
-    ClassificationSettingsView()
-      .environment(classificationEngine)
-      .environment(syncEngine)
+      if let error = syncEngine.lastError {
+        LabeledContent("Error") {
+          Text(error.message)
+            .foregroundStyle(Color(nsColor: .systemRed))
+            .font(fontSettings.caption)
+        }
+      }
+    }
   }
 }
 
@@ -334,6 +350,14 @@ private struct AccountEditSheet: View {
 
 #Preview("Account - No Account") {
   settingsSeededPreview(account: .noAccount)
+}
+
+#Preview("Account - Awaiting Start") {
+  settingsSeededPreview(account: .awaitingStart(username: "user@example.com"))
+}
+
+#Preview("Sync - Awaiting Start") {
+  settingsSeededPreview(account: .awaitingStart(username: "user@example.com"), pane: .sync)
 }
 
 #Preview("Account - Unreadable") {

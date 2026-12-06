@@ -45,7 +45,8 @@ nonisolated enum SetupMarker: String, Sendable {
 nonisolated enum SetupCompletion: Sendable {
   /// The engine rests in `.awaitingStart` until `completeSetup()`.
   case waitsForStart
-  /// The engine completes the setup at once. The apps show no setup steps.
+  /// The engine completes the setup at once, for an app that shows no setup
+  /// steps.
   case atOnce
 }
 
@@ -704,11 +705,16 @@ final class SyncEngine {
 
   /// Writes `complete`, moves the pending client to `client`, and signs in.
   /// Outside `.awaitingStart` it does nothing, so a second call is safe. It
-  /// starts no sync: the sign-in starts the session of each app.
+  /// also does nothing while an account save runs: the save can still replace
+  /// the pending client or fail. It starts no sync: the sign-in starts the
+  /// session of each app.
   func completeSetup() {
-    guard case .awaitingStart(let username) = account, let pendingClient else { return }
+    guard case .awaitingStart(let username) = account, accountSave == nil, let pendingClient else { return }
     signIn(username: username, client: pendingClient)
   }
+
+  /// True while `saveAccount(username:password:)` runs.
+  var isSavingAccount: Bool { accountSave != nil }
 
   private func acceptAccount(username: String, client: any FeedbinClientProtocol, isSetupComplete: Bool) {
     guard isSetupComplete || setupCompletion == .atOnce else {
@@ -1396,4 +1402,8 @@ final class SyncEngine {
   var hasScheduledSyncWork: Bool {
     periodicSyncTask != nil || backfillTask != nil || extractedContentTask != nil
   }
+
+  /// True while the engine holds a client for `completeSetup()`. For tests
+  /// only: production code must not branch on it.
+  var hasPendingClient: Bool { pendingClient != nil }
 }

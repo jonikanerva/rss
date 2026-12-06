@@ -1,6 +1,6 @@
 import Foundation
 
-/// Both account sheets must show this copy for a failed Keychain write.
+/// Every Feedbin account form must show this copy for a failed Keychain write.
 nonisolated let feedbinKeychainSaveFailureMessage = "Could not save the Feedbin password to Keychain. Try again."
 
 /// The sign-in copy for credentials that Feedbin rejects.

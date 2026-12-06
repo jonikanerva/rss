@@ -1,6 +1,9 @@
+import FoundationModels
 import SwiftData
 import SwiftUI
 
+/// The setup variant hides the abort banner, Retry, and the reclassification
+/// prompt, and notes an Apple Intelligence that is not available.
 struct ClassificationSettingsView: View {
   @Environment(ClassificationEngine.self)
   private var classificationEngine
@@ -12,9 +15,23 @@ struct ClassificationSettingsView: View {
   private var settings: ClassificationSettingsModel
   @State
   private var keyEditor: ClassificationProviderKind?
+  @State
+  private var isAppleIntelligenceAvailable = true
+  private let variant: SettingsPaneVariant
+  private let readAppleIntelligenceAvailability: () -> Bool
 
-  init(settings: ClassificationSettingsModel = ClassificationSettingsModel()) {
+  static let systemAppleIntelligenceAvailability: () -> Bool = {
+    AppleFMClassificationProvider.abortReason(for: SystemLanguageModel.default.availability) == nil
+  }
+
+  init(
+    settings: ClassificationSettingsModel = ClassificationSettingsModel(),
+    variant: SettingsPaneVariant = .settings,
+    readAppleIntelligenceAvailability: @escaping () -> Bool = systemAppleIntelligenceAvailability
+  ) {
     _settings = State(initialValue: settings)
+    self.variant = variant
+    self.readAppleIntelligenceAvailability = readAppleIntelligenceAvailability
   }
 
   var body: some View {
@@ -30,6 +47,14 @@ struct ClassificationSettingsView: View {
         .pickerStyle(.radioGroup)
         .labelsHidden()
         Text(settings.provider.subtitle).font(fontSettings.caption).foregroundStyle(.secondary)
+        if variant == .setup, settings.provider == .appleFM, !isAppleIntelligenceAvailable {
+          Label(
+            "Apple Intelligence is not available. Turn it on in System Settings, or choose another provider. You can continue now.",
+            systemImage: "info.circle"
+          )
+          .font(fontSettings.caption)
+          .foregroundStyle(.secondary)
+        }
       }
       if settings.provider == .vercel {
         Section(settings.provider.displayName) {
@@ -41,7 +66,9 @@ struct ClassificationSettingsView: View {
               .accessibilityIdentifier("classification.key.edit")
               .disabled(settings.isLoadingKey)
           }
-          if let abort = classificationEngine.lastAbort, classificationEngine.lastAbortProvider == settings.provider {
+          if variant == .settings, let abort = classificationEngine.lastAbort,
+            classificationEngine.lastAbortProvider == settings.provider
+          {
             HStack {
               Label(abort.displayLabel(reportedBy: classificationEngine.lastAbortProvider), systemImage: abort.symbolName)
                 .font(fontSettings.caption)
@@ -80,7 +107,16 @@ struct ClassificationSettingsView: View {
       APIKeyEditSheet(settings: settings, provider: provider) { configurationChanged() }
     }
     .task(id: "\(settings.provider.rawValue)|\(settings.keyRevision)") { await settings.refreshKey() }
-    .reclassificationAlert(target: settings.reclassificationTarget) {
+    .task(id: settings.provider) {
+      guard variant == .setup, settings.provider == .appleFM else { return }
+      isAppleIntelligenceAvailable = readAppleIntelligenceAvailability()
+    }
+    // The setup variant drops the prompt, so it cannot show later when the
+    // Settings window changes to the settings variant.
+    .onChange(of: settings.reclassificationTarget) { _, target in
+      if variant == .setup, target != nil { settings.dismissReclassificationPrompt() }
+    }
+    .reclassificationAlert(target: variant == .settings ? settings.reclassificationTarget : nil) {
       Task {
         if let writer = syncEngine.writer { await classificationEngine.reclassifyAll(writer: writer) }
       }
