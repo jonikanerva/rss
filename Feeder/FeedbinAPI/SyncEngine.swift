@@ -45,7 +45,8 @@ nonisolated enum SetupMarker: String, Sendable {
 nonisolated enum SetupCompletion: Sendable {
   /// The engine rests in `.awaitingStart` until `completeSetup()`.
   case waitsForStart
-  /// The engine completes the setup at once. The apps show no setup steps.
+  /// The engine completes the setup at once, for an app that shows no setup
+  /// steps.
   case atOnce
 }
 

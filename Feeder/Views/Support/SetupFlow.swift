@@ -167,9 +167,14 @@ final class SetupFlow {
   }
 
   /// A failed Keychain add removes the stored account, so the flow returns to
-  /// the account step.
+  /// the account step. An account that the Settings window stores after a
+  /// failed sign-in clears the failure, so Continue works.
   func accountChanged() {
-    guard needsSignIn, step != .account else { return }
-    phase = .step(.account)
+    if needsSignIn {
+      guard step != .account else { return }
+      phase = .step(.account)
+    } else if case .signInFailed = phase {
+      phase = .step(.account)
+    }
   }
 }

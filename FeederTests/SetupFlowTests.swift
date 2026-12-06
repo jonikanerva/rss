@@ -270,6 +270,26 @@ struct SetupFlowTests {
   }
 
   @Test
+  func accountFromTheSettingsWindowAfterAFailedSignInLetsTheFlowContinue() async throws {
+    let rejecting = FakeFeedbinClient()
+    await rejecting.setVerifyResult(.success(false))
+    let engine = SyncEngine(
+      defaults: defaults, credentialStore: MemoryFeedbinCredentialStore(), setupCompletion: .waitsForStart,
+      makeClient: RecordingClientFactory { $0 == Self.stored ? FakeFeedbinClient() : rejecting }.make)
+    await engine.loadAccountAtLaunch()
+    let flow = SetupFlow(syncEngine: engine)
+    await flow.signIn(username: Self.stored.username, password: "wrong")
+    try #require(flow.phase == .signInFailed(feedbinRejectedSignInMessage))
+
+    #expect(try await engine.saveAccount(username: Self.stored.username, password: Self.stored.password))
+    flow.accountChanged()
+
+    #expect(engine.account == .awaitingStart(username: Self.stored.username))
+    #expect(flow.phase == .step(.account))
+    #expect(flow.canContinue)
+  }
+
+  @Test
   func failedKeychainAddReturnsTheFlowToTheAccountStep() async throws {
     let store = RecordingFeedbinCredentialStore(loadResult: .success(Self.stored))
     let engine = makeEngine(store: store)

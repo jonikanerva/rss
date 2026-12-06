@@ -77,7 +77,11 @@ struct SetupView: View {
       SetupControls(flow: flow, username: username, password: password)
     }
     .frame(width: Self.width, height: Self.height)
-    .onChange(of: syncEngine.account) { flow.accountChanged() }
+    .onChange(of: syncEngine.account) {
+      flow.accountChanged()
+      // The Keychain holds a stored password; the view keeps no copy.
+      if !flow.needsSignIn { password = "" }
+    }
   }
 
   private func stepContent(_ step: SetupStep) -> some View {
@@ -164,7 +168,7 @@ private struct SetupStepContent: View {
         settings: classification.settings, variant: .setup,
         readAppleIntelligenceAvailability: classification.readAppleIntelligenceAvailability)
     case .categories:
-      CategoryManagementView(variant: .setup)
+      CategoryManagementView(variant: .setup, folderMoveShortcuts: .omitted)
     case .sync:
       SyncSettingsPane(variant: .setup)
     case .ready:

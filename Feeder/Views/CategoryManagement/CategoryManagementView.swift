@@ -3,6 +3,13 @@ import SwiftUI
 
 // MARK: - Category Management View
 
+/// The Set Up Feeder window passes `omitted`: there, Command-[ is Back.
+nonisolated enum FolderMoveShortcuts: Sendable {
+  /// Command-[ and Command-] move the selected folder.
+  case standard
+  case omitted
+}
+
 struct CategoryManagementView: View {
   @Environment(ClassificationEngine.self)
   private var classificationEngine
@@ -40,9 +47,14 @@ struct CategoryManagementView: View {
   private var operation: TaxonomyOperation
   /// The setup variant hides Reclassify All.
   private let variant: SettingsPaneVariant
+  private let folderMoveShortcuts: FolderMoveShortcuts
 
-  init(variant: SettingsPaneVariant = .settings, operation: TaxonomyOperation = TaxonomyOperation()) {
+  init(
+    variant: SettingsPaneVariant = .settings, folderMoveShortcuts: FolderMoveShortcuts = .standard,
+    operation: TaxonomyOperation = TaxonomyOperation()
+  ) {
     self.variant = variant
+    self.folderMoveShortcuts = folderMoveShortcuts
     self._operation = State(initialValue: operation)
   }
 
@@ -137,8 +149,7 @@ struct CategoryManagementView: View {
   /// The four move buttons. The directional moves carry shortcuts, so they
   /// surface in the row's context menu and stay discoverable
   /// (`STACK.md § 11 → Keyboard`). The to-top and to-bottom moves carry none,
-  /// matching the platform convention. The setup variant has no directional
-  /// shortcuts, because Command-[ is Back in the Set Up Feeder window.
+  /// matching the platform convention.
   @ViewBuilder
   private func folderReorderMenu(for folder: Folder) -> some View {
     let canMoveUp = canMoveFolderUp(label: folder.label)
@@ -146,12 +157,12 @@ struct CategoryManagementView: View {
     Button("Move Up") {
       moveFolder(label: folder.label, direction: .up)
     }
-    .keyboardShortcut(variant == .settings ? KeyboardShortcut("[", modifiers: .command) : nil)
+    .keyboardShortcut(folderMoveShortcuts == .standard ? KeyboardShortcut("[", modifiers: .command) : nil)
     .disabled(!canMoveUp)
     Button("Move Down") {
       moveFolder(label: folder.label, direction: .down)
     }
-    .keyboardShortcut(variant == .settings ? KeyboardShortcut("]", modifiers: .command) : nil)
+    .keyboardShortcut(folderMoveShortcuts == .standard ? KeyboardShortcut("]", modifiers: .command) : nil)
     .disabled(!canMoveDown)
     Divider()
     Button("Move to Top") {
