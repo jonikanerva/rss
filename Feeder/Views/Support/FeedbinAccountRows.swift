@@ -14,7 +14,7 @@ nonisolated struct FeedbinAccountRows: Equatable {
       self.init(email: "Checking…", password: "Checking…", isPlaceholder: true, isEditEnabled: false)
     case .noAccount, .unused:
       self.init(email: "Not configured", password: "Not set", isPlaceholder: true, isEditEnabled: phase == .noAccount)
-    case .signedIn(let username):
+    case .signedIn(let username), .awaitingStart(let username):
       self.init(email: username, password: "•••••", isPlaceholder: false, isEditEnabled: true)
     case .unreadable:
       self.init(

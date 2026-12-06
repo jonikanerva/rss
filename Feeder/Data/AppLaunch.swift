@@ -29,7 +29,9 @@ enum AppLaunch {
     guard HeadlessMode.usesFeedbinAccount(in: environment) else {
       return SyncEngine(credentialStore: store, account: .unused) { _ in InertFeedbinClient() }
     }
-    return SyncEngine(credentialStore: store)
+    // The apps show no setup steps, so a verified or stored account completes
+    // the setup at once.
+    return SyncEngine(credentialStore: store, setupCompletion: .atOnce)
   }
 
   // MARK: - Store
@@ -87,6 +89,11 @@ enum AppLaunch {
       logger.info(
         "Startup: action=\(String(describing: outcome.action)), feeds=\(outcome.feedCount), entries=\(outcome.entryCount), categories=\(outcome.categoryCount), folders=\(outcome.folderCount). Last sync: \(lastSync?.description ?? "never")."
       )
+      // Attach the setup check before the writer: every classification entry
+      // point needs the writer, so no entry point runs before the check.
+      if let classificationEngine {
+        syncEngine.attachSetupCompletion { classificationEngine.setupCompleted() }
+      }
       syncEngine.attachWriter(writer)
       if let classificationEngine {
         syncEngine.attachAccountSwitchWork(

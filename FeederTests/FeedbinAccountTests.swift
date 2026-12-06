@@ -86,8 +86,11 @@ struct FeedbinAccountTests {
   private let isolatedDefaults: IsolatedDefaults
   private var defaults: UserDefaults { isolatedDefaults.defaults }
 
+  /// These tests pin the Keychain rules of an install whose setup is complete.
+  /// `SetupGateTests` pins the setup marker.
   init() throws {
     isolatedDefaults = try IsolatedDefaults("FeedbinAccount")
+    isolatedDefaults.defaults.set(SetupMarker.complete.rawValue, forKey: setupMarkerUserDefaultsKey)
   }
 
   private func makeEngine(

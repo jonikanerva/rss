@@ -44,6 +44,8 @@ actor RecordingFeedbinCredentialStore {
   private let loadGate: AsyncGate?
   private var addFailure: KeychainError?
   private var removeFailure: KeychainError?
+  /// While set, `add(_:)` records its call and then waits until the gate opens.
+  private var addGate: AsyncGate?
 
   /// With a gate, each `load()` records its call and then waits for the gate.
   init(
@@ -59,6 +61,7 @@ actor RecordingFeedbinCredentialStore {
   func setLoadResult(_ result: Result<FeedbinCredentials?, KeychainError>) { loadResult = result }
   func configureAddFailure(_ failure: KeychainError?) { addFailure = failure }
   func configureRemoveFailure(_ failure: KeychainError?) { removeFailure = failure }
+  func holdAdd(until gate: AsyncGate) { addGate = gate }
 
   func load() async throws(KeychainError) -> FeedbinCredentials? {
     calls.append(.load)
@@ -66,8 +69,9 @@ actor RecordingFeedbinCredentialStore {
     return try loadResult.get()
   }
 
-  func add(_ credentials: FeedbinCredentials) throws(KeychainError) {
+  func add(_ credentials: FeedbinCredentials) async throws(KeychainError) {
     calls.append(.add(credentials))
+    if let addGate { await addGate.wait() }
     if let addFailure { throw addFailure }
   }
 

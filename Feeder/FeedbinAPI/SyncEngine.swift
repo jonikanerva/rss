@@ -28,6 +28,26 @@ nonisolated let pendingUnreadIDsUserDefaultsKey = "pendingUnreadIDsToSync"
 /// held them as unread. The launch writes them as read and removes the key.
 /// Start Over keeps this key. A switch to another Feedbin account clears it.
 nonisolated let unflushedReadIDsUserDefaultsKey = "unflushedReadIDs"
+/// The `SetupMarker` raw value. Start Over and a switch to another Feedbin
+/// account keep this key.
+nonisolated let setupMarkerUserDefaultsKey = "setupMarker"
+
+/// The setup state of the install. No sync and no classification starts
+/// before `complete`. A missing marker is not `pending`: the launch infers the
+/// marker of an install that has a stored account and no marker.
+nonisolated enum SetupMarker: String, Sendable {
+  case pending
+  case complete
+}
+
+/// What `SyncEngine` does when a verified or stored account has a setup that is
+/// not complete.
+nonisolated enum SetupCompletion: Sendable {
+  /// The engine rests in `.awaitingStart` until `completeSetup()`.
+  case waitsForStart
+  /// The engine completes the setup at once. The apps show no setup steps.
+  case atOnce
+}
 
 /// Maximum age for articles, in days. Nothing older is fetched or persisted,
 /// and an older row is purged.
@@ -113,10 +133,13 @@ nonisolated func categorizeSyncError(_ error: Error) -> SyncError {
 // MARK: - FeedbinAccountPhase
 
 /// `unused` belongs to a launch that never reads or saves credentials:
-/// headless and previews.
+/// headless and previews. `awaitingStart` holds a verified or stored account
+/// whose setup is not complete: it is not signed in, and no Feedbin request
+/// starts.
 nonisolated enum FeedbinAccountPhase: Equatable, Sendable {
   case checking
   case noAccount
+  case awaitingStart(username: String)
   case signedIn(username: String)
   case unreadable
   case unused
@@ -129,6 +152,14 @@ nonisolated enum FeedbinAccountPhase: Equatable, Sendable {
   var signedInUsername: String? {
     if case .signedIn(let username) = self { return username }
     return nil
+  }
+
+  /// The username of a stored account, also before the setup is complete.
+  var storedUsername: String? {
+    switch self {
+    case .signedIn(let username), .awaitingStart(let username): username
+    case .checking, .noAccount, .unreadable, .unused: nil
+    }
   }
 }
 
@@ -308,7 +339,16 @@ final class SyncEngine {
   // set the phase even when the view that started it goes away.
   private var accountRead: Task<Void, Never>?
   private var accountSave: Task<Bool, any Error>?
+  /// Nil in `.awaitingStart`, so every Feedbin request stops at its client
+  /// guard.
   private var client: (any FeedbinClientProtocol)?
+  /// The verified or stored client of `.awaitingStart`. Only
+  /// `completeSetup()` moves it to `client`.
+  private var pendingClient: (any FeedbinClientProtocol)?
+  let setupCompletion: SetupCompletion
+  /// The action of `attachSetupCompletion(_:)`.
+  @ObservationIgnored
+  private var onSetupComplete: @MainActor () -> Void = {}
   private(set) var writer: DataWriter?
   private var periodicSyncTask: Task<Void, Never>?
   /// The running `sync()` body. An account switch cancels it and waits for it.
@@ -405,6 +445,7 @@ final class SyncEngine {
     defaults: UserDefaults = AppDefaults.current,
     credentialStore: any FeedbinCredentialStore,
     account: FeedbinAccountPhase = .checking,
+    setupCompletion: SetupCompletion = .waitsForStart,
     makeClient: @escaping @MainActor (FeedbinCredentials) -> any FeedbinClientProtocol = {
       FeedbinClient(username: $0.username, password: $0.password)
     },
@@ -421,6 +462,7 @@ final class SyncEngine {
     self.sleep = sleep
     self.credentialStore = credentialStore
     self.account = account
+    self.setupCompletion = setupCompletion
     self.makeClient = makeClient
   }
 
@@ -523,6 +565,8 @@ final class SyncEngine {
     await read.value
   }
 
+  /// Writes the setup marker only after a successful Keychain read, and only
+  /// for a stored account.
   private func resolveAccount() async {
     account = .checking
     do {
@@ -530,8 +574,9 @@ final class SyncEngine {
         account = .noAccount
         return
       }
-      client = makeClient(credentials)
-      account = .signedIn(username: credentials.username)
+      let marker = setupMarker ?? inferredSetupMarker
+      if marker == .pending { setupMarker = .pending }
+      acceptAccount(username: credentials.username, client: makeClient(credentials), isSetupComplete: marker == .complete)
     } catch {
       account = .unreadable
     }
@@ -560,22 +605,26 @@ final class SyncEngine {
   private func replaceAccount(with credentials: FeedbinCredentials) async throws -> Bool {
     let candidate = makeClient(credentials)
     guard try await candidate.verifyCredentials() else { return false }
-    if case .signedIn(let previous) = account, previous != credentials.username {
+    if let previous = account.storedUsername, previous != credentials.username {
       try await resetPreviousAccount()
     }
     try await credentialStore.remove()
+    // Write `pending` before the add, so a stored account never has a missing
+    // marker that the next launch would infer. A failed add keeps the marker.
+    let marker = setupMarkerForSave
+    if marker == .pending { setupMarker = .pending }
     do {
       try await credentialStore.add(credentials)
     } catch {
       // The remove completed, so no account is stored.
       stopPeriodicSync()
       client = nil
+      pendingClient = nil
       account = .noAccount
       throw error
     }
     await credentialStore.removeLegacy()
-    client = candidate
-    account = .signedIn(username: credentials.username)
+    acceptAccount(username: credentials.username, client: candidate, isSetupComplete: marker == .complete)
     return true
   }
 
@@ -616,6 +665,71 @@ final class SyncEngine {
     lastPersistedPageVersion &+= 1
     for window in accountSwitchResetsByWindow.values { window.afterDelete() }
     logger.info("Account switch: the previous account's data and sync state are cleared")
+  }
+
+  // MARK: - Setup
+
+  /// Nil until the first write.
+  private var setupMarker: SetupMarker? {
+    get { defaults.string(forKey: setupMarkerUserDefaultsKey).flatMap(SetupMarker.init(rawValue:)) }
+    set { defaults.set(newValue?.rawValue, forKey: setupMarkerUserDefaultsKey) }
+  }
+
+  /// The marker of an install with a stored account and no marker. A
+  /// completed sync leaves `lastSyncDate` or the coverage cursor.
+  private var inferredSetupMarker: SetupMarker {
+    lastSyncDate != nil || entryCoverageCursor != nil ? .complete : .pending
+  }
+
+  /// A signed-in account has a complete setup. A save from `.unreadable` with
+  /// no marker infers the marker, as the launch does.
+  private var setupMarkerForSave: SetupMarker {
+    if account.isSignedIn { return .complete }
+    if let setupMarker { return setupMarker }
+    return account == .unreadable ? inferredSetupMarker : .pending
+  }
+
+  /// True when no setup gate applies: the marker is `complete`, or the launch
+  /// uses no account.
+  var isSetupComplete: Bool {
+    account == .unused || setupMarker == .complete
+  }
+
+  /// `action` runs at once when the setup is complete, and otherwise when the
+  /// marker becomes `complete`. A later attach replaces it.
+  func attachSetupCompletion(_ action: @escaping @MainActor () -> Void) {
+    onSetupComplete = action
+    if isSetupComplete { action() }
+  }
+
+  /// Writes `complete`, moves the pending client to `client`, and signs in.
+  /// Outside `.awaitingStart` it does nothing, so a second call is safe. It
+  /// starts no sync: the sign-in starts the session of each app.
+  func completeSetup() {
+    guard case .awaitingStart(let username) = account, let pendingClient else { return }
+    signIn(username: username, client: pendingClient)
+  }
+
+  private func acceptAccount(username: String, client: any FeedbinClientProtocol, isSetupComplete: Bool) {
+    guard isSetupComplete || setupCompletion == .atOnce else {
+      self.client = nil
+      pendingClient = client
+      account = .awaitingStart(username: username)
+      return
+    }
+    signIn(username: username, client: client)
+  }
+
+  /// The completion action runs before the phase changes, so the sign-in
+  /// observers find the classification hold released.
+  private func signIn(username: String, client: any FeedbinClientProtocol) {
+    if setupMarker != .complete {
+      setupMarker = .complete
+      onSetupComplete()
+    }
+    pendingClient = nil
+    self.client = client
+    account = .signedIn(username: username)
   }
 
   // MARK: - Read queue
@@ -946,7 +1060,10 @@ final class SyncEngine {
   var isPeriodicSyncActive: Bool { periodicSyncTask != nil }
 
   /// Start periodic background sync using structured concurrency.
+  /// Without a client, for example in `.awaitingStart`, it does nothing, so
+  /// `isPeriodicSyncActive` stays false.
   func startPeriodicSync(interval: TimeInterval = 300) {
+    guard client != nil else { return }
     stopPeriodicSync()
     periodicSyncTask = Task {
       await CredentialResidue.removeFromSharedCache()

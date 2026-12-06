@@ -24,7 +24,9 @@ struct AccountGate: View {
   @ViewBuilder
   private var content: some View {
     switch syncEngine.account {
-    case .checking:
+    // The production engine completes the setup at once, so it never rests in
+    // `.awaitingStart`.
+    case .checking, .awaitingStart:
       ProgressView()
     case .noAccount:
       NavigationStack {
