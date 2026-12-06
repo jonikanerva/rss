@@ -1406,4 +1406,9 @@ final class SyncEngine {
   /// True while the engine holds a client for `completeSetup()`. For tests
   /// only: production code must not branch on it.
   var hasPendingClient: Bool { pendingClient != nil }
+
+  /// Waits for the newest backfill task. For tests only.
+  func waitForBackfill() async {
+    await backfillTask?.value
+  }
 }

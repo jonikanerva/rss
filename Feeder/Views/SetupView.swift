@@ -54,8 +54,7 @@ struct SetupView: View {
   init(
     flow: SetupFlow,
     classificationSettings: ClassificationSettingsModel = ClassificationSettingsModel(),
-    readAppleIntelligenceAvailability: @escaping () -> Bool = ClassificationSettingsView
-      .systemAppleIntelligenceAvailability
+    readAppleIntelligenceAvailability: @escaping () -> Bool = AppleFMClassificationProvider.isSystemModelAvailable
   ) {
     _flow = State(initialValue: flow)
     _classification = State(
@@ -112,9 +111,9 @@ private struct SetupStepContent: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       VStack(alignment: .leading, spacing: 6) {
-        Text(title)
+        Text(step.title)
           .font(fontSettings.sectionHeader)
-        if let message {
+        if let message = step.message {
           Text(message)
             .font(fontSettings.body)
             .foregroundStyle(.secondary)
@@ -131,27 +130,6 @@ private struct SetupStepContent: View {
     }
     .navigationTitle(SetupWindow.title)
     .navigationBarBackButtonHidden()
-  }
-
-  private var title: String {
-    switch step {
-    case .account: "Welcome to Feeder"
-    case .classification: "Classification"
-    case .categories: "Categories"
-    case .sync: "Sync"
-    case .ready: "Ready"
-    }
-  }
-
-  private var message: String? {
-    switch step {
-    case .account: "Connect your Feedbin account."
-    case .classification:
-      "Feeder puts every article in exactly one of your categories. Choose what does the sorting."
-    case .categories: "Each article gets one category. Articles that fit none go to Uncategorized."
-    case .sync: nil
-    case .ready: nil
-    }
   }
 
   @ViewBuilder
@@ -228,18 +206,14 @@ private struct SetupSummaryPane: View {
       username: syncEngine.account.storedUsername ?? "", categoryCount: categories.count)
     Form {
       Section {
-        LabeledContent("Feedbin account", value: summary.account)
-        LabeledContent("Sorting", value: summary.provider)
-        LabeledContent("Categories", value: "\(summary.categoryCount)")
-        LabeledContent("Sync every", value: summary.syncInterval)
-        LabeledContent("Keep articles", value: summary.keepPeriod)
+        ForEach(summary.rows, id: \.label) { row in
+          LabeledContent(row.label, value: row.value)
+        }
       } footer: {
-        Text(
-          "Feeder will now download your articles and sort them into your categories. The newest article is always first."
-        )
-        .font(fontSettings.body)
-        .foregroundStyle(.secondary)
-        .fixedSize(horizontal: false, vertical: true)
+        Text(SetupCopy.readyFooter)
+          .font(fontSettings.body)
+          .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
       }
     }
     .formStyle(.grouped)
@@ -279,17 +253,17 @@ private struct SetupControls: View {
   private var primaryButton: some View {
     switch flow.step {
     case .ready:
-      Button("Start Reading") { flow.start() }
+      Button(SetupCopy.startTitle) { flow.start() }
         .disabled(!flow.canStart)
         .accessibilityIdentifier("setup.start")
     case .account where flow.needsSignIn:
-      Button("Continue") {
+      Button(SetupCopy.continueTitle) {
         Task { await flow.signIn(username: username, password: password) }
       }
       .disabled(username.isEmpty || password.isEmpty || flow.phase == .signingIn)
       .accessibilityIdentifier("setup.continue")
     default:
-      Button("Continue") { flow.continueToNextStep() }
+      Button(SetupCopy.continueTitle) { flow.continueToNextStep() }
         .disabled(!flow.canContinue)
         .accessibilityIdentifier("setup.continue")
     }

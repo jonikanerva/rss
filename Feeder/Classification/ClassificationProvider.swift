@@ -191,6 +191,11 @@ nonisolated struct AppleFMClassificationProvider: ClassificationProvider {
     }
   }
 
+  /// Reads the availability of the system model now.
+  static func isSystemModelAvailable() -> Bool {
+    abortReason(for: SystemLanguageModel.default.availability) == nil
+  }
+
   /// The model counts the context size and the tokens only while it is
   /// available, so an unavailable model skips the check and the availability
   /// gate of the runner reports it.
