@@ -23,50 +23,152 @@ enum SyncStatusDisplay: Equatable {
       totalToFetch: syncEngine.totalToFetch, lastError: syncEngine.lastError,
       lastSyncDate: syncEngine.lastSyncDate)
   }
+}
 
-  /// The one-line text of the bottom bar.
-  var statusText: String {
+/// What the status line below the navigation title shows. The cases are in
+/// priority order: the first case that matches wins.
+enum StatusLine: Equatable {
+  /// A running sync. A total of zero means that no count is known yet.
+  case syncing(fetched: Int, total: Int)
+  case categorizing(classified: Int, total: Int)
+  case syncFailed(SyncError)
+  /// A classification stop of any reason. The rows at the top of the scope
+  /// list name the reason.
+  case categorizingPaused
+  case updated(Date)
+  case notSynced
+
+  /// A classification drain shows only while it reports a count.
+  static func of(
+    sync: SyncStatusDisplay, isClassifying: Bool, classifiedCount: Int, totalToClassify: Int,
+    isClassificationStopped: Bool
+  ) -> StatusLine {
+    if case .syncing(let fetched, let total) = sync { return .syncing(fetched: fetched, total: total) }
+    if isClassifying, totalToClassify > 0 { return .categorizing(classified: classifiedCount, total: totalToClassify) }
+    if case .failed(let error) = sync { return .syncFailed(error) }
+    if isClassificationStopped { return .categorizingPaused }
+    if case .synced(let date) = sync { return .updated(date) }
+    return .notSynced
+  }
+
+  static func of(_ syncEngine: SyncEngine, _ classificationEngine: ClassificationEngine) -> StatusLine {
+    of(
+      sync: .of(syncEngine), isClassifying: classificationEngine.isClassifying,
+      classifiedCount: classificationEngine.classifiedCount, totalToClassify: classificationEngine.totalToClassify,
+      isClassificationStopped: classificationEngine.lastAbort != nil)
+  }
+
+  /// The text of the line. `now`, `calendar`, `timeZone`, and `locale` decide
+  /// only the wording of the last update.
+  func text(now: Date, calendar: Calendar, timeZone: TimeZone, locale: Locale) -> String {
+    let count = { (value: Int) in value.formatted(.number.locale(locale)) }
     switch self {
     case .syncing(let fetched, let total):
-      total > 0 ? "Fetching \(fetched) of \(total)" : "Syncing"
-    case .failed(let error):
-      error.isAuthFailure ? "Sign in expired" : error.isNetworkError ? "Offline" : "Sync failed"
-    case .synced(let date):
-      "Updated \(date.formatted(date: .omitted, time: .shortened))"
+      return total > 0 ? "Fetching \(count(fetched)) of \(count(total))" : "Syncing"
+    case .categorizing(let classified, let total):
+      return "Categorizing \(count(classified)) of \(count(total))"
+    case .syncFailed(let error):
+      return error.isAuthFailure ? "Sign in expired" : error.isNetworkError ? "Offline" : "Sync failed"
+    case .categorizingPaused:
+      return "Categorizing paused"
+    case .updated(let date):
+      return updatedStatusText(for: date, now: now, calendar: calendar, timeZone: timeZone, locale: locale)
     case .notSynced:
-      "Not synced yet"
+      return "Not synced yet"
     }
   }
 }
 
-/// The text of the classification progress, or nil while no drain reports a
-/// count.
-nonisolated func categorizingStatusText(isClassifying: Bool, classifiedCount: Int, totalToClassify: Int) -> String? {
-  guard isClassifying, totalToClassify > 0 else { return nil }
-  return "Categorizing \(classifiedCount) of \(totalToClassify)"
+/// "Updated 9:41" for today, "Updated yesterday 9:41", and "Updated 3 Dec
+/// 9:41" for an earlier day, seen from `now` in `calendar` with `timeZone`.
+/// `locale` sets the clock format and the order of day and month.
+nonisolated func updatedStatusText(
+  for date: Date, now: Date, calendar: Calendar, timeZone: TimeZone, locale: Locale
+) -> String {
+  var calendar = calendar
+  calendar.timeZone = timeZone
+  let style = Date.FormatStyle(locale: locale, calendar: calendar, timeZone: timeZone)
+  let time = date.formatted(style.hour().minute())
+  switch relativeDay(of: date, now: now, calendar: calendar) {
+  case .today: return "Updated \(time)"
+  case .yesterday: return "Updated yesterday \(time)"
+  case nil: return "Updated \(date.formatted(style.day().month(.abbreviated))) \(time)"
+  }
 }
 
-/// The sync state in the bottom bar of the scope list, and below it the
-/// classification progress while a drain runs.
-struct SyncStatusLabel: View {
+/// The status line in the large title area and in the inline title of a
+/// screen. Each placement shows only in its own title mode.
+struct StatusSubtitleToolbar: ToolbarContent {
+  var body: some ToolbarContent {
+    ToolbarItem(placement: .largeSubtitle) {
+      StatusSubtitle()
+        .font(.subheadline)
+    }
+    ToolbarItem(placement: .subtitle) {
+      StatusSubtitle()
+        .font(.caption)
+    }
+  }
+}
+
+/// The text of `StatusLine`. Only this view reads the engines, so a progress
+/// report redraws this text and not the list below the title. The text
+/// changes without animation.
+private struct StatusSubtitle: View {
   @Environment(SyncEngine.self)
   private var syncEngine
   @Environment(ClassificationEngine.self)
   private var classificationEngine
+  @Environment(\.calendar)
+  private var calendar
+  @Environment(\.timeZone)
+  private var timeZone
+  @Environment(\.locale)
+  private var locale
+  @State
+  private var text = ""
 
   var body: some View {
-    VStack(spacing: 0) {
-      Text(SyncStatusDisplay.of(syncEngine).statusText)
-      if let categorizing = categorizingStatusText(
-        isClassifying: classificationEngine.isClassifying, classifiedCount: classificationEngine.classifiedCount,
-        totalToClassify: classificationEngine.totalToClassify)
-      {
-        Text(categorizing)
+    let input = StatusLineInput(
+      line: .of(syncEngine, classificationEngine), calendar: calendar, timeZone: timeZone, locale: locale)
+    Text(text)
+      .foregroundStyle(.secondary)
+      .lineLimit(1)
+      .onChange(of: input, initial: true) { _, input in
+        text = input.text(now: .now)
       }
+      .task(id: input) {
+        await refreshAtEachDayStart(input)
+      }
+  }
+
+  /// "Updated" names the day relative to today, so the text changes when a
+  /// new day starts in the time zone of the device.
+  private func refreshAtEachDayStart(_ input: StatusLineInput) async {
+    guard case .updated = input.line else { return }
+    var calendar = input.calendar
+    calendar.timeZone = input.timeZone
+    while let dayStart = calendar.dateInterval(of: .day, for: .now)?.end {
+      do {
+        try await Task.sleep(for: .seconds(max(dayStart.timeIntervalSinceNow, 1)))
+      } catch {
+        return
+      }
+      text = input.text(now: .now)
     }
-    .font(.caption)
-    .foregroundStyle(.secondary)
-    .lineLimit(1)
+  }
+}
+
+/// Every input of the status text, so a change of any of them sets the text
+/// again.
+private struct StatusLineInput: Equatable {
+  let line: StatusLine
+  let calendar: Calendar
+  let timeZone: TimeZone
+  let locale: Locale
+
+  func text(now: Date) -> String {
+    line.text(now: now, calendar: calendar, timeZone: timeZone, locale: locale)
   }
 }
 

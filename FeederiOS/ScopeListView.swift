@@ -58,9 +58,7 @@ struct ScopeListView: View {
       ToolbarItem(placement: .primaryAction) {
         Button("Settings", systemImage: "gearshape", action: onShowSettings)
       }
-      ToolbarItem(placement: .status) {
-        SyncStatusLabel()
-      }
+      StatusSubtitleToolbar()
     }
   }
 
@@ -138,9 +136,9 @@ private func syncingEngine(fetched: Int = 0, total: Int = 0) -> SyncEngine {
 }
 
 @MainActor
-private func syncedEngine() -> SyncEngine {
+private func syncedEngine(daysAgo: Int = 0) -> SyncEngine {
   let engine = SyncEngine.preview()
-  engine.applyPreviewState(lastSyncDate: .now)
+  engine.applyPreviewState(lastSyncDate: .now.addingTimeInterval(-Double(daysAgo) * 86_400))
   return engine
 }
 
@@ -197,4 +195,32 @@ private func syncedEngine() -> SyncEngine {
 #Preview("Scopes - Sign In Expired, Largest Text") {
   scopeListPreview(syncEngine: failedSyncEngine(.authFailed("Invalid Feedbin credentials")))
     .dynamicTypeSize(.accessibility5)
+}
+
+#Preview("Scopes - Updated Yesterday") {
+  scopeListPreview(syncEngine: syncedEngine(daysAgo: 1))
+}
+
+#Preview("Scopes - Updated Earlier") {
+  scopeListPreview(syncEngine: syncedEngine(daysAgo: 5))
+}
+
+#Preview("Scopes - Fetching, Largest Text") {
+  scopeListPreview(syncEngine: syncingEngine(fetched: 99_999, total: 100_000))
+    .dynamicTypeSize(.accessibility5)
+}
+
+#Preview("Scopes - Updated Yesterday, Largest Text") {
+  scopeListPreview(syncEngine: syncedEngine(daysAgo: 1))
+    .dynamicTypeSize(.accessibility5)
+}
+
+#Preview("Scopes - Categorizing, Dark") {
+  scopeListPreview(syncEngine: syncedEngine(), classification: classificationEngine(classified: 120))
+    .preferredColorScheme(.dark)
+}
+
+#Preview("Scopes - Categorizing Paused, Dark") {
+  scopeListPreview(syncEngine: syncedEngine(), classification: classificationEngine(abort: .offline))
+    .preferredColorScheme(.dark)
 }
