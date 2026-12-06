@@ -239,7 +239,7 @@ struct SignInSheet: View {
 
   var body: some View {
     NavigationStack {
-      SignInView(title: "Feedbin Account", username: syncEngine.account.signedInUsername ?? "") {
+      SignInView(title: "Feedbin Account", username: syncEngine.account.storedUsername ?? "") {
         isPresented = false
         session.requestSync()
       }

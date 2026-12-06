@@ -55,11 +55,6 @@ struct LaunchGateTests {
     let engine = AppLaunch.makeSyncEngine(environment: [:])
     #expect(engine.credentialStore is KeychainFeedbinCredentialStore)
     #expect(engine.account == .checking)
-    #if os(macOS)
-      #expect(engine.setupCompletion == .waitsForStart)
-    #else
-      #expect(engine.setupCompletion == .atOnce)
-    #endif
   }
 
   // MARK: - Setup hold of the classification engine

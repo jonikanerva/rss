@@ -6,9 +6,10 @@ import Testing
 
 // MARK: - Window route
 
-/// Pins which Mac window owns each account phase. No test here may call a
-/// `SecItem…` function, read `UserDefaults.standard`, or start a periodic
-/// sync: the Mac test host shares the owner's app container.
+/// Pins which Mac window owns each account phase, and which variant the
+/// settings panes use. No test here may call a `SecItem…` function, read
+/// `UserDefaults.standard`, or start a periodic sync: the Mac test host shares
+/// the owner's app container.
 @Suite("Setup window route")
 struct SetupWindowRouteTests {
   @Test(arguments: [
@@ -38,8 +39,21 @@ struct SetupWindowRouteTests {
     (.unreadable, .settings),
     (.unused, .settings),
   ])
-  func settingsWindowHidesWorkControlsDuringTheSetup(phase: FeedbinAccountPhase, variant: SettingsPaneVariant) {
-    #expect(SettingsPaneVariant(phase: phase) == variant)
+  func settingsPanesHideWorkControlsDuringTheSetup(phase: FeedbinAccountPhase, variant: SettingsPaneVariant) {
+    #expect(SettingsPaneVariant(phase: phase, isSetupComplete: false) == variant)
+  }
+
+  /// A completed setup with no account shows the settings variant. A stored
+  /// account that waits for the start cannot have a complete marker.
+  @Test(arguments: [
+    (FeedbinAccountPhase.noAccount, SettingsPaneVariant.settings),
+    (.checking, .settings),
+    (.signedIn(username: "reader@example.com"), .settings),
+    (.unreadable, .settings),
+    (.unused, .settings),
+  ])
+  func completedSetupShowsTheSettingsVariant(phase: FeedbinAccountPhase, variant: SettingsPaneVariant) {
+    #expect(SettingsPaneVariant(phase: phase, isSetupComplete: true) == variant)
   }
 
   @Test
@@ -70,7 +84,7 @@ struct SetupFlowTests {
     store: any FeedbinCredentialStore = MemoryFeedbinCredentialStore(), client: FakeFeedbinClient = FakeFeedbinClient()
   ) -> SyncEngine {
     SyncEngine(
-      defaults: defaults, credentialStore: store, setupCompletion: .waitsForStart,
+      defaults: defaults, credentialStore: store,
       makeClient: RecordingClientFactory { _ in client }.make)
   }
 
@@ -160,6 +174,7 @@ struct SetupFlowTests {
     classification.stopContinuousClassification()
     classification.startContinuousClassification(writer: store.writer)
     engine.changeArticleKeepDays(to: 30)
+    await engine.waitForBackfill()
     await engine.sync()
     await classification.classifyUnclassified(writer: store.writer)
     #expect(engine.refreshReadState() == nil)
@@ -236,6 +251,25 @@ struct SetupFlowTests {
   // MARK: A completed setup with no account
 
   @Test
+  func completedInstallWithoutAnAccountUsesTheSettingsVariant() async {
+    defaults.set(SetupMarker.complete.rawValue, forKey: setupMarkerUserDefaultsKey)
+    let engine = makeEngine()
+    await engine.loadAccountAtLaunch()
+
+    #expect(engine.account == .noAccount)
+    #expect(SettingsPaneVariant(phase: engine.account, isSetupComplete: engine.isSetupComplete) == .settings)
+  }
+
+  @Test
+  func newInstallWithoutAnAccountUsesTheSetupVariant() async {
+    let engine = makeEngine()
+    await engine.loadAccountAtLaunch()
+
+    #expect(engine.account == .noAccount)
+    #expect(SettingsPaneVariant(phase: engine.account, isSetupComplete: engine.isSetupComplete) == .setup)
+  }
+
+  @Test
   func completedInstallWithoutAnAccountGoesFromTheAccountStepToReading() async {
     defaults.set(SetupMarker.complete.rawValue, forKey: setupMarkerUserDefaultsKey)
     let engine = makeEngine()
@@ -274,7 +308,7 @@ struct SetupFlowTests {
     let rejecting = FakeFeedbinClient()
     await rejecting.setVerifyResult(.success(false))
     let engine = SyncEngine(
-      defaults: defaults, credentialStore: MemoryFeedbinCredentialStore(), setupCompletion: .waitsForStart,
+      defaults: defaults, credentialStore: MemoryFeedbinCredentialStore(),
       makeClient: RecordingClientFactory { $0 == Self.stored ? FakeFeedbinClient() : rejecting }.make)
     await engine.loadAccountAtLaunch()
     let flow = SetupFlow(syncEngine: engine)

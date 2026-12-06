@@ -12,7 +12,10 @@ struct SettingsView: View {
   private var selectedPane: SettingsPane = .default
 
   var body: some View {
-    let variant = SettingsPaneVariant(phase: syncEngine.account)
+    // The setup marker is not observed. It becomes `complete` only together
+    // with a change of the account phase, and the read of `account` renders
+    // the panes again.
+    let variant = SettingsPaneVariant(phase: syncEngine.account, isSetupComplete: syncEngine.isSetupComplete)
     TabView(selection: $selectedPane) {
       Tab("Account", systemImage: "person.crop.circle", value: .account) {
         FeedbinAccountPane(variant: variant)

@@ -241,10 +241,31 @@ struct ForegroundSessionTests {
 
   // MARK: - Setup gate
 
+  private func makeSetupSession(
+    engine: SyncEngine, classification: ClassificationEngine, periodicSync: RecordingPeriodicSync, submits: StartMarker
+  ) -> ForegroundSession {
+    ForegroundSession(
+      syncEngine: engine, classificationEngine: classification, periodicSync: periodicSync.control,
+      backgroundRefreshSchedule: BackgroundRefreshSchedule {
+        submits.mark()
+        return Task {}
+      })
+  }
+
+  /// The classification engine starts with the setup hold, as at a production
+  /// launch, and the bootstrap wiring releases it.
+  private func makeHeldClassification(for engine: SyncEngine) -> ClassificationEngine {
+    let clock = classificationClock
+    let classification = ClassificationEngine(
+      providerFactoryOverride: { FakeClassificationProvider() }, sleep: { try await clock.sleep($0) },
+      holds: [.setupIncomplete])
+    engine.attachSetupCompletion { classification.setupCompleted() }
+    return classification
+  }
+
   /// The engine reaches `.awaitingStart` through the launch read of a stored
-  /// account with no setup marker and no sync evidence. The classification
-  /// engine starts with the setup hold, and the bootstrap wiring releases it.
-  @Test("A scene in awaitingStart starts nothing, and the start begins the sync and the drain once")
+  /// account with no setup marker and no sync evidence.
+  @Test("A scene in awaitingStart starts nothing, keeps the step in the background, and Start Reading begins the work once")
   func awaitingStartStartsNothingUntilTheSetupCompletes() async throws {
     let client = FakeFeedbinClient()
     let writer = try await DataWriterTestSupport.makeWriter()
@@ -255,42 +276,72 @@ struct ForegroundSessionTests {
         credentials: FeedbinCredentials(username: "reader@example.com", password: "secret")),
       makeClient: { _ in client }, sleep: { try await timer.sleep($0) })
     engine.attachWriter(writer)
-    let clock = classificationClock
-    let classification = ClassificationEngine(
-      providerFactoryOverride: { FakeClassificationProvider() }, sleep: { try await clock.sleep($0) },
-      holds: [.setupIncomplete])
-    engine.attachSetupCompletion { classification.setupCompleted() }
+    let classification = makeHeldClassification(for: engine)
     let submits = StartMarker()
     let periodicSync = RecordingPeriodicSync()
-    let session = ForegroundSession(
-      syncEngine: engine, classificationEngine: classification, periodicSync: periodicSync.control,
-      backgroundRefreshSchedule: BackgroundRefreshSchedule {
-        submits.mark()
-        return Task {}
-      })
+    let session = makeSetupSession(
+      engine: engine, classification: classification, periodicSync: periodicSync, submits: submits)
     await engine.loadAccountAtLaunch()
     try #require(engine.account == .awaitingStart(username: "reader@example.com"))
+    let flow = SetupFlow(syncEngine: engine)
+    #expect(flow.step == .classification)
 
     session.sceneChanged(to: .active)
     session.signInChanged()
     await session.refreshReadState()
+    flow.continueToNextStep()
     #expect(periodicSync.startCount == 0)
     #expect(session.sessionStartCount == 0)
     #expect(classification.currentClassificationTaskID == nil)
     session.sceneChanged(to: .background)
     #expect(submits.marks == 0)
     session.sceneChanged(to: .active)
+    #expect(flow.step == .categories)
+    #expect(engine.account == .awaitingStart(username: "reader@example.com"))
+    #expect(periodicSync.startCount == 0)
     #expect(await client.unreadIDsCallCount == 0)
     #expect(await client.fetchSubscriptionsCallCount == 0)
 
-    engine.completeSetup()
+    while flow.step != .ready { flow.continueToNextStep() }
+    flow.start()
     session.signInChanged()
     session.signInChanged()
 
+    #expect(engine.account == .signedIn(username: "reader@example.com"))
     #expect(periodicSync.startCount == 1)
     #expect(session.sessionStartCount == 1)
     #expect(classification.currentClassificationTaskID != nil)
     session.sceneChanged(to: .background)
     #expect(submits.marks == 1)
+  }
+
+  @Test("A scene with no account starts nothing and submits no background refresh")
+  func noAccountStartsNothing() async throws {
+    let client = FakeFeedbinClient()
+    let writer = try await DataWriterTestSupport.makeWriter()
+    let engine = SyncEngine(
+      defaults: isolatedDefaults.defaults, credentialStore: MemoryFeedbinCredentialStore(),
+      makeClient: { _ in client })
+    engine.attachWriter(writer)
+    let classification = makeHeldClassification(for: engine)
+    let submits = StartMarker()
+    let periodicSync = RecordingPeriodicSync()
+    let session = makeSetupSession(
+      engine: engine, classification: classification, periodicSync: periodicSync, submits: submits)
+    await engine.loadAccountAtLaunch()
+    try #require(engine.account == .noAccount)
+
+    session.sceneChanged(to: .active)
+    session.signInChanged()
+    await session.refreshReadState()
+    session.sceneChanged(to: .background)
+    session.sceneChanged(to: .active)
+    session.sceneChanged(to: .background)
+
+    #expect(periodicSync.startCount == 0)
+    #expect(session.sessionStartCount == 0)
+    #expect(classification.currentClassificationTaskID == nil)
+    #expect(submits.marks == 0)
+    #expect(await client.unreadIDsCallCount == 0)
   }
 }

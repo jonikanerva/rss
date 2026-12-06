@@ -31,11 +31,9 @@ struct SetupGateTests {
 
   private func makeEngine(
     store: any FeedbinCredentialStore, account: FeedbinAccountPhase = .checking,
-    setupCompletion: SetupCompletion = .waitsForStart, factory: RecordingClientFactory = RecordingClientFactory()
+    factory: RecordingClientFactory = RecordingClientFactory()
   ) -> SyncEngine {
-    SyncEngine(
-      defaults: defaults, credentialStore: store, account: account, setupCompletion: setupCompletion,
-      makeClient: factory.make)
+    SyncEngine(defaults: defaults, credentialStore: store, account: account, makeClient: factory.make)
   }
 
   private func save(_ credentials: FeedbinCredentials, with engine: SyncEngine) async throws -> Bool {
@@ -412,37 +410,6 @@ struct SetupGateTests {
     defaults.set(SetupMarker.complete.rawValue, forKey: setupMarkerUserDefaultsKey)
     let engine = makeEngine(
       store: MemoryFeedbinCredentialStore(credentials: Self.stored), account: .signedIn(username: Self.stored.username))
-
-    #expect(try await save(Self.next, with: engine))
-
-    #expect(engine.account == .signedIn(username: Self.next.username))
-    #expect(marker == SetupMarker.complete.rawValue)
-  }
-
-  // MARK: Complete at once
-
-  @Test
-  func atOnceLaunchCompletesThePendingSetup() async {
-    let client = FakeFeedbinClient()
-    let engine = makeEngine(
-      store: MemoryFeedbinCredentialStore(credentials: Self.stored), setupCompletion: .atOnce,
-      factory: RecordingClientFactory { _ in client })
-    let completions = StartMarker()
-    engine.attachSetupCompletion { completions.mark() }
-    #expect(completions.marks == 0)
-
-    await engine.loadAccountAtLaunch()
-
-    #expect(engine.account == .signedIn(username: Self.stored.username))
-    #expect(marker == SetupMarker.complete.rawValue)
-    #expect(completions.marks == 1)
-    await pushReadState(through: engine)
-    #expect(await client.deleteUnreadEntriesCallLog == [[42]])
-  }
-
-  @Test
-  func atOnceSaveFromNoAccountSignsIn() async throws {
-    let engine = makeEngine(store: MemoryFeedbinCredentialStore(), account: .noAccount, setupCompletion: .atOnce)
 
     #expect(try await save(Self.next, with: engine))
 

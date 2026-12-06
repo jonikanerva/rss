@@ -1,4 +1,3 @@
-import FoundationModels
 import SwiftData
 import SwiftUI
 
@@ -20,14 +19,10 @@ struct ClassificationSettingsView: View {
   private let variant: SettingsPaneVariant
   private let readAppleIntelligenceAvailability: () -> Bool
 
-  static let systemAppleIntelligenceAvailability: () -> Bool = {
-    AppleFMClassificationProvider.abortReason(for: SystemLanguageModel.default.availability) == nil
-  }
-
   init(
     settings: ClassificationSettingsModel = ClassificationSettingsModel(),
     variant: SettingsPaneVariant = .settings,
-    readAppleIntelligenceAvailability: @escaping () -> Bool = systemAppleIntelligenceAvailability
+    readAppleIntelligenceAvailability: @escaping () -> Bool = AppleFMClassificationProvider.isSystemModelAvailable
   ) {
     _settings = State(initialValue: settings)
     self.variant = variant
@@ -48,12 +43,9 @@ struct ClassificationSettingsView: View {
         .labelsHidden()
         Text(settings.provider.subtitle).font(fontSettings.caption).foregroundStyle(.secondary)
         if variant == .setup, settings.provider == .appleFM, !isAppleIntelligenceAvailable {
-          Label(
-            "Apple Intelligence is not available. Turn it on in System Settings, or choose another provider. You can continue now.",
-            systemImage: "info.circle"
-          )
-          .font(fontSettings.caption)
-          .foregroundStyle(.secondary)
+          Label(SetupCopy.appleIntelligenceUnavailable, systemImage: "info.circle")
+            .font(fontSettings.caption)
+            .foregroundStyle(.secondary)
         }
       }
       if settings.provider == .vercel {

@@ -34,6 +34,63 @@ nonisolated enum SetupStep: Int, CaseIterable, Comparable, Hashable, Sendable {
 
   var next: Self? { Self(rawValue: rawValue + 1) }
   var previous: Self? { Self(rawValue: rawValue - 1) }
+
+  var title: String {
+    switch self {
+    case .account: "Welcome to Feeder"
+    case .classification: "Classification"
+    case .categories: "Categories"
+    case .sync: "Sync"
+    case .ready: "Ready"
+    }
+  }
+
+  var message: String? {
+    switch self {
+    case .account: "Connect your Feedbin account."
+    case .classification:
+      "Feeder puts every article in exactly one of your categories. Choose what does the sorting."
+    case .categories: "Each article gets one category. Articles that fit none go to Uncategorized."
+    case .sync, .ready: nil
+    }
+  }
+}
+
+/// The copy that both apps show during the setup.
+nonisolated enum SetupCopy {
+  static let continueTitle = "Continue"
+  static let startTitle = "Start Reading"
+
+  #if os(macOS)
+    static let appleIntelligenceUnavailable =
+      "Apple Intelligence is not available. Turn it on in System Settings, or choose another provider. You can continue now."
+  #else
+    static let appleIntelligenceUnavailable =
+      "Apple Intelligence is not available. Turn it on in Settings, or choose another provider. You can continue now."
+  #endif
+
+  static let readyFooter =
+    "Feeder will now download your articles and sort them into your categories. The newest article is always first."
+}
+
+// MARK: - Settings variant
+
+/// The context of a settings pane. The setup variant hides every control that
+/// starts or reports work: no work starts before the setup is complete.
+nonisolated enum SettingsPaneVariant: Sendable {
+  case settings
+  case setup
+
+  /// A stored account that waits for the start, and an install with no account
+  /// whose setup is not complete, use the setup variant. A completed setup with
+  /// no account uses the settings variant.
+  init(phase: FeedbinAccountPhase, isSetupComplete: Bool) {
+    switch phase {
+    case .awaitingStart: self = .setup
+    case .noAccount: self = isSetupComplete ? .settings : .setup
+    case .checking, .signedIn, .unreadable, .unused: self = .settings
+    }
+  }
 }
 
 /// The phase of the setup flow. The sign-in phases belong to the account step.
@@ -70,11 +127,22 @@ nonisolated struct SetupSummary: Equatable, Sendable {
     syncInterval = SyncSchedule.intervalName(SyncSchedule.interval(in: defaults))
     keepPeriod = SyncSchedule.keepDaysName(storedArticleKeepDays(in: defaults))
   }
+
+  /// The label and the value of each row, in display order.
+  var rows: [(label: String, value: String)] {
+    [
+      ("Feedbin account", account),
+      ("Sorting", provider),
+      ("Categories", "\(categoryCount)"),
+      ("Sync every", syncInterval),
+      ("Keep articles", keepPeriod),
+    ]
+  }
 }
 
 // MARK: - Flow
 
-/// Owns the step of the Set Up Feeder window. The step is view state: only
+/// Owns the step of the setup flow on both apps. The step is view state: only
 /// the setup marker and the values that each pane saves persist. No step
 /// starts a sync or a classification task; only `start()` completes the setup.
 @MainActor
@@ -116,8 +184,8 @@ final class SetupFlow {
     }
   }
 
-  /// False while a save from the Settings window runs, because
-  /// `SyncEngine.completeSetup()` then does nothing.
+  /// False while an account save runs, because `SyncEngine.completeSetup()`
+  /// then does nothing.
   var canStart: Bool { step == .ready && isAwaitingStart && !syncEngine.isSavingAccount }
 
   private var isAwaitingStart: Bool {
@@ -144,8 +212,8 @@ final class SetupFlow {
   }
 
   /// Verifies and stores the account. A pending setup continues to the
-  /// classification step. A completed setup signs in at once, and the window
-  /// route moves to the main window.
+  /// classification step. A completed setup signs in at once, and the app
+  /// shows the articles.
   func signIn(username: String, password: String) async {
     guard step == .account, needsSignIn, phase != .signingIn else { return }
     phase = .signingIn
@@ -159,16 +227,16 @@ final class SetupFlow {
     phase = .step(isAwaitingStart ? .classification : .account)
   }
 
-  /// Completes the setup. The sign-in observers of the main window then start
-  /// the sync and the classification once.
+  /// Completes the setup. The sign-in observers of each app then start the
+  /// sync and the classification once.
   func start() {
     guard canStart else { return }
     syncEngine.completeSetup()
   }
 
   /// A failed Keychain add removes the stored account, so the flow returns to
-  /// the account step. An account that the Settings window stores after a
-  /// failed sign-in clears the failure, so Continue works.
+  /// the account step. An account that another editor stores after a failed
+  /// sign-in clears the failure, so Continue works.
   func accountChanged() {
     if needsSignIn {
       guard step != .account else { return }

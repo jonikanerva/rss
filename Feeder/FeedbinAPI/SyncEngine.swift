@@ -40,16 +40,6 @@ nonisolated enum SetupMarker: String, Sendable {
   case complete
 }
 
-/// What `SyncEngine` does when a verified or stored account has a setup that is
-/// not complete.
-nonisolated enum SetupCompletion: Sendable {
-  /// The engine rests in `.awaitingStart` until `completeSetup()`.
-  case waitsForStart
-  /// The engine completes the setup at once, for an app that shows no setup
-  /// steps.
-  case atOnce
-}
-
 /// Maximum age for articles, in days. Nothing older is fetched or persisted,
 /// and an older row is purged.
 nonisolated var articleKeepDays: Int {
@@ -346,7 +336,6 @@ final class SyncEngine {
   /// The verified or stored client of `.awaitingStart`. Only
   /// `completeSetup()` moves it to `client`.
   private var pendingClient: (any FeedbinClientProtocol)?
-  let setupCompletion: SetupCompletion
   /// The action of `attachSetupCompletion(_:)`.
   @ObservationIgnored
   private var onSetupComplete: @MainActor () -> Void = {}
@@ -446,7 +435,6 @@ final class SyncEngine {
     defaults: UserDefaults = AppDefaults.current,
     credentialStore: any FeedbinCredentialStore,
     account: FeedbinAccountPhase = .checking,
-    setupCompletion: SetupCompletion = .waitsForStart,
     makeClient: @escaping @MainActor (FeedbinCredentials) -> any FeedbinClientProtocol = {
       FeedbinClient(username: $0.username, password: $0.password)
     },
@@ -463,7 +451,6 @@ final class SyncEngine {
     self.sleep = sleep
     self.credentialStore = credentialStore
     self.account = account
-    self.setupCompletion = setupCompletion
     self.makeClient = makeClient
   }
 
@@ -716,8 +703,10 @@ final class SyncEngine {
   /// True while `saveAccount(username:password:)` runs.
   var isSavingAccount: Bool { accountSave != nil }
 
+  /// An account whose setup is not complete waits in `.awaitingStart` until
+  /// `completeSetup()`.
   private func acceptAccount(username: String, client: any FeedbinClientProtocol, isSetupComplete: Bool) {
-    guard isSetupComplete || setupCompletion == .atOnce else {
+    guard isSetupComplete else {
       self.client = nil
       pendingClient = client
       account = .awaitingStart(username: username)
@@ -1406,4 +1395,9 @@ final class SyncEngine {
   /// True while the engine holds a client for `completeSetup()`. For tests
   /// only: production code must not branch on it.
   var hasPendingClient: Bool { pendingClient != nil }
+
+  /// Waits for the newest backfill task. For tests only.
+  func waitForBackfill() async {
+    await backfillTask?.value
+  }
 }
