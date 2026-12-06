@@ -1,8 +1,9 @@
 import SwiftData
 import SwiftUI
 
-/// Shows the screen of the Feedbin account phase of this device. A failed
-/// Keychain read shows the unreadable state, never the sign-in form. The
+/// Shows the screen of the Feedbin account phase of this device. No account,
+/// and a stored account that waits for the start, show the setup steps. A
+/// failed Keychain read shows the unreadable state, never the setup. The
 /// reading stack shows for a signed-in account, and for a launch that uses no
 /// account, such as the headless test host.
 struct AccountGate: View {
@@ -24,14 +25,12 @@ struct AccountGate: View {
   @ViewBuilder
   private var content: some View {
     switch syncEngine.account {
-    // The production engine completes the setup at once, so it never rests in
-    // `.awaitingStart`.
-    case .checking, .awaitingStart:
+    case .checking:
       ProgressView()
-    case .noAccount:
-      NavigationStack {
-        SignInView()
-      }
+    // One case, so the sign-in keeps the setup steps and their stack. The
+    // flow reads its first step after the launch read ends.
+    case .noAccount, .awaitingStart:
+      SetupScreen(flow: SetupFlow(syncEngine: syncEngine))
     case .unreadable:
       AccountUnreadableScreen()
     case .signedIn, .unused:
@@ -96,7 +95,7 @@ private struct AccountGatePreviewHost: View {
 }
 
 // The memory credential store answers at once, so the checking state turns
-// into the sign-in form.
+// into the setup steps.
 #Preview("Account - Checking, Then No Account") {
   AccountGatePreviewHost()
 }

@@ -5,7 +5,7 @@ import SwiftUI
 /// the Mac Settings. Edit mode reorders the folders, and the categories inside
 /// each folder. A tap opens the editor of a folder or a category. The system
 /// category has no editor and keeps its place. Reclassify All runs the
-/// classification again for every article.
+/// classification again for every article; the setup variant hides it.
 struct TaxonomyScreen: View {
   /// The editor that shows in a sheet.
   enum Editor: Identifiable {
@@ -51,8 +51,10 @@ struct TaxonomyScreen: View {
   /// another runs is refused, because its order comes from a stale snapshot.
   @State
   private var operation: TaxonomyOperation
+  private let variant: SettingsPaneVariant
 
-  init(operation: TaxonomyOperation = TaxonomyOperation()) {
+  init(variant: SettingsPaneVariant = .settings, operation: TaxonomyOperation = TaxonomyOperation()) {
+    self.variant = variant
     _operation = State(initialValue: operation)
   }
 
@@ -136,7 +138,9 @@ struct TaxonomyScreen: View {
           if !folders.isEmpty { Text("No Folder") }
         }
       }
-      reclassifySection
+      if variant == .settings {
+        reclassifySection
+      }
     }
   }
 
@@ -256,15 +260,15 @@ private struct TaxonomyCategoryRow: View {
 
 @MainActor
 private func taxonomyPreview(
-  operation: TaxonomyOperation = TaxonomyOperation(), classification: ClassificationEngine = ClassificationEngine(),
-  seed: (ModelContext) -> Void
+  variant: SettingsPaneVariant = .settings, operation: TaxonomyOperation = TaxonomyOperation(),
+  classification: ClassificationEngine = ClassificationEngine(), seed: (ModelContext) -> Void
 ) -> some View {
   let container = PreviewSupport.makeContainer()
   seed(container.mainContext)
   try? container.mainContext.save()
   let engine = SyncEngine.preview(account: .signedIn(username: "reader@example.com"))
   return NavigationStack {
-    TaxonomyScreen(operation: operation)
+    TaxonomyScreen(variant: variant, operation: operation)
   }
   .environment(engine)
   .environment(classification)
@@ -293,6 +297,10 @@ private func seedTaxonomy(_ context: ModelContext) {
 
 #Preview("Categories") {
   taxonomyPreview(seed: seedTaxonomy)
+}
+
+#Preview("Categories - Setup") {
+  taxonomyPreview(variant: .setup, seed: seedTaxonomy)
 }
 
 #Preview("Categories - Empty") {

@@ -4,9 +4,9 @@ import SwiftUI
 /// One pane of the iPhone Settings.
 enum SettingsRoute: Hashable {
   case account
-  case sync
-  case categories
   case classification
+  case categories
+  case sync
 }
 
 /// One presentation of the Settings sheet. A `route` opens that pane at once.
@@ -34,23 +34,23 @@ struct SettingsScreen: View {
         NavigationLink(value: SettingsRoute.account) {
           Label("Account", systemImage: "person.crop.circle")
         }
-        NavigationLink(value: SettingsRoute.sync) {
-          Label("Sync", systemImage: "arrow.triangle.2.circlepath")
+        NavigationLink(value: SettingsRoute.classification) {
+          Label("Classification", systemImage: "brain")
         }
         NavigationLink(value: SettingsRoute.categories) {
           Label("Categories", systemImage: "tag")
         }
-        NavigationLink(value: SettingsRoute.classification) {
-          Label("Classification", systemImage: "brain")
+        NavigationLink(value: SettingsRoute.sync) {
+          Label("Sync", systemImage: "arrow.triangle.2.circlepath")
         }
       }
       .navigationTitle("Settings")
       .navigationDestination(for: SettingsRoute.self) { route in
         switch route {
         case .account: AccountSettingsPane()
-        case .sync: SyncSettingsPane()
-        case .categories: TaxonomyScreen()
         case .classification: ClassificationSettingsPane()
+        case .categories: TaxonomyScreen()
+        case .sync: SyncSettingsPane()
         }
       }
       .toolbar {
@@ -65,8 +65,10 @@ struct SettingsScreen: View {
 // MARK: - Account
 
 /// The Feedbin account of this iPhone and the size of the store. Edit opens
-/// the sign-in form; Settings never reads the stored password.
+/// the sign-in form; Settings never reads the stored password. The setup
+/// variant hides the Data section.
 struct AccountSettingsPane: View {
+  var variant: SettingsPaneVariant = .settings
   @Environment(SyncEngine.self)
   private var syncEngine
   @Environment(\.modelContext)
@@ -96,17 +98,20 @@ struct AccountSettingsPane: View {
         Button("Edit") { isEditingAccount = true }
           .disabled(!rows.isEditEnabled)
       }
-      Section("Data") {
-        LabeledContent("Articles") {
-          Text("\(entryCount)").monospacedDigit()
-        }
-        LabeledContent("Categories") {
-          Text("\(categories.count)").monospacedDigit()
+      if variant == .settings {
+        Section("Data") {
+          LabeledContent("Articles") {
+            Text("\(entryCount)").monospacedDigit()
+          }
+          LabeledContent("Categories") {
+            Text("\(categories.count)").monospacedDigit()
+          }
         }
       }
     }
     .navigationTitle("Account")
     .task(id: syncEngine.isSyncing) {
+      guard variant == .settings else { return }
       entryCount = (try? modelContext.fetchCount(FetchDescriptor<Entry>())) ?? 0
     }
     .sheet(isPresented: $isEditingAccount) {
@@ -118,8 +123,10 @@ struct AccountSettingsPane: View {
 // MARK: - Sync
 
 /// The sync schedule and the sync state of this iPhone. A new interval applies
-/// from the next start of the periodic sync.
+/// from the next start of the periodic sync. The setup variant hides the
+/// status.
 struct SyncSettingsPane: View {
+  var variant: SettingsPaneVariant = .settings
   @Environment(SyncEngine.self)
   private var syncEngine
   @Environment(ClassificationEngine.self)
@@ -143,20 +150,22 @@ struct SyncSettingsPane: View {
           }
         }
       }
-      Section("Status") {
-        LabeledContent("Last sync") {
-          if let date = syncEngine.lastSyncDate {
-            Text(formatEntryDate(date))
-              .foregroundStyle(.secondary)
-          } else {
-            Text("Never")
-              .foregroundStyle(.tertiary)
+      if variant == .settings {
+        Section("Status") {
+          LabeledContent("Last sync") {
+            if let date = syncEngine.lastSyncDate {
+              Text(formatEntryDate(date))
+                .foregroundStyle(.secondary)
+            } else {
+              Text("Never")
+                .foregroundStyle(.tertiary)
+            }
           }
-        }
-        if let error = syncEngine.lastError {
-          LabeledContent("Error") {
-            Text(error.message)
-              .foregroundStyle(.red)
+          if let error = syncEngine.lastError {
+            LabeledContent("Error") {
+              Text(error.message)
+                .foregroundStyle(.red)
+            }
           }
         }
       }

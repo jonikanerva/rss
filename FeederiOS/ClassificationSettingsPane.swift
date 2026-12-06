@@ -4,7 +4,9 @@ import SwiftUI
 /// of the Mac Settings: the provider, the Vercel AI Gateway key and decision
 /// model, and Retry after a stop. The iPhone keeps its own provider choice and
 /// its own key, in the Keychain of this device only (`STACK.md § 8`). The pane
-/// probes the key with attributes only, so it never reads the secret.
+/// probes the key with attributes only, so it never reads the secret. The
+/// setup variant hides the stop, Retry, and the reclassification prompt, and
+/// notes an Apple Intelligence that is not available.
 struct ClassificationSettingsPane: View {
   @Environment(ClassificationEngine.self)
   private var classificationEngine
@@ -14,9 +16,18 @@ struct ClassificationSettingsPane: View {
   private var settings: ClassificationSettingsModel
   @State
   private var isEditingKey = false
+  @State
+  private var isAppleIntelligenceAvailable = true
+  private let variant: SettingsPaneVariant
+  private let readAppleIntelligenceAvailability: () -> Bool
 
-  init(settings: ClassificationSettingsModel = ClassificationSettingsModel()) {
+  init(
+    settings: ClassificationSettingsModel = ClassificationSettingsModel(), variant: SettingsPaneVariant = .settings,
+    readAppleIntelligenceAvailability: @escaping () -> Bool = AppleFMClassificationProvider.isSystemModelAvailable
+  ) {
     _settings = State(initialValue: settings)
+    self.variant = variant
+    self.readAppleIntelligenceAvailability = readAppleIntelligenceAvailability
   }
 
   var body: some View {
@@ -32,14 +43,21 @@ struct ClassificationSettingsPane: View {
       } header: {
         Text("Classification Provider")
       } footer: {
-        Text(settings.provider.subtitle)
+        VStack(alignment: .leading, spacing: 8) {
+          Text(settings.provider.subtitle)
+          if variant == .setup, settings.provider == .appleFM, !isAppleIntelligenceAvailable {
+            Label(SetupCopy.appleIntelligenceUnavailable, systemImage: "info.circle")
+          }
+        }
       }
       if settings.provider == .vercel {
         Section(settings.provider.displayName) {
           Label(settings.keyStatusText, systemImage: settings.keyStatusSymbol)
           Button(settings.keyEditTitle) { isEditingKey = true }
             .disabled(settings.isLoadingKey)
-          if let abort = classificationEngine.lastAbort, classificationEngine.lastAbortProvider == settings.provider {
+          if variant == .settings, let abort = classificationEngine.lastAbort,
+            classificationEngine.lastAbortProvider == settings.provider
+          {
             Label(abort.displayLabel(reportedBy: classificationEngine.lastAbortProvider), systemImage: abort.symbolName)
               .foregroundStyle(.secondary)
             Button("Retry", action: retry)
@@ -65,10 +83,19 @@ struct ClassificationSettingsPane: View {
     }
     .navigationTitle("Classification")
     .task(id: "\(settings.provider.rawValue)|\(settings.keyRevision)") { await settings.refreshKey() }
+    .task(id: settings.provider) {
+      guard variant == .setup, settings.provider == .appleFM else { return }
+      isAppleIntelligenceAvailable = readAppleIntelligenceAvailability()
+    }
     .sheet(isPresented: $isEditingKey, onDismiss: { settings.keyEditorClosed() }) {
       APIKeySheet(settings: settings, provider: settings.provider, onCommit: configurationChanged)
     }
-    .reclassificationAlert(target: settings.reclassificationTarget) {
+    // No classification runs before the start, so the setup variant drops
+    // the prompt.
+    .onChange(of: settings.reclassificationTarget) { _, target in
+      if variant == .setup, target != nil { settings.dismissReclassificationPrompt() }
+    }
+    .reclassificationAlert(target: variant == .settings ? settings.reclassificationTarget : nil) {
       guard let writer = syncEngine.writer else { return }
       Task { await classificationEngine.reclassifyAll(writer: writer) }
     } onDismiss: {
