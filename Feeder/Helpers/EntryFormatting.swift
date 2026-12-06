@@ -39,15 +39,31 @@ nonisolated func formatEntryTime(_ date: Date) -> String {
   return String(format: "%02d.%02d", hour, minute)
 }
 
-/// "Today" or "Yesterday" for the day that contains `date`, seen from `now` in
-/// `Calendar.current`, or nil for any other day. The rule is Foundation's
-/// `isDateInToday` and `isDateInYesterday` with `now` in place of the clock:
-/// yesterday is the day that contains the instant 60 s before today starts.
-private nonisolated func relativeDayName(for date: Date, now: Date) -> String? {
-  let calendar = Calendar.current
-  if calendar.isDate(date, inSameDayAs: now) { return "Today" }
+/// The day that contains a date, seen from another instant.
+nonisolated enum RelativeDay: Equatable, Sendable {
+  case today
+  case yesterday
+}
+
+/// Today or yesterday for the day that contains `date`, seen from `now` in
+/// `calendar` and its time zone, or nil for any other day. The rule is
+/// Foundation's `isDateInToday` and `isDateInYesterday` with `now` in place of
+/// the clock: yesterday is the day that contains the instant 60 s before today
+/// starts.
+nonisolated func relativeDay(of date: Date, now: Date, calendar: Calendar) -> RelativeDay? {
+  if calendar.isDate(date, inSameDayAs: now) { return .today }
   guard let today = calendar.dateInterval(of: .day, for: now) else { return nil }
-  return calendar.isDate(date, inSameDayAs: today.start.addingTimeInterval(-60)) ? "Yesterday" : nil
+  return calendar.isDate(date, inSameDayAs: today.start.addingTimeInterval(-60)) ? .yesterday : nil
+}
+
+/// "Today" or "Yesterday" for the day that contains `date`, seen from `now` in
+/// `Calendar.current`, or nil for any other day.
+private nonisolated func relativeDayName(for date: Date, now: Date) -> String? {
+  switch relativeDay(of: date, now: now, calendar: .current) {
+  case .today: "Today"
+  case .yesterday: "Yesterday"
+  case nil: nil
+  }
 }
 
 /// Format a date for display, for example "Today, 5th Mar, 21:24", "Yesterday,
