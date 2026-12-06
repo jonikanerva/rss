@@ -66,6 +66,7 @@ struct TimelineView: View {
           }
           .pickerStyle(.segmented)
         }
+        StatusSubtitleToolbar()
       }
       .confirmationDialog("Mark All as Read", isPresented: $isMarkAllReadConfirmationPresented) {
         Button("Mark All as Read") { onMarkAllRead(selection) }
@@ -183,6 +184,7 @@ private struct TimelinePreviewHost: View {
   var seed = true
   var filter: ArticleFilter = .unread
   var syncEngine = SyncEngine.preview()
+  var classificationEngine = ClassificationEngine()
   @State
   private var container = PreviewSupport.makeContainer()
   @State
@@ -209,7 +211,8 @@ private struct TimelinePreviewHost: View {
       reader = await DataReader.makeDetached(modelContainer: container)
     }
     .environment(syncEngine)
-    .environment(ForegroundSession(syncEngine: syncEngine, classificationEngine: ClassificationEngine()))
+    .environment(classificationEngine)
+    .environment(ForegroundSession(syncEngine: syncEngine, classificationEngine: classificationEngine))
     .modelContainer(container)
   }
 
@@ -238,8 +241,28 @@ private struct TimelinePreviewHost: View {
 
 @MainActor
 private func failedSyncEngine(_ error: SyncError) -> SyncEngine {
+  previewSyncEngine(lastError: error)
+}
+
+@MainActor
+private func previewSyncEngine(
+  isSyncing: Bool = false, fetched: Int = 0, total: Int = 0, daysSinceSync: Int? = nil, lastError: SyncError? = nil
+) -> SyncEngine {
   let engine = SyncEngine.preview()
-  engine.applyPreviewState(lastError: error)
+  engine.applyPreviewState(
+    isSyncing: isSyncing, lastSyncDate: daysSinceSync.map { .now.addingTimeInterval(-Double($0) * 86_400) },
+    lastError: lastError, fetchedCount: fetched, totalToFetch: total)
+  return engine
+}
+
+@MainActor
+private func previewClassificationEngine(
+  classified: Int = 0, total: Int = 0, abort: ClassificationAbortReason? = nil
+) -> ClassificationEngine {
+  let engine = ClassificationEngine()
+  engine.applyPreviewState(
+    isClassifying: total > 0, classifiedCount: classified, totalToClassify: total, lastAbort: abort,
+    provider: abort == nil ? nil : .vercel)
   return engine
 }
 
@@ -271,4 +294,62 @@ private func failedSyncEngine(_ error: SyncError) -> SyncEngine {
 
 #Preview("Timeline - Couldn't Load") {
   TimelineUnavailableView(state: .error, emptyListMessage: "", onSignInAgain: {})
+}
+
+#Preview("Timeline - Syncing") {
+  TimelinePreviewHost(syncEngine: previewSyncEngine(isSyncing: true))
+}
+
+#Preview("Timeline - Fetching") {
+  TimelinePreviewHost(syncEngine: previewSyncEngine(isSyncing: true, fetched: 480, total: 1_000))
+}
+
+#Preview("Timeline - Categorizing") {
+  TimelinePreviewHost(
+    syncEngine: previewSyncEngine(daysSinceSync: 0),
+    classificationEngine: previewClassificationEngine(classified: 120, total: 480))
+}
+
+#Preview("Timeline - Sync Failed") {
+  TimelinePreviewHost(syncEngine: failedSyncEngine(.other("Feedbin returned an unexpected response.")))
+}
+
+#Preview("Timeline - Categorizing Paused") {
+  TimelinePreviewHost(
+    syncEngine: previewSyncEngine(daysSinceSync: 0), classificationEngine: previewClassificationEngine(abort: .needsKey))
+}
+
+#Preview("Timeline - Updated Today") {
+  TimelinePreviewHost(syncEngine: previewSyncEngine(daysSinceSync: 0))
+}
+
+#Preview("Timeline - Updated Yesterday") {
+  TimelinePreviewHost(syncEngine: previewSyncEngine(daysSinceSync: 1))
+}
+
+#Preview("Timeline - Updated Earlier") {
+  TimelinePreviewHost(syncEngine: previewSyncEngine(daysSinceSync: 5))
+}
+
+#Preview("Timeline - Categorizing, Largest Text") {
+  TimelinePreviewHost(
+    syncEngine: previewSyncEngine(daysSinceSync: 0),
+    classificationEngine: previewClassificationEngine(classified: 9_999, total: 10_000)
+  )
+  .dynamicTypeSize(.accessibility5)
+}
+
+#Preview("Timeline - Updated Yesterday, Largest Text") {
+  TimelinePreviewHost(syncEngine: previewSyncEngine(daysSinceSync: 1))
+    .dynamicTypeSize(.accessibility5)
+}
+
+#Preview("Timeline - Fetching, Dark") {
+  TimelinePreviewHost(syncEngine: previewSyncEngine(isSyncing: true, fetched: 480, total: 1_000))
+    .preferredColorScheme(.dark)
+}
+
+#Preview("Timeline - Updated Today, Dark") {
+  TimelinePreviewHost(syncEngine: previewSyncEngine(daysSinceSync: 0))
+    .preferredColorScheme(.dark)
 }
