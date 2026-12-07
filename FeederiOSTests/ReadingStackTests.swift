@@ -6,6 +6,11 @@ import WebKit
 
 @testable import Feeder
 
+@MainActor
+private final class LoadEndCount {
+  var value = 0
+}
+
 /// Pins the iPhone reading stack: the navigation path, the web reader setup,
 /// the web reader text scale, and the link that Open in Browser opens.
 @MainActor
@@ -13,21 +18,24 @@ import WebKit
 struct ReadingStackTests {
   // MARK: - Navigation path
 
-  @Test("The path names its scope and its article")
+  /// The article screen shows the title of the route row, so the push
+  /// needs no store read.
+  @Test("The path names its scope and the row of its article")
   func pathNamesScopeAndArticle() {
-    let id = PreviewSupport.mintEntryIdentifiers(count: 1)[0]
-    let path: [ReadingRoute] = [.scope(.category("apple")), .article(id)]
+    let row = EntryRowDTO.fixture(PreviewSupport.mintEntryIdentifiers(count: 1)[0])
+    let path: [ReadingRoute] = [.scope(.category("apple")), .article(row)]
 
     #expect(ReadingPath.scope(in: path) == .category("apple"))
-    #expect(ReadingPath.article(in: path) == id)
+    #expect(ReadingPath.articleRow(in: path) == row)
+    #expect(ReadingPath.article(in: path) == row.persistentID)
     #expect(ReadingPath.scope(in: []) == nil)
     #expect(ReadingPath.article(in: [.scope(.allArticles)]) == nil)
   }
 
   @Test("Closing the article keeps the scope")
   func closingTheArticleKeepsTheScope() {
-    let id = PreviewSupport.mintEntryIdentifiers(count: 1)[0]
-    let path: [ReadingRoute] = [.scope(.folder("technology")), .article(id)]
+    let row = EntryRowDTO.fixture(PreviewSupport.mintEntryIdentifiers(count: 1)[0])
+    let path: [ReadingRoute] = [.scope(.folder("technology")), .article(row)]
 
     #expect(ReadingPath.closingArticle(path) == [.scope(.folder("technology"))])
     #expect(ReadingPath.closingArticle([.scope(.allArticles)]) == [.scope(.allArticles)])
@@ -38,7 +46,7 @@ struct ReadingStackTests {
   @Test("A purge that deleted the open article closes it, and only then")
   func purgeClosesOnlyADeletedArticle() {
     let ids = PreviewSupport.mintEntryIdentifiers(count: 2)
-    let path: [ReadingRoute] = [.scope(.allArticles), .article(ids[0])]
+    let path: [ReadingRoute] = [.scope(.allArticles), .article(.fixture(ids[0]))]
 
     #expect(ReadingPath.closingArticle(path, deleted: [ids[0]]) == [.scope(.allArticles)])
     #expect(ReadingPath.closingArticle(path, deleted: [ids[1]]) == path)
@@ -63,7 +71,7 @@ struct ReadingStackTests {
       defaults: defaults.defaults, credentialStore: MemoryFeedbinCredentialStore(), account: .unused,
       makeClient: { _ in InertFeedbinClient() }, now: { now })
     engine.attachWriter(writer)
-    let path: [ReadingRoute] = [.scope(.allArticles), .article(open)]
+    let path: [ReadingRoute] = [.scope(.allArticles), .article(.fixture(open))]
 
     let deleted = await engine.purgeExpiredEntries(keeping: [])
 
@@ -86,6 +94,36 @@ struct ReadingStackTests {
     #expect(coordinator.webView === webView)
     #expect(webView.configuration.websiteDataStore === ArticleWebConfiguration.dataStore)
     #expect(webView.configuration.defaultWebpagePreferences.allowsContentJavaScript == false)
+  }
+
+  /// The article screen covers the web view with its header until this call,
+  /// so a missing call keeps the article hidden.
+  @Test("The web reader reports that its article committed")
+  func webReaderReportsTheCommit() async throws {
+    await ArticleWebConfiguration.applyCookiePolicy()
+    let coordinator = ArticleWebCoordinator(openLink: { _ in })
+    let webView = ArticleWebReader.makeWebView(coordinator: coordinator)
+    let commits = LoadEndCount()
+    coordinator.onLoadEnded = { commits.value += 1 }
+
+    coordinator.load("<p>Article</p>", baseURL: nil)
+
+    try await waitUntil("the article commits") { await MainActor.run { commits.value > 0 } }
+    withExtendedLifetime(webView) {}
+  }
+
+  /// A web content process that ends before the commit must not leave the
+  /// header and its spinner on screen.
+  @Test("The web reader reports the end of a load whose web content process ended")
+  func webReaderReportsATerminatedLoad() {
+    let coordinator = ArticleWebCoordinator(openLink: { _ in })
+    let webView = ArticleWebReader.makeWebView(coordinator: coordinator)
+    let ends = LoadEndCount()
+    coordinator.onLoadEnded = { ends.value += 1 }
+
+    coordinator.webViewWebContentProcessDidTerminate(webView)
+
+    #expect(ends.value == 1)
   }
 
   @Test("The web reader text is as large as the body text style")

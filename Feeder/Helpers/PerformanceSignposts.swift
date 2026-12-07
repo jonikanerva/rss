@@ -43,6 +43,8 @@ nonisolated enum PerformanceSignpostName {
   /// against `writePersistPage`, it separates the under-burst read cost from
   /// the at-rest baseline.
   static let readFetchSections: StaticString = "read-fetch-sections"
+  /// The read of one article for the iPhone reader on the reader actor.
+  static let readArticleContent: StaticString = "read-article-content"
   /// End of the navigation debounce → sections replaced: how long the article
   /// list shows its blank window, and how much of that overlaps an active
   /// persist.

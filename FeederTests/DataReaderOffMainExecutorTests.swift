@@ -26,10 +26,12 @@ struct DataReaderOffMainExecutorTests {
       scope: .all, showRead: false, cutoffDate: .distantPast, window: .firstPage(limit: 10))
     let snapshot = try await reader.fetchUnreadCountsSnapshot(cutoffDate: .distantPast)
     let favicons = try await reader.fetchFaviconData(feedbinFeedIDs: [1])
+    let article = try await reader.fetchArticleContent(feedbinEntryID: 1)
     #expect(result == .empty)
     #expect(allArticles == .empty)
     #expect(snapshot == .empty)
     #expect(favicons.isEmpty)
+    #expect(article == nil)
   }
 }
 

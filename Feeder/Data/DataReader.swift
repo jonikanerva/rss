@@ -398,6 +398,37 @@ actor DataReader: ModelActor {
     )
   }
 
+  // MARK: - Article content
+
+  /// The stored article of one entry for the iPhone reader, or `nil` when the
+  /// store does not hold the entry.
+  func fetchArticleContent(feedbinEntryID: Int) throws -> ArticleContentDTO? {
+    dispatchPrecondition(condition: .notOnQueue(.main))
+    try Task.checkCancellation()
+    let signpost = perfSignposter.beginInterval(PerformanceSignpostName.readArticleContent)
+    defer { perfSignposter.endInterval(PerformanceSignpostName.readArticleContent, signpost) }
+    var descriptor = FetchDescriptor<Entry>(
+      predicate: #Predicate<Entry> { $0.feedbinEntryID == feedbinEntryID })
+    descriptor.fetchLimit = 1
+    descriptor.relationshipKeyPathsForPrefetching = [\.feed]
+    guard let entry = try modelContext.fetch(descriptor).first else { return nil }
+    let feed = entry.feed
+    return ArticleContentDTO(
+      feedbinEntryID: entry.feedbinEntryID,
+      title: entry.title,
+      author: entry.author,
+      url: entry.url,
+      publishedAt: entry.publishedAt,
+      headerDate: DetailDateFormatting.formatDate(entry.publishedAt),
+      displayDomain: entry.displayDomain,
+      feedHTML: entry.feedHTML,
+      faviconBase64: feed?.faviconData?.base64EncodedString(),
+      feedTitleInitial: feed?.title.first,
+      articleBlocksData: entry.articleBlocksData,
+      plainText: entry.plainText
+    )
+  }
+
   // MARK: - Favicons
 
   /// Fetch favicon blobs for the given feeds in one background query.

@@ -29,6 +29,10 @@ final class ArticleWebCoordinator: NSObject, WKNavigationDelegate {
   var currentEntryID: Int?
   var currentHTMLHash: Int?
   var pageSequence = DetailPageCommand.initial.sequence
+  /// Runs when the main frame of a load commits, so the web view has content
+  /// to draw, and when the web content process ends with no load to start.
+  /// The iPhone reader shows its header until then.
+  var onLoadEnded: (() -> Void)?
   /// Opens a link of a user click in the default browser. The decision has
   /// already checked the scheme.
   private let openLink: @MainActor (URL) -> Void
@@ -117,12 +121,19 @@ final class ArticleWebCoordinator: NSObject, WKNavigationDelegate {
     }
   }
 
+  func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+    onLoadEnded?()
+  }
+
   /// A terminated web content process drops a pending decision, so the queued
   /// load starts now. The terminated load does not restart: an article that
   /// ends the process each time would loop.
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
     isAwaitingLoadDecision = false
-    guard let queuedLoad else { return }
+    guard let queuedLoad else {
+      onLoadEnded?()
+      return
+    }
     self.queuedLoad = nil
     start(queuedLoad)
   }
