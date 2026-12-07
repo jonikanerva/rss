@@ -238,6 +238,7 @@ When one of these feels slow more than once, the owner records a trace: a sideba
 | `article-click` | An article open is slow. The interval is the SwiftUI commit after the row selection changes. |
 | `detail-render` | The article body appears late. The interval covers the HTML render in a detached task. |
 | `read-fetch-sections` | The article list appears late. The interval is the fetch, the projection, and the grouping on the `DataReader` actor. |
+| `read-article-content` | The text of an article appears late on the iPhone. The interval is the read of the article on the `DataReader` actor. |
 | `structural-reload` | The article list stays blank after a sidebar move. The interval runs from the start of the reload, after the debounce, to the new rows. |
 | `reload-diff` | A list reload is slow on the main actor. The interval is the row comparison. |
 | `reload-state-assign` | A list reload is slow on the main actor. The interval is the state assignment. |

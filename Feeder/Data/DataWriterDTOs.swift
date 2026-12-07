@@ -73,6 +73,23 @@ nonisolated struct EntryRowDTO: Sendable, Equatable, Hashable, Identifiable {
   var id: PersistentIdentifier { persistentID }
 }
 
+/// The stored article of one entry for the iPhone reader, read off the main
+/// actor, so the reader reads no `Entry` model.
+nonisolated struct ArticleContentDTO: Sendable, Equatable {
+  let feedbinEntryID: Int
+  let title: String?
+  let author: String?
+  let url: String
+  let publishedAt: Date
+  let displayDomain: String?
+  /// `Entry.feedHTML`, with its fallback.
+  let feedHTML: String
+  let faviconBase64: String?
+  let feedTitleInitial: Character?
+  let articleBlocksData: Data?
+  let plainText: String
+}
+
 /// One day-grouped section of the article list, built off MainActor. Its rows
 /// are complete `EntryRowDTO` snapshots, so the view layer performs no store
 /// access. For the freshness contract, see `EntryRowDTO`.
