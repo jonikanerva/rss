@@ -242,6 +242,15 @@ final class TimelineState {
     prunePendingReadIDs()
   }
 
+  /// No article list shows rows. The rows of the closed list must not hold
+  /// an overlay ID after the snapshot shows it read: a held ID keeps its
+  /// stored state in a pull, so a later unread from another device would not
+  /// apply.
+  func articleListClosed() {
+    renderedUnreadIDs = []
+    prunePendingReadIDs()
+  }
+
   /// Release an overlay ID only when the snapshot and the rendered rows both
   /// show it read, so a snapshot that lands before the rows refetch cannot
   /// un-dim a row.
@@ -347,7 +356,10 @@ final class TimelineState {
   }
 
   /// The previous account's data is deleted. The list and the snapshot reload.
+  /// The counts of the previous account are no longer valid.
   func accountDataDeleted() {
     accountDataVersion &+= 1
+    unreadSnapshot = .empty
+    hasUnreadSnapshot = false
   }
 }

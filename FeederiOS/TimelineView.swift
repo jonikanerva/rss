@@ -1,12 +1,16 @@
 import SwiftData
 import SwiftUI
 
-/// Mark All as Read is enabled only in Unread mode while the scope has an
-/// unread article. The count is the scope badge count, so a row that the
-/// user read and that still shows dimmed counts as read.
+/// Mark All as Read is enabled only in Unread mode while the scope can hold
+/// an unread article. The count is the scope badge count, so a row that the
+/// user read and that still shows dimmed counts as read. `nil` means that no
+/// snapshot is available: the button stays enabled, and a write with nothing
+/// to mark changes nothing.
 enum MarkAllReadAvailability {
-  static func isEnabled(filter: ArticleFilter, scopeUnreadCount: Int) -> Bool {
-    filter == .unread && scopeUnreadCount > 0
+  static func isEnabled(filter: ArticleFilter, scopeUnreadCount: Int?) -> Bool {
+    guard filter == .unread else { return false }
+    guard let scopeUnreadCount else { return true }
+    return scopeUnreadCount > 0
   }
 }
 
@@ -16,14 +20,17 @@ enum MarkAllReadAvailability {
 struct TimelineView: View {
   let selection: SidebarSelection
   let title: String
-  let query: TimelineQuery
+  let cutoffDate: Date
+  /// A bump after the delete of a previous account's data reads the list again.
+  let accountDataVersion: Int
   /// A bump reads the loaded window again (`TimelineState.listVersion`).
   let refreshVersion: Int
   /// The open article keeps its row whatever the filter says.
   let pinnedFeedbinEntryID: Int?
   @Binding
   var filter: ArticleFilter
-  let isMarkAllReadEnabled: Bool
+  /// `nil` while no unread snapshot is available (`MarkAllReadAvailability`).
+  let scopeUnreadCount: Int?
   let onToggleRead: (EntryRowDTO) -> Void
   /// Asks to mark the scope read. The caller confirms with the user first.
   let onMarkAllRead: (SidebarSelection) -> Void
@@ -39,18 +46,19 @@ struct TimelineView: View {
   private var model: TimelineListModel
 
   init(
-    selection: SidebarSelection, title: String, query: TimelineQuery, refreshVersion: Int,
-    pinnedFeedbinEntryID: Int?, filter: Binding<ArticleFilter>, isMarkAllReadEnabled: Bool, reader: DataReader,
+    selection: SidebarSelection, title: String, cutoffDate: Date, accountDataVersion: Int, refreshVersion: Int,
+    pinnedFeedbinEntryID: Int?, filter: Binding<ArticleFilter>, scopeUnreadCount: Int?, reader: DataReader,
     onToggleRead: @escaping (EntryRowDTO) -> Void, onMarkAllRead: @escaping (SidebarSelection) -> Void,
     onRenderedUnreadChange: @escaping (Set<Int>) -> Void, onSignInAgain: @escaping () -> Void
   ) {
     self.selection = selection
     self.title = title
-    self.query = query
+    self.cutoffDate = cutoffDate
+    self.accountDataVersion = accountDataVersion
     self.refreshVersion = refreshVersion
     self.pinnedFeedbinEntryID = pinnedFeedbinEntryID
     _filter = filter
-    self.isMarkAllReadEnabled = isMarkAllReadEnabled
+    self.scopeUnreadCount = scopeUnreadCount
     self.onToggleRead = onToggleRead
     self.onMarkAllRead = onMarkAllRead
     self.onRenderedUnreadChange = onRenderedUnreadChange
@@ -67,7 +75,7 @@ struct TimelineView: View {
           Button("Mark All as Read", systemImage: ReadStateSymbol.markRead) {
             onMarkAllRead(selection)
           }
-          .disabled(!isMarkAllReadEnabled)
+          .disabled(!MarkAllReadAvailability.isEnabled(filter: filter, scopeUnreadCount: scopeUnreadCount))
         }
         ToolbarSpacer(.flexible, placement: .bottomBar)
         ToolbarItem(placement: .bottomBar) {
@@ -113,6 +121,12 @@ struct TimelineView: View {
       }
       .refreshable { await pullToRefresh() }
     }
+  }
+
+  private var query: TimelineQuery {
+    TimelineQuery(
+      scope: selection.entryScope, showRead: filter == .read, cutoffDate: cutoffDate,
+      accountDataVersion: accountDataVersion)
   }
 
   /// Pull to refresh runs the read-state routine. A list whose fetch failed
@@ -181,8 +195,7 @@ private struct TimelineUnavailableView: View {
 
 // MARK: - Previews
 
-/// Builds the reader for a preview container before the list exists. The
-/// seed has three unread rows.
+/// Builds the reader for a preview container before the list exists.
 private struct TimelinePreviewHost: View {
   var seed = true
   var filter: ArticleFilter = .unread
@@ -199,12 +212,9 @@ private struct TimelinePreviewHost: View {
     NavigationStack {
       if let reader {
         TimelineView(
-          selection: .allArticles, title: "All Articles",
-          query: TimelineQuery(
-            scope: .all, showRead: selectedFilter == .read, cutoffDate: .distantPast, accountDataVersion: 0),
-          refreshVersion: 0, pinnedFeedbinEntryID: nil, filter: $selectedFilter,
-          isMarkAllReadEnabled: MarkAllReadAvailability.isEnabled(
-            filter: selectedFilter, scopeUnreadCount: seed ? 3 : 0), reader: reader,
+          selection: .allArticles, title: "All Articles", cutoffDate: .distantPast, accountDataVersion: 0,
+          refreshVersion: 0, pinnedFeedbinEntryID: nil, filter: $selectedFilter, scopeUnreadCount: seed ? 3 : 0,
+          reader: reader,
           onToggleRead: { _ in }, onMarkAllRead: { _ in }, onRenderedUnreadChange: { _ in }, onSignInAgain: {})
       } else {
         ProgressView()

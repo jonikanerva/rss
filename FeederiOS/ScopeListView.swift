@@ -24,6 +24,49 @@ nonisolated struct ScopeCategory: Equatable, Identifiable, Sendable {
   var id: String { label }
 }
 
+/// The folders and categories of the scope list, in sidebar order. Only
+/// folders that hold a category show, as in the Mac sidebar.
+nonisolated struct ScopeTaxonomy: Equatable, Sendable {
+  let folderGroups: [ScopeFolderGroup]
+  let rootCategories: [ScopeCategory]
+  /// The folder label of each category, in category order. A change means
+  /// that a category moved, or that a category was added or removed.
+  let categoryFolderLabels: [String?]
+  /// A folder and a category can share a label, so each has its own map.
+  let folderNames: [String: String]
+  let categoryNames: [String: String]
+
+  /// The title of the article list of a scope.
+  func title(of selection: SidebarSelection) -> String {
+    switch selection {
+    case .allArticles: "All Articles"
+    case .folder(let label): folderNames[label] ?? "Articles"
+    case .category(let label): categoryNames[label] ?? "Articles"
+    }
+  }
+}
+
+extension ScopeTaxonomy {
+  /// `folders` and `categories` must be in their sort order.
+  @MainActor
+  init(folders: [Folder], categories: [Category]) {
+    folderGroups = folders.compactMap { folder in
+      let inFolder = categories.inFolder(folder.label)
+      guard !inFolder.isEmpty else { return nil }
+      return ScopeFolderGroup(
+        label: folder.label, displayName: folder.displayName,
+        categories: inFolder.map { ScopeCategory(label: $0.label, displayName: $0.displayName) })
+    }
+    rootCategories = categories.compactMap {
+      $0.folderLabel == nil ? ScopeCategory(label: $0.label, displayName: $0.displayName) : nil
+    }
+    categoryFolderLabels = categories.map(\.folderLabel)
+    folderNames = Dictionary(folders.map { ($0.label, $0.displayName) }, uniquingKeysWith: { first, _ in first })
+    categoryNames = Dictionary(
+      categories.map { ($0.label, $0.displayName) }, uniquingKeysWith: { first, _ in first })
+  }
+}
+
 /// The level of a scope row that has no caret.
 nonisolated enum ScopeRowLevel: Sendable {
   /// All Articles and the categories outside a folder.
@@ -73,15 +116,16 @@ nonisolated enum ScopeRowAccessibility {
 }
 
 /// Which scope rows show under the Read/Unread filter, and the badge of each.
-/// The view asks once for each row, so no row collection is built. A row
-/// shows exactly when its badge count is above zero in Unread mode, so a
-/// shown row always has its count. The filter never changes the stored
-/// collapse state of a folder.
+/// The view asks once for each row, so no row collection is built. With
+/// counts, a row shows in Unread mode exactly when its badge count is above
+/// zero, so a shown row always has its count. Without counts, Unread mode
+/// hides no row and shows no badge, so a missing snapshot hides no scope.
+/// The filter never changes the stored collapse state of a folder.
 struct ScopeRowFilter: Equatable {
   let filter: ArticleFilter
   let counts: SidebarBadgeCounts
-  /// The first unread snapshot is applied. Before it the counts read zero
-  /// but are unknown, so the empty state must not show.
+  /// An unread snapshot of the current account is applied. Before it the
+  /// counts read zero but are unknown.
   let hasCounts: Bool
 
   /// All Articles shows in both modes.
@@ -97,11 +141,11 @@ struct ScopeRowFilter: Equatable {
   /// The folder count includes every unread article of the categories in
   /// the folder, so a folder with an unread child always shows.
   func showsFolder(_ label: String) -> Bool {
-    filter == .read || counts.byFolder[label, default: 0] > 0
+    !hidesRowsWithoutUnread || counts.byFolder[label, default: 0] > 0
   }
 
   func showsCategory(_ label: String) -> Bool {
-    filter == .read || counts.byCategory[label, default: 0] > 0
+    !hidesRowsWithoutUnread || counts.byCategory[label, default: 0] > 0
   }
 
   func folderBadge(_ label: String) -> Int {
@@ -112,14 +156,20 @@ struct ScopeRowFilter: Equatable {
     badge(counts.byCategory[label, default: 0])
   }
 
+  private var hidesRowsWithoutUnread: Bool {
+    filter == .unread && hasCounts
+  }
+
   /// Read mode shows every row, so an unread count would not explain why a
   /// row shows. `.badge(0)` shows no badge.
   private func badge(_ count: Int) -> Int {
-    filter == .unread ? count : 0
+    hidesRowsWithoutUnread ? count : 0
   }
 }
 
 extension SidebarBadgeCounts {
+  static let empty = SidebarBadgeCounts(snapshot: .empty, pendingReadIDs: [])
+
   /// The unread count of one scope: the snapshot less the optimistic reads.
   func unreadCount(of selection: SidebarSelection) -> Int {
     switch selection {
@@ -152,7 +202,8 @@ struct ArticleFilterPicker: View {
 /// indicator. In a folder row, the leading caret expands and collapses the
 /// folder, and the folder name opens the folder timeline.
 struct ScopeListView: View {
-  let rowFilter: ScopeRowFilter
+  let counts: SidebarBadgeCounts
+  let hasCounts: Bool
   let folderGroups: [ScopeFolderGroup]
   let rootCategories: [ScopeCategory]
   @Binding
@@ -219,6 +270,10 @@ struct ScopeListView: View {
       }
       ToolbarSpacer(.flexible, placement: .bottomBar)
     }
+  }
+
+  private var rowFilter: ScopeRowFilter {
+    ScopeRowFilter(filter: filter, counts: counts, hasCounts: hasCounts)
   }
 
   private var caretColumnWidth: CGFloat {
@@ -324,8 +379,7 @@ private struct ScopeListPreviewHost: View {
 
   var body: some View {
     ScopeListView(
-      rowFilter: ScopeRowFilter(filter: filter, counts: badgeCounts, hasCounts: hasCounts),
-      folderGroups: folderGroups,
+      counts: badgeCounts, hasCounts: hasCounts, folderGroups: folderGroups,
       rootCategories: [
         ScopeCategory(label: "world", displayName: "World News"),
         ScopeCategory(label: "uncategorized", displayName: "Uncategorized"),
@@ -381,7 +435,7 @@ private func syncedEngine(daysAgo: Int = 0) -> SyncEngine {
   scopeListPreview(syncEngine: syncedEngine(), snapshot: .empty)
 }
 
-#Preview("Scopes - Unread, Counts Loading") {
+#Preview("Scopes - Unread, No Snapshot") {
   scopeListPreview(syncEngine: syncedEngine(), snapshot: .empty, hasCounts: false)
 }
 

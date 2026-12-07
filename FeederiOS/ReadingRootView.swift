@@ -19,10 +19,11 @@ struct ReadingRootView: View {
   private var folders: [Folder]
   @Query(sort: \Category.sortOrder)
   private var allCategories: [Category]
-  @Query(filter: #Predicate<Category> { $0.folderLabel == nil }, sort: \Category.sortOrder)
-  private var rootCategories: [Category]
   @State
   private var timeline: TimelineState
+  /// Built again only when the snapshot or the optimistic reads change.
+  @State
+  private var badgeCounts: SidebarBadgeCounts = .empty
   @State
   private var path: [ReadingRoute] = []
   /// The live model of the open article. Only the article change of `path`,
@@ -30,7 +31,9 @@ struct ReadingRootView: View {
   @State
   private var selectedEntry: Entry?
   /// One filter for the scope list and every article list. It stays when the
-  /// user goes back, and it is not stored.
+  /// user goes back, and it is not stored. Only the lists read it, through
+  /// `filterBinding`. `body` must not read it: `body` builds the taxonomy,
+  /// and a mode switch must not build it again.
   @State
   private var filter: ArticleFilter = .unread
   /// The scope whose Mark All as Read waits for the alert answer. The stack
@@ -52,30 +55,27 @@ struct ReadingRootView: View {
   }
 
   var body: some View {
-    let counts = badgeCounts
+    let taxonomy = ScopeTaxonomy(folders: folders, categories: allCategories)
     NavigationStack(path: $path) {
       ScopeListView(
-        rowFilter: ScopeRowFilter(filter: filter, counts: counts, hasCounts: timeline.hasUnreadSnapshot),
-        folderGroups: folderGroups, rootCategories: rootCategoryRows, filter: $filter,
-        collapsedFolders: $collapsedFolders,
+        counts: badgeCounts, hasCounts: timeline.hasUnreadSnapshot, folderGroups: taxonomy.folderGroups,
+        rootCategories: taxonomy.rootCategories, filter: filterBinding, collapsedFolders: $collapsedFolders,
         onSignInAgain: { isSignInPresented = true }, onShowSettings: { settingsSheet = SettingsSheet(route: nil) },
         onShowClassificationSettings: { settingsSheet = SettingsSheet(route: .classification) }
       )
       .navigationDestination(for: ReadingRoute.self) { route in
-        destination(for: route, counts: counts)
+        destination(for: route, taxonomy: taxonomy)
       }
     }
     .environment(\.pendingReadIDs, timeline.pendingReadIDs)
     .environment(\.pendingUnreadIDs, timeline.pendingUnreadIDs)
-    .onChange(of: ReadingPath.scope(in: path)) {
+    .onChange(of: ReadingPath.scope(in: path)) { _, scope in
       // A new list fetches its own first page, so no list refresh.
       timeline.flushPendingReads(.sidebarChange)
+      if scope == nil { timeline.articleListClosed() }
     }
     .onChange(of: ReadingPath.article(in: path)) { _, id in
       selectArticle(id)
-    }
-    .onChange(of: filter) {
-      timeline.flushPendingReads(.filterChange)
     }
     .onChange(of: scenePhase) {
       if scenePhase == .active {
@@ -95,8 +95,10 @@ struct ReadingRootView: View {
     .modifier(TimelineSignalRouterModifier(timeline: timeline))
     .modifier(
       CategoryFolderChangeTrigger(
-        categoryFolderLabels: allCategories.map(\.folderLabel), onChange: { timeline.categoryFoldersChanged() })
+        categoryFolderLabels: taxonomy.categoryFolderLabels, onChange: { timeline.categoryFoldersChanged() })
     )
+    .onChange(of: timeline.unreadSnapshot, initial: true) { updateBadgeCounts() }
+    .onChange(of: timeline.pendingReadIDs) { updateBadgeCounts() }
     .alert("Mark All as Read", isPresented: isMarkAllReadAlertPresented, presenting: markAllReadTarget) { target in
       Button("Mark All as Read") { markAllAsRead(target) }
       Button("Cancel", role: .cancel) {}
@@ -121,18 +123,14 @@ struct ReadingRootView: View {
   // MARK: - Destinations
 
   @ViewBuilder
-  private func destination(for route: ReadingRoute, counts: SidebarBadgeCounts) -> some View {
+  private func destination(for route: ReadingRoute, taxonomy: ScopeTaxonomy) -> some View {
     switch route {
     case .scope(let selection):
       TimelineView(
-        selection: selection, title: title(of: selection),
-        query: TimelineQuery(
-          scope: selection.entryScope, showRead: filter == .read, cutoffDate: syncEngine.queryCutoffDate,
-          accountDataVersion: timeline.accountDataVersion),
-        refreshVersion: timeline.listVersion, pinnedFeedbinEntryID: selectedEntry?.feedbinEntryID,
-        filter: $filter,
-        isMarkAllReadEnabled: MarkAllReadAvailability.isEnabled(
-          filter: filter, scopeUnreadCount: counts.unreadCount(of: selection)),
+        selection: selection, title: taxonomy.title(of: selection), cutoffDate: syncEngine.queryCutoffDate,
+        accountDataVersion: timeline.accountDataVersion, refreshVersion: timeline.listVersion,
+        pinnedFeedbinEntryID: selectedEntry?.feedbinEntryID, filter: filterBinding,
+        scopeUnreadCount: timeline.hasUnreadSnapshot ? badgeCounts.unreadCount(of: selection) : nil,
         reader: store.reader, onToggleRead: toggleRowRead, onMarkAllRead: { markAllReadTarget = $0 },
         onRenderedUnreadChange: { timeline.visibleEntriesChanged(renderedUnreadIDs: $0) },
         onSignInAgain: { isSignInPresented = true })
@@ -148,35 +146,24 @@ struct ReadingRootView: View {
     }
   }
 
-  private func title(of selection: SidebarSelection) -> String {
-    switch selection {
-    case .allArticles: "All Articles"
-    case .folder(let label): folders.first { $0.label == label }?.displayName ?? "Articles"
-    case .category(let label): allCategories.first { $0.label == label }?.displayName ?? "Articles"
-    }
-  }
-
   // MARK: - Scope rows
 
-  /// The unread counts of the scopes from the cached snapshot. Never a new
-  /// aggregation. `body` reads it once.
-  private var badgeCounts: SidebarBadgeCounts {
-    SidebarBadgeCounts(snapshot: timeline.unreadSnapshot, pendingReadIDs: timeline.pendingReadIDs)
+  /// The counts from the cached snapshot less the optimistic reads. Never a
+  /// new aggregation.
+  private func updateBadgeCounts() {
+    let counts = SidebarBadgeCounts(snapshot: timeline.unreadSnapshot, pendingReadIDs: timeline.pendingReadIDs)
+    if counts != badgeCounts { badgeCounts = counts }
   }
 
-  /// Only folders that hold a category show, as on the Mac.
-  private var folderGroups: [ScopeFolderGroup] {
-    folders.compactMap { folder in
-      let categories = allCategories.inFolder(folder.label)
-      guard !categories.isEmpty else { return nil }
-      return ScopeFolderGroup(
-        label: folder.label, displayName: folder.displayName,
-        categories: categories.map { ScopeCategory(label: $0.label, displayName: $0.displayName) })
-    }
-  }
-
-  private var rootCategoryRows: [ScopeCategory] {
-    rootCategories.map { ScopeCategory(label: $0.label, displayName: $0.displayName) }
+  /// The binding of both lists. A change flushes the overlay once.
+  private var filterBinding: Binding<ArticleFilter> {
+    Binding(
+      get: { filter },
+      set: { next in
+        guard next != filter else { return }
+        filter = next
+        timeline.flushPendingReads(.filterChange)
+      })
   }
 
   // MARK: - Selection
