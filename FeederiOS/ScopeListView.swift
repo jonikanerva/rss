@@ -24,49 +24,6 @@ nonisolated struct ScopeCategory: Equatable, Identifiable, Sendable {
   var id: String { label }
 }
 
-/// The folders and categories of the scope list, in sidebar order. Only
-/// folders that hold a category show, as in the Mac sidebar.
-nonisolated struct ScopeTaxonomy: Equatable, Sendable {
-  let folderGroups: [ScopeFolderGroup]
-  let rootCategories: [ScopeCategory]
-  /// The folder label of each category, in category order. A change means
-  /// that a category moved, or that a category was added or removed.
-  let categoryFolderLabels: [String?]
-  /// A folder and a category can share a label, so each has its own map.
-  let folderNames: [String: String]
-  let categoryNames: [String: String]
-
-  /// The title of the article list of a scope.
-  func title(of selection: SidebarSelection) -> String {
-    switch selection {
-    case .allArticles: "All Articles"
-    case .folder(let label): folderNames[label] ?? "Articles"
-    case .category(let label): categoryNames[label] ?? "Articles"
-    }
-  }
-}
-
-extension ScopeTaxonomy {
-  /// `folders` and `categories` must be in their sort order.
-  @MainActor
-  init(folders: [Folder], categories: [Category]) {
-    folderGroups = folders.compactMap { folder in
-      let inFolder = categories.inFolder(folder.label)
-      guard !inFolder.isEmpty else { return nil }
-      return ScopeFolderGroup(
-        label: folder.label, displayName: folder.displayName,
-        categories: inFolder.map { ScopeCategory(label: $0.label, displayName: $0.displayName) })
-    }
-    rootCategories = categories.compactMap {
-      $0.folderLabel == nil ? ScopeCategory(label: $0.label, displayName: $0.displayName) : nil
-    }
-    categoryFolderLabels = categories.map(\.folderLabel)
-    folderNames = Dictionary(folders.map { ($0.label, $0.displayName) }, uniquingKeysWith: { first, _ in first })
-    categoryNames = Dictionary(
-      categories.map { ($0.label, $0.displayName) }, uniquingKeysWith: { first, _ in first })
-  }
-}
-
 /// The level of a scope row that has no caret.
 nonisolated enum ScopeRowLevel: Sendable {
   /// All Articles and the categories outside a folder.

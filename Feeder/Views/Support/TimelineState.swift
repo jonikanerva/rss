@@ -40,7 +40,8 @@ final class TimelineState {
   /// and this overlay hold disjoint IDs.
   private(set) var pendingUnreadIDs: Set<Int> = []
   /// The cached sidebar aggregation. Only `refreshUnreadSnapshot(cutoffDate:)`
-  /// writes it; never aggregate inside `body`.
+  /// writes a new aggregation, and `accountDataDeleted()` clears it; never
+  /// aggregate inside `body`.
   private(set) var unreadSnapshot: UnreadCountsSnapshot = .empty
   /// The first fetched snapshot is applied. Before it, `unreadSnapshot` reads
   /// as no unread article, which is not known yet.

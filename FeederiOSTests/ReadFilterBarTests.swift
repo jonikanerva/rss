@@ -3,10 +3,9 @@ import Testing
 
 @testable import Feeder
 
-/// Pins the rules of the iPhone bottom bar and its Read/Unread filter: the
-/// folders and categories that the scope list receives, which scope rows show
-/// in each mode, the badge of each row, the empty state, when Mark All as Read
-/// is enabled, and the symbols of the read-state actions.
+/// Pins the rules of the iPhone bottom bar and its Read/Unread filter: which
+/// scope rows show in each mode, the badge of each row, the empty state, when
+/// Mark All as Read is enabled, and the symbols of the read-state actions.
 @MainActor
 @Suite("iPhone read filter bar")
 struct ReadFilterBarTests {
@@ -154,65 +153,6 @@ struct ReadFilterBarTests {
   func markAllWithoutASnapshotIsEnabledOnlyInUnreadMode() {
     #expect(MarkAllReadAvailability.isEnabled(filter: .unread, scopeUnreadCount: nil))
     #expect(MarkAllReadAvailability.isEnabled(filter: .read, scopeUnreadCount: nil) == false)
-  }
-
-  // MARK: - Taxonomy
-
-  /// Technology holds Apple and AI, Media holds no category, and World News
-  /// is outside a folder. The arrays are in their sort order, as the queries
-  /// return them.
-  private static func taxonomy(technologyName: String = "Technology") -> ScopeTaxonomy {
-    ScopeTaxonomy(
-      folders: [
-        Folder(label: "technology", displayName: technologyName, sortOrder: 0),
-        Folder(label: "media", displayName: "Media", sortOrder: 1),
-      ],
-      categories: [
-        Feeder.Category(
-          label: "apple", displayName: "Apple", categoryDescription: "", sortOrder: 0, folderLabel: "technology"),
-        Feeder.Category(label: "world", displayName: "World News", categoryDescription: "", sortOrder: 1),
-        Feeder.Category(
-          label: "ai", displayName: "AI", categoryDescription: "", sortOrder: 2, folderLabel: "technology"),
-      ])
-  }
-
-  /// A folder with no category shows in neither mode, as in the Mac sidebar.
-  @Test
-  func scopeListReceivesEachFolderThatHoldsACategoryWithItsCategoriesInOrder() {
-    #expect(
-      Self.taxonomy().folderGroups == [
-        ScopeFolderGroup(
-          label: "technology", displayName: "Technology",
-          categories: [
-            ScopeCategory(label: "apple", displayName: "Apple"), ScopeCategory(label: "ai", displayName: "AI"),
-          ])
-      ])
-  }
-
-  @Test
-  func scopeListReceivesTheCategoriesOutsideAFolder() {
-    #expect(Self.taxonomy().rootCategories == [ScopeCategory(label: "world", displayName: "World News")])
-  }
-
-  @Test
-  func articleListTitleNamesTheScope() {
-    let taxonomy = Self.taxonomy()
-    #expect(taxonomy.title(of: .allArticles) == "All Articles")
-    #expect(taxonomy.title(of: .folder("technology")) == "Technology")
-    #expect(taxonomy.title(of: .category("ai")) == "AI")
-    #expect(taxonomy.title(of: .category("gone")) == "Articles")
-  }
-
-  /// A move of a category changes this list, and the reading stack then
-  /// refreshes the folder timelines.
-  @Test
-  func categoryFolderLabelsFollowTheCategoryOrder() {
-    #expect(Self.taxonomy().categoryFolderLabels == ["technology", nil, "technology"])
-  }
-
-  @Test
-  func aRenamedFolderGivesANewTaxonomy() {
-    #expect(Self.taxonomy(technologyName: "Tech") != Self.taxonomy())
   }
 
   // MARK: - Symbols
