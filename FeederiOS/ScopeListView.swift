@@ -17,10 +17,65 @@ nonisolated struct ScopeCategory: Equatable, Identifiable, Sendable {
   var id: String { label }
 }
 
+/// One row of a folder section of the scope list.
+nonisolated enum ScopeFolderRow: Equatable, Identifiable, Sendable {
+  /// The caret that expands and collapses the folder, and the link to the
+  /// folder timeline.
+  case folder(ScopeFolderGroup, isExpanded: Bool)
+  /// A category of the folder. Its text starts below the folder name.
+  case category(ScopeCategory)
+
+  /// Unique across folders and categories, which can share a label. The
+  /// expansion state is not part of it, so a toggle keeps the row identity.
+  var id: String {
+    switch self {
+    case .folder(let group, _): "folder:\(group.label)"
+    case .category(let category): "category:\(category.label)"
+    }
+  }
+
+  /// The folder row comes first. Its categories follow only while the folder
+  /// is expanded. No other row opens the folder timeline.
+  static func rows(of group: ScopeFolderGroup, isExpanded: Bool) -> [ScopeFolderRow] {
+    [.folder(group, isExpanded: isExpanded)] + (isExpanded ? group.categories.map(ScopeFolderRow.category) : [])
+  }
+}
+
+/// The geometry of the folder caret.
+nonisolated enum ScopeRowLayout {
+  /// The smallest touch target of the caret, in points.
+  static let minimumTouchTarget: CGFloat = 44
+
+  /// The width of the caret column. It grows with Dynamic Type and never goes
+  /// below the touch target. The category rows of a folder start their text
+  /// at this inset, so it lines up with the folder name.
+  static func caretColumnWidth(scaled: CGFloat) -> CGFloat {
+    max(minimumTouchTarget, scaled)
+  }
+}
+
+/// The VoiceOver text of the scope rows. The caret and the folder name are
+/// two elements, so one activation either toggles the folder or opens it.
+nonisolated enum ScopeRowAccessibility {
+  static func caretLabel(folderName: String) -> String {
+    "\(folderName) categories"
+  }
+
+  static func caretValue(isExpanded: Bool) -> String {
+    isExpanded ? "Expanded" : "Collapsed"
+  }
+
+  /// Empty at zero, as the badge shows no count at zero.
+  static func unreadValue(_ count: Int) -> String {
+    count > 0 ? "\(count) unread" : ""
+  }
+}
+
 /// The first screen of the iPhone: the Mac sidebar content as a list. All
 /// Articles comes first, then each folder with its categories, then the
-/// categories outside a folder. A folder row only expands and collapses the
-/// folder; its first child row opens the folder timeline.
+/// categories outside a folder. The rows show no icon and no disclosure
+/// indicator. In a folder row, the leading caret only expands and collapses
+/// the folder, and the rest of the row only opens the folder timeline.
 struct ScopeListView: View {
   let badgeCounts: SidebarBadgeCounts
   let folderGroups: [ScopeFolderGroup]
@@ -32,26 +87,39 @@ struct ScopeListView: View {
   let onShowClassificationSettings: () -> Void
   @Environment(ForegroundSession.self)
   private var session
+  @Environment(\.accessibilityReduceMotion)
+  private var reduceMotion
+  /// The caret glyph and its gap; `ScopeRowLayout` keeps the touch target.
+  @ScaledMetric(relativeTo: .body)
+  private var scaledCaretColumn: CGFloat = 24
 
   var body: some View {
     List {
       SyncFailureSection(onSignInAgain: onSignInAgain)
       ClassificationFailureSection(onOpenSettings: onShowClassificationSettings)
       Section {
-        scopeRow(.allArticles, title: "All Articles", systemImage: "tray.full", count: badgeCounts.allArticles)
+        scopeRow(.allArticles, title: "All Articles", count: badgeCounts.allArticles)
       }
       ForEach(folderGroups) { group in
         Section {
-          folderGroup(group)
+          ForEach(ScopeFolderRow.rows(of: group, isExpanded: collapsedFolders[isExpanded: group.label])) { row in
+            switch row {
+            case .folder(let group, let isExpanded):
+              folderRow(group, isExpanded: isExpanded)
+            case .category(let category):
+              categoryRow(category, textInset: caretColumnWidth)
+            }
+          }
         }
       }
       if !rootCategories.isEmpty {
         Section {
-          ForEach(rootCategories) { categoryRow($0) }
+          ForEach(rootCategories) { categoryRow($0, textInset: 0) }
         }
       }
     }
     .listStyle(.insetGrouped)
+    .navigationLinkIndicatorVisibility(.hidden)
     .navigationTitle("Feeder")
     .refreshable { await session.refreshReadState() }
     .toolbar {
@@ -62,32 +130,53 @@ struct ScopeListView: View {
     }
   }
 
-  /// The folder row is a plain label, not a navigation link: a link in the
-  /// label would open the timeline and toggle the folder in one activation.
-  private func folderGroup(_ group: ScopeFolderGroup) -> some View {
-    DisclosureGroup(isExpanded: $collapsedFolders[isExpanded: group.label]) {
-      NavigationLink(value: ReadingRoute.scope(.folder(group.label))) {
-        Label("All \(group.displayName)", systemImage: "tray.full")
+  private var caretColumnWidth: CGFloat {
+    ScopeRowLayout.caretColumnWidth(scaled: scaledCaretColumn)
+  }
+
+  /// The caret and the link are separate touch targets and separate
+  /// accessibility elements. A default-style button would fire with every tap
+  /// on the row, so the caret uses the borderless style.
+  private func folderRow(_ group: ScopeFolderGroup, isExpanded: Bool) -> some View {
+    let count = badgeCounts.byFolder[group.label, default: 0]
+    return HStack(spacing: 0) {
+      Button {
+        withAnimation(reduceMotion ? nil : .default) {
+          collapsedFolders[isExpanded: group.label].toggle()
+        }
+      } label: {
+        Image(systemName: isExpanded ? "chevron.down" : "chevron.forward")
+          .foregroundStyle(.secondary)
+          .frame(width: caretColumnWidth, alignment: .leading)
+          .frame(minHeight: ScopeRowLayout.minimumTouchTarget)
+          .contentShape(.rect)
       }
-      ForEach(group.categories) { categoryRow($0) }
-    } label: {
-      Label(group.displayName, systemImage: "folder")
-        .badge(badgeCounts.byFolder[group.label, default: 0])
+      .buttonStyle(.borderless)
+      .accessibilityLabel(ScopeRowAccessibility.caretLabel(folderName: group.displayName))
+      .accessibilityValue(ScopeRowAccessibility.caretValue(isExpanded: isExpanded))
+      NavigationLink(value: ReadingRoute.scope(.folder(group.label))) {
+        Text(group.displayName)
+          .frame(maxWidth: .infinity, alignment: .leading)
+      }
+      .accessibilityValue(ScopeRowAccessibility.unreadValue(count))
     }
+    .accessibilityElement(children: .contain)
+    .badge(count)
   }
 
-  private func categoryRow(_ category: ScopeCategory) -> some View {
+  private func categoryRow(_ category: ScopeCategory, textInset: CGFloat) -> some View {
     scopeRow(
-      .category(category.label), title: category.displayName, systemImage: "tag",
-      count: badgeCounts.byCategory[category.label, default: 0])
+      .category(category.label), title: category.displayName,
+      count: badgeCounts.byCategory[category.label, default: 0], textInset: textInset)
   }
 
-  private func scopeRow(_ selection: SidebarSelection, title: String, systemImage: String, count: Int) -> some View {
+  private func scopeRow(_ selection: SidebarSelection, title: String, count: Int, textInset: CGFloat = 0) -> some View {
     NavigationLink(value: ReadingRoute.scope(selection)) {
-      Label(title, systemImage: systemImage)
+      Text(title)
+        .padding(.leading, textInset)
     }
     .badge(count)
-    .accessibilityValue(count > 0 ? "\(count) unread" : "")
+    .accessibilityValue(ScopeRowAccessibility.unreadValue(count))
   }
 }
 
@@ -191,7 +280,7 @@ private func syncedEngine(daysAgo: Int = 0) -> SyncEngine {
     syncEngine: syncedEngine(), technologyName: "Technology, Science, and the Business of Consumer Electronics")
 }
 
-#Preview("Scopes - Folders, Largest Text") {
+#Preview("Scopes - One Folder Collapsed, Largest Text") {
   scopeListPreview(
     syncEngine: syncedEngine(), collapsedFolderLabels: ["media"],
     technologyName: "Technology, Science, and the Business of Consumer Electronics"
