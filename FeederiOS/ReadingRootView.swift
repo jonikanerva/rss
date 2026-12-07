@@ -34,9 +34,9 @@ struct ReadingRootView: View {
   @State
   private var selectedEntry: Entry?
   /// One filter for the scope list and every article list. It stays when the
-  /// user goes back, and it is not stored. Only the lists read it, through
-  /// `filterBinding`. `body` must not read it, so that a mode switch does not
-  /// evaluate `body` and build the scope rows again.
+  /// user goes back, and it is not stored. `body` passes only `$filter`: it
+  /// must not read the value or wrap it in a `Binding(get:set:)`, so that a
+  /// mode switch does not evaluate `body` and build the scope rows again.
   @State
   private var filter: ArticleFilter = .unread
   /// The scope whose Mark All as Read waits for the alert answer. The stack
@@ -61,7 +61,7 @@ struct ReadingRootView: View {
     NavigationStack(path: $path) {
       ScopeListView(
         counts: badgeCounts, hasCounts: timeline.hasUnreadSnapshot, folderGroups: folderGroups,
-        rootCategories: rootCategoryRows, filter: filterBinding, collapsedFolders: $collapsedFolders,
+        rootCategories: rootCategoryRows, filter: $filter, collapsedFolders: $collapsedFolders,
         onSignInAgain: { isSignInPresented = true }, onShowSettings: { settingsSheet = SettingsSheet(route: nil) },
         onShowClassificationSettings: { settingsSheet = SettingsSheet(route: .classification) }
       )
@@ -69,7 +69,7 @@ struct ReadingRootView: View {
         destination(for: route)
       }
     }
-    .modifier(ReadOverlayEnvironment(timeline: timeline, badgeCounts: $badgeCounts))
+    .modifier(ReadOverlayEnvironment(timeline: timeline, badgeCounts: $badgeCounts, filter: $filter))
     .onChange(of: ReadingPath.scope(in: path)) { _, scope in
       // A new list fetches its own first page, so no list refresh.
       timeline.flushPendingReads(.sidebarChange)
@@ -128,7 +128,7 @@ struct ReadingRootView: View {
       TimelineView(
         selection: selection, title: title(of: selection), cutoffDate: syncEngine.queryCutoffDate,
         accountDataVersion: timeline.accountDataVersion, refreshVersion: timeline.listVersion,
-        pinnedFeedbinEntryID: selectedEntry?.feedbinEntryID, filter: filterBinding,
+        pinnedFeedbinEntryID: selectedEntry?.feedbinEntryID, filter: $filter,
         scopeUnreadCount: timeline.hasUnreadSnapshot ? badgeCounts.unreadCount(of: selection) : nil,
         reader: store.reader, onToggleRead: toggleRowRead, onMarkAllRead: { markAllReadTarget = $0 },
         onRenderedUnreadChange: { timeline.visibleEntriesChanged(renderedUnreadIDs: $0) },
@@ -168,17 +168,6 @@ struct ReadingRootView: View {
 
   private var rootCategoryRows: [ScopeCategory] {
     rootCategories.map { ScopeCategory(label: $0.label, displayName: $0.displayName) }
-  }
-
-  /// The binding of both lists. A change flushes the overlay once.
-  private var filterBinding: Binding<ArticleFilter> {
-    Binding(
-      get: { filter },
-      set: { next in
-        guard next != filter else { return }
-        filter = next
-        timeline.flushPendingReads(.filterChange)
-      })
   }
 
   // MARK: - Selection
@@ -256,14 +245,17 @@ struct ReadingRootView: View {
   }
 }
 
-/// Passes the read overlays of the window to the rows, and builds the badge
-/// counts again when the snapshot or the read overlay changes. These reads
-/// sit here and not in `ReadingRootView.body`: an overlay change, for example
-/// the flush of a mode switch, must not evaluate that body.
+/// Passes the read overlays of the window to the rows, builds the badge
+/// counts again when the snapshot or the read overlay changes, and flushes
+/// the overlay when the filter changes. These reads sit here and not in
+/// `ReadingRootView.body`: a mode switch and its flush must not evaluate that
+/// body.
 private struct ReadOverlayEnvironment: ViewModifier {
   let timeline: TimelineState
   @Binding
   var badgeCounts: SidebarBadgeCounts
+  @Binding
+  var filter: ArticleFilter
 
   func body(content: Content) -> some View {
     content
@@ -271,6 +263,7 @@ private struct ReadOverlayEnvironment: ViewModifier {
       .environment(\.pendingUnreadIDs, timeline.pendingUnreadIDs)
       .onChange(of: timeline.unreadSnapshot, initial: true) { updateBadgeCounts() }
       .onChange(of: timeline.pendingReadIDs) { updateBadgeCounts() }
+      .onChange(of: filter) { timeline.flushPendingReads(.filterChange) }
   }
 
   /// The cached snapshot less the optimistic reads. Never a new aggregation.
