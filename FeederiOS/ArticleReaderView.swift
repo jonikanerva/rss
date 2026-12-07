@@ -1,4 +1,3 @@
-import SwiftData
 import SwiftUI
 import UIKit
 import WebKit
@@ -20,13 +19,16 @@ nonisolated func articleWebScale(for size: DynamicTypeSize) -> CGFloat {
   return UIFontMetrics(forTextStyle: .body).scaledValue(for: 17, compatibleWith: traits) / 16
 }
 
-/// One article on the iPhone. Each new article opens in the web reader. The
-/// toolbar switches the reader, toggles the read state, and opens the article
-/// in the default browser.
+/// One article on the iPhone. The screen shows the header of the row that
+/// opened it at once, and loads the stored article off the main actor. Each
+/// new article opens in the web reader. The toolbar switches the reader,
+/// toggles the read state, and opens the article in the default browser.
 struct ArticleReaderView: View {
-  let entry: Entry
+  let row: EntryRowDTO
   let isRead: Bool
   let onToggleRead: () -> Void
+  @State
+  private var content: ArticleContentModel
   @State
   private var mode: ArticleReaderMode
   private let rendersWebArticle: Bool
@@ -34,49 +36,129 @@ struct ArticleReaderView: View {
   private var openURL
 
   /// `mode` seeds the previews of the native reader. `rendersWebArticle` false
-  /// keeps the web reader at its spinner, for its preview.
+  /// keeps the web reader at its loading header, for its preview.
   init(
-    entry: Entry, isRead: Bool, onToggleRead: @escaping () -> Void, mode: ArticleReaderMode = .web,
+    row: EntryRowDTO, isRead: Bool, onToggleRead: @escaping () -> Void,
+    read: @escaping @Sendable (Int) async throws -> ArticleContentDTO?, mode: ArticleReaderMode = .web,
     rendersWebArticle: Bool = true
   ) {
-    self.entry = entry
+    self.row = row
     self.isRead = isRead
     self.onToggleRead = onToggleRead
     self.rendersWebArticle = rendersWebArticle
+    _content = State(initialValue: ArticleContentModel(read: read))
     _mode = State(initialValue: mode)
   }
 
   var body: some View {
     Group {
-      switch mode {
-      case .web:
-        ArticleWebReaderContainer(entry: entry, rendersArticle: rendersWebArticle)
-      case .native:
-        ArticleNativeReader(entry: entry)
+      switch content.phase {
+      case .loading:
+        ArticleLoadingView(row: row)
+      case .loaded(let article):
+        switch mode {
+        case .web:
+          ArticleWebReaderContainer(row: row, article: article, rendersArticle: rendersWebArticle)
+        case .native:
+          ArticleNativeReader(article: article)
+        }
+      case .unavailable:
+        ArticleUnavailableView()
+      case .failed:
+        ContentUnavailableView(
+          "Article Not Loaded", systemImage: "exclamationmark.triangle",
+          description: Text("Go back and open the article again."))
       }
     }
     .navigationBarTitleDisplayMode(.inline)
     .accessibilityElement(children: .contain)
-    .accessibilityLabel("Article: \(entry.title ?? "Untitled")")
+    .accessibilityLabel("Article: \(row.title ?? "Untitled")")
+    // Back removes the view, and the removal cancels the read.
+    .task(id: row.feedbinEntryID) {
+      await content.load(feedbinEntryID: row.feedbinEntryID)
+    }
     .toolbar {
-      ToolbarItemGroup(placement: .bottomBar) {
-        Button {
-          mode = mode == .web ? .native : .web
-        } label: {
-          Label(
-            mode == .web ? "Reader Mode" : "Web Mode",
-            systemImage: mode == .web ? "doc.plaintext" : "doc.richtext")
+      if content.phase.showsArticle {
+        ToolbarItemGroup(placement: .bottomBar) {
+          Button {
+            mode = mode == .web ? .native : .web
+          } label: {
+            Label(
+              mode == .web ? "Reader Mode" : "Web Mode",
+              systemImage: mode == .web ? "doc.plaintext" : "doc.richtext")
+          }
+          Spacer()
+          Button(action: onToggleRead) {
+            ToggleReadLabel(isRead: isRead)
+          }
+          Spacer()
+          Button("Open in Browser", systemImage: "safari") {
+            if let url = browserURL(forEntryLink: row.url) { openURL(url) }
+          }
+          .disabled(browserURL(forEntryLink: row.url) == nil)
         }
-        Spacer()
-        Button(action: onToggleRead) {
-          ToggleReadLabel(isRead: isRead)
-        }
-        Spacer()
-        Button("Open in Browser", systemImage: "safari") {
-          if let url = browserURL(forEntryLink: entry.url) { openURL(url) }
-        }
-        .disabled(browserURL(forEntryLink: entry.url) == nil)
       }
+    }
+  }
+}
+
+extension ArticleContentPhase {
+  /// The article loads or shows, so its actions apply.
+  fileprivate var showsArticle: Bool {
+    switch self {
+    case .loading, .loaded: true
+    case .unavailable, .failed: false
+    }
+  }
+}
+
+// MARK: - Loading header
+
+/// The header of the web reader from the row, while the article loads. It
+/// uses the sizes and the spacing of the header in `article-style.css` at the
+/// same scale, so that the web reader replaces it at the same place.
+private struct ArticleLoadingView: View {
+  let row: EntryRowDTO
+  @Environment(\.dynamicTypeSize)
+  private var dynamicTypeSize
+
+  var body: some View {
+    // A CSS pixel of the web view is one point.
+    let rootSize = 16 * articleWebScale(for: dynamicTypeSize)
+    let dateSize = rootSize * 0.75
+    let domainSize = rootSize * 0.875
+    ScrollView {
+      VStack(alignment: .leading, spacing: 0) {
+        // The stylesheet sets a line height of 1.65 on the body text.
+        Text(DetailDateFormatting.formatDate(row.publishedAt))
+          .font(.system(size: dateSize, weight: .semibold))
+          .foregroundStyle(.secondary)
+          .frame(minHeight: dateSize * 1.65)
+          .padding(.bottom, 8)
+        Text(row.title ?? "Untitled")
+          .font(.system(size: rootSize * 1.625, weight: .bold))
+          .accessibilityAddTraits(.isHeader)
+          .padding(.bottom, 12)
+        HStack(spacing: 8) {
+          Text(row.feedInitial)
+            .font(.system(size: 11, weight: .bold))
+            .foregroundStyle(.secondary)
+            .frame(width: 20, height: 20)
+            .background(.tertiary.opacity(0.3), in: .rect(cornerRadius: 4))
+            .accessibilityHidden(true)
+          if let domain = row.displayDomain {
+            Text(domain.lowercased())
+              .font(.system(size: domainSize, weight: .medium))
+              .foregroundStyle(.secondary)
+          }
+        }
+        .frame(minHeight: domainSize * 1.65)
+        ProgressView()
+          .frame(maxWidth: .infinity)
+          .padding(.top, 24)
+      }
+      .padding(16)
+      .frame(maxWidth: .infinity, alignment: .leading)
     }
   }
 }
@@ -84,10 +166,12 @@ struct ArticleReaderView: View {
 // MARK: - Web reader
 
 /// Renders the article HTML off the main actor and hosts the web view. The
-/// previous article stays visible while a new one renders. A new Dynamic Type
-/// size renders the HTML again at the new scale.
+/// loading header shows until the HTML is ready. A new Dynamic Type size
+/// renders the HTML again at the new scale, and the rendered article stays
+/// visible until then.
 private struct ArticleWebReaderContainer: View {
-  let entry: Entry
+  let row: EntryRowDTO
+  let article: ArticleContentDTO
   let rendersArticle: Bool
   @Environment(\.dynamicTypeSize)
   private var dynamicTypeSize
@@ -103,38 +187,29 @@ private struct ArticleWebReaderContainer: View {
   var body: some View {
     Group {
       if let renderedHTML {
-        ArticleWebReader(entry: entry, renderedHTML: renderedHTML)
+        ArticleWebReader(feedbinEntryID: article.feedbinEntryID, baseURL: article.url, renderedHTML: renderedHTML)
       } else {
-        ProgressView()
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
+        ArticleLoadingView(row: row)
       }
     }
-    .task(id: "\(entry.feedbinEntryID)|\(dynamicTypeSize)") {
+    .task(id: "\(article.feedbinEntryID)|\(dynamicTypeSize)") {
       guard rendersArticle else { return }
-      let html = await renderHTML(scaleFactor: articleWebScale(for: dynamicTypeSize))
+      let html = await Self.renderHTML(article, scaleFactor: articleWebScale(for: dynamicTypeSize))
       guard !Task.isCancelled else { return }
       renderedHTML = html
     }
   }
 
-  /// Reads the main-actor values of `entry` here, and renders the plain values
-  /// in a detached task.
-  private func renderHTML(scaleFactor: CGFloat) async -> String {
+  private static func renderHTML(_ article: ArticleContentDTO, scaleFactor: CGFloat) async -> String {
     let signpost = perfSignposter.beginInterval(PerformanceSignpostName.detailRender)
     defer { perfSignposter.endInterval(PerformanceSignpostName.detailRender, signpost) }
-    let body = entry.feedHTML
-    let title = entry.title
-    let author = entry.author
-    let publishedAt = entry.publishedAt
-    let displayDomain = entry.displayDomain
-    let faviconBase64 = entry.feed?.faviconData?.base64EncodedString()
-    let feedTitleInitial = entry.feed?.title.first
-    let template = Self.articleTemplate
-    let css = Self.articleCSS
+    let template = articleTemplate
+    let css = articleCSS
     return await Task.detached(priority: .userInitiated) {
       renderArticleHTML(
-        feedHTMLBody: body, title: title, author: author, publishedAt: publishedAt,
-        displayDomain: displayDomain, faviconBase64: faviconBase64, feedTitleInitial: feedTitleInitial,
+        feedHTMLBody: article.feedHTML, title: article.title, author: article.author,
+        publishedAt: article.publishedAt, displayDomain: article.displayDomain,
+        faviconBase64: article.faviconBase64, feedTitleInitial: article.feedTitleInitial,
         scaleFactor: scaleFactor, template: template, css: css)
     }.value
   }
@@ -143,7 +218,9 @@ private struct ArticleWebReaderContainer: View {
 /// The article web view of the iPhone. `ArticleWebCoordinator` and
 /// `ArticleWebConfiguration` hold the policy that the Mac reader also uses.
 struct ArticleWebReader: UIViewRepresentable {
-  let entry: Entry
+  let feedbinEntryID: Int
+  /// The stored link of the article. It can be empty or fail to parse.
+  let baseURL: String
   let renderedHTML: String
 
   /// The link preview stays off: a long press would show the link
@@ -170,12 +247,12 @@ struct ArticleWebReader: UIViewRepresentable {
     // allocate on every update.
     let htmlHash = renderedHTML.hashValue
     guard
-      context.coordinator.currentEntryID != entry.feedbinEntryID
+      context.coordinator.currentEntryID != feedbinEntryID
         || context.coordinator.currentHTMLHash != htmlHash
     else { return }
-    context.coordinator.currentEntryID = entry.feedbinEntryID
+    context.coordinator.currentEntryID = feedbinEntryID
     context.coordinator.currentHTMLHash = htmlHash
-    context.coordinator.load(renderedHTML, baseURL: URL(string: entry.url))
+    context.coordinator.load(renderedHTML, baseURL: URL(string: baseURL))
   }
 }
 
@@ -183,7 +260,7 @@ struct ArticleWebReader: UIViewRepresentable {
 
 /// The stored article blocks in native views. The text follows Dynamic Type.
 private struct ArticleNativeReader: View {
-  let entry: Entry
+  let article: ArticleContentDTO
   @State
   private var blocks: [ArticleBlock] = []
 
@@ -198,26 +275,26 @@ private struct ArticleNativeReader: View {
       .padding()
       .frame(maxWidth: .infinity, alignment: .leading)
     }
-    .task(id: entry.articleBlocksData) {
+    .task(id: article.feedbinEntryID) {
       blocks = decodeBlocks(
-        data: entry.articleBlocksData, fallbackPlainText: entry.plainText, fallbackURL: entry.url)
+        data: article.articleBlocksData, fallbackPlainText: article.plainText, fallbackURL: article.url)
     }
   }
 
   private var header: some View {
     VStack(alignment: .leading, spacing: 6) {
-      Text(DetailDateFormatting.formatDate(entry.publishedAt))
+      Text(DetailDateFormatting.formatDate(article.publishedAt))
         .font(.subheadline)
         .foregroundStyle(.secondary)
-      Text(entry.title ?? "Untitled")
+      Text(article.title ?? "Untitled")
         .font(.title.bold())
         .accessibilityAddTraits(.isHeader)
-      if let author = entry.author, !author.isEmpty {
+      if let author = article.author, !author.isEmpty {
         Text(author)
           .font(.subheadline)
           .foregroundStyle(.secondary)
       }
-      if let domain = entry.displayDomain, !domain.isEmpty {
+      if let domain = article.displayDomain, !domain.isEmpty {
         Text(domain.lowercased())
           .font(.subheadline)
           .foregroundStyle(.secondary)
@@ -228,28 +305,34 @@ private struct ArticleNativeReader: View {
 
 // MARK: - Previews
 
+/// A row and its stored article, with no store.
+@MainActor
+private func previewArticle(content: String) -> (EntryRowDTO, ArticleContentDTO) {
+  let published = Date(timeIntervalSince1970: 1_789_560_000)
+  let row = EntryRowDTO(
+    persistentID: PreviewSupport.mintEntryIdentifiers(count: 1)[0], feedbinEntryID: 1,
+    title: "Apple unveils a new chip with record performance", url: "https://example.com/1",
+    formattedPublishedTime: "09.30", displayDomain: "theverge.com", excerpt: "Apple today announced a new chip.",
+    isRead: false, publishedAt: published, feedFeedbinID: 1, feedInitial: "T")
+  let article = ArticleContentDTO(
+    feedbinEntryID: 1, title: row.title, author: "Tom Warren", url: row.url, publishedAt: published,
+    displayDomain: "theverge.com", feedHTML: content, faviconBase64: nil, feedTitleInitial: "T",
+    articleBlocksData: nil, plainText: "Apple today announced a new chip.")
+  return (row, article)
+}
+
+/// `read` gives the load phase that the preview shows.
 @MainActor
 private func readerPreview(
-  content: String, isRead: Bool = false, mode: ArticleReaderMode = .web, rendersWebArticle: Bool = true
+  isRead: Bool = false, mode: ArticleReaderMode = .web, rendersWebArticle: Bool = true,
+  read: @escaping @Sendable (ArticleContentDTO) async throws -> ArticleContentDTO?
 ) -> some View {
-  let container = PreviewSupport.makeContainer()
-  let feed = Feed(
-    feedbinSubscriptionID: 1, feedbinFeedID: 1, title: "The Verge", feedURL: "https://theverge.com/rss",
-    siteURL: "https://theverge.com", createdAt: .now)
-  container.mainContext.insert(feed)
-  let entry = Entry(
-    feedbinEntryID: 1, title: "Apple unveils a new chip with record performance", author: "Tom Warren",
-    url: "https://example.com/1", content: content, summary: nil, extractedContentURL: nil,
-    publishedAt: .now.addingTimeInterval(-3600), createdAt: .now)
-  entry.feed = feed
-  entry.displayDomain = "theverge.com"
-  entry.plainText = "Apple today announced a new chip."
-  container.mainContext.insert(entry)
+  let (row, article) = previewArticle(content: readerPreviewHTML)
   return NavigationStack {
     ArticleReaderView(
-      entry: entry, isRead: isRead, onToggleRead: {}, mode: mode, rendersWebArticle: rendersWebArticle)
+      row: row, isRead: isRead, onToggleRead: {}, read: { _ in try await read(article) }, mode: mode,
+      rendersWebArticle: rendersWebArticle)
   }
-  .modelContainer(container)
 }
 
 /// Inline HTML only: a preview must not load a remote resource.
@@ -259,24 +342,49 @@ private let readerPreviewHTML = """
   <blockquote><p>It is the fastest chip that we have ever made.</p></blockquote>
   """
 
+private struct PreviewReadFailure: Error {}
+
+#Preview("Reader - Loading") {
+  readerPreview { _ in
+    try await Task.sleep(for: .seconds(3600))
+    return nil
+  }
+}
+
+#Preview("Reader - Loading, Largest Text") {
+  readerPreview { _ in
+    try await Task.sleep(for: .seconds(3600))
+    return nil
+  }
+  .dynamicTypeSize(.accessibility5)
+}
+
 #Preview("Reader - Web") {
-  readerPreview(content: readerPreviewHTML)
+  readerPreview { $0 }
 }
 
 #Preview("Reader - Web, Rendering") {
-  readerPreview(content: readerPreviewHTML, rendersWebArticle: false)
+  readerPreview(rendersWebArticle: false) { $0 }
 }
 
 #Preview("Reader - Web, Read, Largest Text") {
-  readerPreview(content: readerPreviewHTML, isRead: true)
+  readerPreview(isRead: true) { $0 }
     .dynamicTypeSize(.accessibility5)
 }
 
 #Preview("Reader - Native") {
-  readerPreview(content: readerPreviewHTML, mode: .native)
+  readerPreview(mode: .native) { $0 }
 }
 
 #Preview("Reader - Native, Largest Text") {
-  readerPreview(content: readerPreviewHTML, mode: .native)
+  readerPreview(mode: .native) { $0 }
     .dynamicTypeSize(.accessibility5)
+}
+
+#Preview("Reader - Unavailable") {
+  readerPreview { _ in nil }
+}
+
+#Preview("Reader - Failed") {
+  readerPreview { _ in throw PreviewReadFailure() }
 }

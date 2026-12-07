@@ -9,8 +9,6 @@ struct ReadingRootView: View {
   let store: StoreActors
   @Environment(SyncEngine.self)
   private var syncEngine
-  @Environment(\.modelContext)
-  private var modelContext
   @Environment(\.scenePhase)
   private var scenePhase
   @Environment(ForegroundSession.self)
@@ -29,10 +27,6 @@ struct ReadingRootView: View {
   private var badgeCounts: SidebarBadgeCounts = .empty
   @State
   private var path: [ReadingRoute] = []
-  /// The live model of the open article. Only the article change of `path`,
-  /// the account switch reset, and the retention purge write it.
-  @State
-  private var selectedEntry: Entry?
   /// One filter for the scope list and every article list. It stays when the
   /// user goes back, and it is not stored. `body` passes only `$filter`: it
   /// must not read the value or wrap it in a `Binding(get:set:)`, so that a
@@ -75,8 +69,8 @@ struct ReadingRootView: View {
       timeline.flushPendingReads(.sidebarChange)
       if scope == nil { timeline.articleListClosed() }
     }
-    .onChange(of: ReadingPath.article(in: path)) { _, id in
-      selectArticle(id)
+    .onChange(of: ReadingPath.articleRow(in: path)) { _, row in
+      selectArticle(row)
     }
     .onChange(of: scenePhase) {
       if scenePhase == .active {
@@ -88,10 +82,12 @@ struct ReadingRootView: View {
     .modifier(
       TimelineRefreshTasks(
         timeline: timeline, cutoffDate: syncEngine.queryCutoffDate, folderCount: folders.count,
-        categoryCount: allCategories.count, selectedFeedbinEntryID: selectedEntry?.feedbinEntryID)
+        categoryCount: allCategories.count, selectedFeedbinEntryID: selectedRow?.feedbinEntryID)
     )
+    // The stack holds no live `Entry` model, so the reset only closes the
+    // article.
     .modifier(
-      AccountSwitchWindowReset(timeline: timeline, selectedEntryID: articleBinding, selectedEntry: $selectedEntry)
+      AccountSwitchWindowReset(timeline: timeline, selectedEntryID: articleBinding, selectedEntry: .constant(nil))
     )
     .modifier(TimelineSignalRouterModifier(timeline: timeline))
     .modifier(
@@ -114,6 +110,14 @@ struct ReadingRootView: View {
       guard session.sessionStartCount > 0 else { return }
       await purgeExpiredEntries()
     }
+    // The first web view of a launch starts WebKit on the main actor. The
+    // warm moves that cost from the first article open to a moment after the
+    // first frame. The headless host does not warm, for the reason in
+    // `ContentView`.
+    .task(priority: .utility) {
+      await Task.yield()
+      if !HeadlessMode.isEnabled { WebKitPreheat.warmIfNeeded() }
+    }
     // On the stack, not on a screen in it: a push must not run it. Only the
     // account gate removes the stack.
     .onDisappear { timeline.windowClosed() }
@@ -128,19 +132,16 @@ struct ReadingRootView: View {
       TimelineView(
         selection: selection, title: title(of: selection), cutoffDate: syncEngine.queryCutoffDate,
         accountDataVersion: timeline.accountDataVersion, refreshVersion: timeline.listVersion,
-        pinnedFeedbinEntryID: selectedEntry?.feedbinEntryID, filter: $filter,
+        pinnedFeedbinEntryID: selectedRow?.feedbinEntryID, filter: $filter,
         scopeUnreadCount: timeline.hasUnreadSnapshot ? badgeCounts.unreadCount(of: selection) : nil,
         reader: store.reader, onToggleRead: toggleRowRead, onMarkAllRead: { markAllReadTarget = $0 },
         onRenderedUnreadChange: { timeline.visibleEntriesChanged(renderedUnreadIDs: $0) },
         onSignInAgain: { isSignInPresented = true })
-    case .article(let id):
-      if let selectedEntry, selectedEntry.persistentModelID == id {
-        ArticleReaderView(
-          entry: selectedEntry,
-          isRead: timeline.isRead(feedbinEntryID: selectedEntry.feedbinEntryID, storeIsRead: selectedEntry.isRead),
-          onToggleRead: { toggleRead(feedbinEntryID: selectedEntry.feedbinEntryID, storeIsRead: selectedEntry.isRead) })
-      } else {
+    case .article(let row):
+      if syncEngine.isDeletedEntry(row.persistentID) {
         ArticleUnavailableView()
+      } else {
+        OpenArticleScreen(row: row, timeline: timeline, reader: store.reader, onToggleRead: toggleRead)
       }
     }
   }
@@ -182,15 +183,20 @@ struct ReadingRootView: View {
       })
   }
 
-  /// The single writer of `selectedEntry` for a path change. A row of an entry
-  /// that an account switch or a retention purge deleted can stay until the
-  /// list refreshes; its model must not be read.
-  private func selectArticle(_ id: PersistentIdentifier?) {
-    let entry = id.flatMap { syncEngine.isDeletedEntry($0) ? nil : modelContext.model(for: $0) as? Entry }
-    selectedEntry = entry
-    if let entry {
-      timeline.entrySelected(feedbinEntryID: entry.feedbinEntryID, isRead: entry.isRead)
-    }
+  /// The row of the open article. A row of an entry that an account switch or
+  /// a retention purge deleted can stay until the list refreshes; it selects
+  /// nothing.
+  private var selectedRow: EntryRowDTO? {
+    ReadingPath.articleRow(in: path).flatMap { syncEngine.isDeletedEntry($0.persistentID) ? nil : $0 }
+  }
+
+  /// The read intent of an open. It reads no store: the push must not wait.
+  private func selectArticle(_ row: EntryRowDTO?) {
+    guard let row, !syncEngine.isDeletedEntry(row.persistentID) else { return }
+    let storeIsRead = OpenArticleReadState.opensAsRead(row, snapshot: timeline.unreadSnapshot)
+    timeline.entrySelected(
+      feedbinEntryID: row.feedbinEntryID,
+      isRead: timeline.isRead(feedbinEntryID: row.feedbinEntryID, storeIsRead: storeIsRead))
   }
 
   // MARK: - Retention
@@ -200,11 +206,10 @@ struct ReadingRootView: View {
   /// an article that the purge deletes: the guard of deleted entries covers it
   /// only after the purge returns, and the article then closes.
   private func purgeExpiredEntries() async {
-    let kept = selectedEntry.map { Set([$0.feedbinEntryID]) } ?? []
+    let kept = selectedRow.map { Set([$0.feedbinEntryID]) } ?? []
     let deleted = await syncEngine.purgeExpiredEntries(keeping: kept)
     let closed = ReadingPath.closingArticle(path, deleted: deleted)
     guard closed != path else { return }
-    selectedEntry = nil
     path = closed
   }
 
@@ -270,6 +275,26 @@ private struct ReadOverlayEnvironment: ViewModifier {
   private func updateBadgeCounts() {
     let counts = SidebarBadgeCounts(snapshot: timeline.unreadSnapshot, pendingReadIDs: timeline.pendingReadIDs)
     if counts != badgeCounts { badgeCounts = counts }
+  }
+}
+
+/// The open article with its read state. The read state sits here and not in
+/// `ReadingRootView.body`, so that a new sidebar snapshot does not evaluate
+/// that body.
+private struct OpenArticleScreen: View {
+  let row: EntryRowDTO
+  let timeline: TimelineState
+  let reader: DataReader
+  let onToggleRead: (_ feedbinEntryID: Int, _ storeIsRead: Bool) -> Void
+
+  var body: some View {
+    let storeIsRead = OpenArticleReadState.storeIsRead(
+      of: row, snapshot: timeline.unreadSnapshot, hasSnapshot: timeline.hasUnreadSnapshot)
+    let reader = reader
+    ArticleReaderView(
+      row: row, isRead: timeline.isRead(feedbinEntryID: row.feedbinEntryID, storeIsRead: storeIsRead),
+      onToggleRead: { onToggleRead(row.feedbinEntryID, storeIsRead) },
+      read: { try await reader.fetchArticleContent(feedbinEntryID: $0) })
   }
 }
 

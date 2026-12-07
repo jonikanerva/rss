@@ -13,21 +13,24 @@ import WebKit
 struct ReadingStackTests {
   // MARK: - Navigation path
 
-  @Test("The path names its scope and its article")
+  /// The article screen shows its header from the route row, so the push
+  /// needs no store read.
+  @Test("The path names its scope and the row of its article")
   func pathNamesScopeAndArticle() {
-    let id = PreviewSupport.mintEntryIdentifiers(count: 1)[0]
-    let path: [ReadingRoute] = [.scope(.category("apple")), .article(id)]
+    let row = EntryRowDTO.fixture(PreviewSupport.mintEntryIdentifiers(count: 1)[0])
+    let path: [ReadingRoute] = [.scope(.category("apple")), .article(row)]
 
     #expect(ReadingPath.scope(in: path) == .category("apple"))
-    #expect(ReadingPath.article(in: path) == id)
+    #expect(ReadingPath.articleRow(in: path) == row)
+    #expect(ReadingPath.article(in: path) == row.persistentID)
     #expect(ReadingPath.scope(in: []) == nil)
     #expect(ReadingPath.article(in: [.scope(.allArticles)]) == nil)
   }
 
   @Test("Closing the article keeps the scope")
   func closingTheArticleKeepsTheScope() {
-    let id = PreviewSupport.mintEntryIdentifiers(count: 1)[0]
-    let path: [ReadingRoute] = [.scope(.folder("technology")), .article(id)]
+    let row = EntryRowDTO.fixture(PreviewSupport.mintEntryIdentifiers(count: 1)[0])
+    let path: [ReadingRoute] = [.scope(.folder("technology")), .article(row)]
 
     #expect(ReadingPath.closingArticle(path) == [.scope(.folder("technology"))])
     #expect(ReadingPath.closingArticle([.scope(.allArticles)]) == [.scope(.allArticles)])
@@ -38,7 +41,7 @@ struct ReadingStackTests {
   @Test("A purge that deleted the open article closes it, and only then")
   func purgeClosesOnlyADeletedArticle() {
     let ids = PreviewSupport.mintEntryIdentifiers(count: 2)
-    let path: [ReadingRoute] = [.scope(.allArticles), .article(ids[0])]
+    let path: [ReadingRoute] = [.scope(.allArticles), .article(.fixture(ids[0]))]
 
     #expect(ReadingPath.closingArticle(path, deleted: [ids[0]]) == [.scope(.allArticles)])
     #expect(ReadingPath.closingArticle(path, deleted: [ids[1]]) == path)
@@ -63,7 +66,7 @@ struct ReadingStackTests {
       defaults: defaults.defaults, credentialStore: MemoryFeedbinCredentialStore(), account: .unused,
       makeClient: { _ in InertFeedbinClient() }, now: { now })
     engine.attachWriter(writer)
-    let path: [ReadingRoute] = [.scope(.allArticles), .article(open)]
+    let path: [ReadingRoute] = [.scope(.allArticles), .article(.fixture(open))]
 
     let deleted = await engine.purgeExpiredEntries(keeping: [])
 

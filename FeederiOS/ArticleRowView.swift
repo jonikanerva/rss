@@ -95,7 +95,7 @@ struct ArticleRowLink: View {
   }
 
   var body: some View {
-    NavigationLink(value: ReadingRoute.article(row.persistentID)) {
+    NavigationLink(value: ReadingRoute.article(row)) {
       ArticleRowView(row: row)
     }
     .swipeActions(edge: .leading, allowsFullSwipe: true) {
