@@ -153,6 +153,97 @@ struct TimelineStateTests {
     #expect(timeline.snapshotVersion == 1)
   }
 
+  /// The iPhone returns to the scope list right after Mark All as Read: the
+  /// pop sends a sidebar flush before the write ends, and the closed list no
+  /// longer holds its rows. The write must commit and refresh the list. After
+  /// the next snapshot no overlay ID is held, so an unread from another device
+  /// applies in the next pull.
+  @Test
+  func markAllThenPopCompletesAndReleasesTheHoldForALaterRemoteUnread() async throws {
+    let (writer, reader) = try await DataWriterTestSupport.makeWriterAndReader()
+    let store = StoreActors(writer: writer, reader: reader)
+    let client = FakeFeedbinClient()
+    let timer = timer
+    let engine = SyncEngine(
+      defaults: defaults, credentialStore: MemoryFeedbinCredentialStore(),
+      account: .signedIn(username: "reader@example.com"), sleep: { try await timer.sleep($0) })
+    engine.attachWriter(writer)
+    engine.attachClient(client)
+    try await seedUnread([1, 2], in: writer)
+    let timeline = makeTimeline(store: store, engine: engine)
+    timeline.visibleEntriesChanged(renderedUnreadIDs: [1, 2])
+    await timeline.refreshUnreadSnapshot(cutoffDate: .distantPast)
+    let plan = MarkAllReadPlan(markTarget: .all, optimisticIDs: [1, 2], clearsArticleSelection: true)
+
+    let markAll = timeline.markAllAsRead(plan)
+    let flush = timeline.flushPendingReads(.sidebarChange)
+    timeline.articleListClosed()
+    await markAll.value
+    await flush?.value
+
+    #expect(try await isRead(1, store) == true)
+    #expect(try await isRead(2, store) == true)
+    #expect(timeline.listVersion == 1)
+    #expect(queuedReadIDs == [1, 2])
+
+    await timeline.refreshUnreadSnapshot(cutoffDate: .distantPast)
+    #expect(timeline.pendingReadIDs.isEmpty)
+
+    await client.setUnreadIDsResponse([1])
+    await engine.refreshReadState()?.value
+    #expect(try await isRead(1, store) == false)
+    #expect(try await isRead(2, store) == true)
+  }
+
+  /// A snapshot with no unread article reads the same as no snapshot, so the
+  /// owner says when a fetch is applied.
+  @Test
+  func hasUnreadSnapshotTurnsOnAfterTheFirstFetchAlsoWithNothingUnread() async throws {
+    let (store, engine) = try await inMemory()
+    let timeline = makeTimeline(store: store, engine: engine)
+    #expect(timeline.hasUnreadSnapshot == false)
+
+    await timeline.refreshUnreadSnapshot(cutoffDate: .distantPast)
+
+    #expect(timeline.unreadSnapshot == .empty)
+    #expect(timeline.hasUnreadSnapshot == true)
+  }
+
+  /// A first fetch that applies nothing, here a cancelled one, leaves no
+  /// snapshot. The next fetch that succeeds applies one.
+  @Test
+  func unavailableFirstSnapshotIsReplacedByTheNextFetch() async throws {
+    let (store, engine) = try await inMemory()
+    try await seedUnread([1], in: store.writer)
+    let timeline = makeTimeline(store: store, engine: engine)
+
+    let first = Task { await timeline.refreshUnreadSnapshot(cutoffDate: .distantPast) }
+    first.cancel()
+    await first.value
+    #expect(timeline.hasUnreadSnapshot == false)
+
+    await timeline.refreshUnreadSnapshot(cutoffDate: .distantPast)
+    #expect(timeline.hasUnreadSnapshot == true)
+    #expect(timeline.unreadSnapshot.totalUnread == 1)
+  }
+
+  /// After the delete of the previous account's data, its counts must not
+  /// stand for the new account until the next snapshot.
+  @Test
+  func accountDataDeleteDropsThePreviousAccountCounts() async throws {
+    let (store, engine) = try await inMemory()
+    try await seedUnread([1], in: store.writer)
+    let timeline = makeTimeline(store: store, engine: engine)
+    await timeline.refreshUnreadSnapshot(cutoffDate: .distantPast)
+    #expect(timeline.unreadSnapshot.totalUnread == 1)
+
+    timeline.resetForAccountSwitch()
+    timeline.accountDataDeleted()
+
+    #expect(timeline.unreadSnapshot == .empty)
+    #expect(timeline.hasUnreadSnapshot == false)
+  }
+
   // MARK: - No success signal on failure
 
   @Test

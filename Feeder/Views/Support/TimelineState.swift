@@ -40,8 +40,12 @@ final class TimelineState {
   /// and this overlay hold disjoint IDs.
   private(set) var pendingUnreadIDs: Set<Int> = []
   /// The cached sidebar aggregation. Only `refreshUnreadSnapshot(cutoffDate:)`
-  /// writes it; never aggregate inside `body`.
+  /// writes a new aggregation, and `accountDataDeleted()` clears it; never
+  /// aggregate inside `body`.
   private(set) var unreadSnapshot: UnreadCountsSnapshot = .empty
+  /// The first fetched snapshot is applied. Before it, `unreadSnapshot` reads
+  /// as no unread article, which is not known yet.
+  private(set) var hasUnreadSnapshot = false
   /// A bump refetches the loaded article window and the unread snapshot.
   private(set) var listVersion = 0
   /// A bump refetches the unread snapshot only.
@@ -239,6 +243,15 @@ final class TimelineState {
     prunePendingReadIDs()
   }
 
+  /// No article list shows rows. The rows of the closed list must not hold
+  /// an overlay ID after the snapshot shows it read: a held ID keeps its
+  /// stored state in a pull, so a later unread from another device would not
+  /// apply.
+  func articleListClosed() {
+    renderedUnreadIDs = []
+    prunePendingReadIDs()
+  }
+
   /// Release an overlay ID only when the snapshot and the rendered rows both
   /// show it read, so a snapshot that lands before the rows refetch cannot
   /// un-dim a row.
@@ -275,6 +288,7 @@ final class TimelineState {
     let fresh = try? await reader.fetchUnreadCountsSnapshot(cutoffDate: cutoffDate)
     guard !Task.isCancelled, generation == sessionGeneration, let fresh else { return }
     unreadSnapshot = fresh
+    if !hasUnreadSnapshot { hasUnreadSnapshot = true }
     prunePendingReadIDs()
   }
 
@@ -343,7 +357,10 @@ final class TimelineState {
   }
 
   /// The previous account's data is deleted. The list and the snapshot reload.
+  /// The counts of the previous account are no longer valid.
   func accountDataDeleted() {
     accountDataVersion &+= 1
+    unreadSnapshot = .empty
+    hasUnreadSnapshot = false
   }
 }

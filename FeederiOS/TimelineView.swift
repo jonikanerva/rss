@@ -1,20 +1,38 @@
 import SwiftData
 import SwiftUI
 
+/// Mark All as Read is enabled only in Unread mode while the scope can hold
+/// an unread article. The count is the scope badge count, so a row that the
+/// user read and that still shows dimmed counts as read. `nil` means that no
+/// snapshot is available: the button stays enabled, and a write with nothing
+/// to mark changes nothing.
+enum MarkAllReadAvailability {
+  static func isEnabled(filter: ArticleFilter, scopeUnreadCount: Int?) -> Bool {
+    guard filter == .unread else { return false }
+    guard let scopeUnreadCount else { return true }
+    return scopeUnreadCount > 0
+  }
+}
+
 /// The article list of one sidebar scope on the iPhone, newest first and
 /// grouped by day as on the Mac. `TimelineListModel` owns the loaded window;
 /// this view only starts its fetches and renders its rows.
 struct TimelineView: View {
   let selection: SidebarSelection
   let title: String
-  let query: TimelineQuery
+  let cutoffDate: Date
+  /// A bump after the delete of a previous account's data reads the list again.
+  let accountDataVersion: Int
   /// A bump reads the loaded window again (`TimelineState.listVersion`).
   let refreshVersion: Int
   /// The open article keeps its row whatever the filter says.
   let pinnedFeedbinEntryID: Int?
   @Binding
   var filter: ArticleFilter
+  /// `nil` while no unread snapshot is available (`MarkAllReadAvailability`).
+  let scopeUnreadCount: Int?
   let onToggleRead: (EntryRowDTO) -> Void
+  /// Asks to mark the scope read. The caller confirms with the user first.
   let onMarkAllRead: (SidebarSelection) -> Void
   /// The unread rows of the loaded window changed.
   let onRenderedUnreadChange: (Set<Int>) -> Void
@@ -26,21 +44,21 @@ struct TimelineView: View {
   private var session
   @State
   private var model: TimelineListModel
-  @State
-  private var isMarkAllReadConfirmationPresented = false
 
   init(
-    selection: SidebarSelection, title: String, query: TimelineQuery, refreshVersion: Int,
-    pinnedFeedbinEntryID: Int?, filter: Binding<ArticleFilter>, reader: DataReader,
+    selection: SidebarSelection, title: String, cutoffDate: Date, accountDataVersion: Int, refreshVersion: Int,
+    pinnedFeedbinEntryID: Int?, filter: Binding<ArticleFilter>, scopeUnreadCount: Int?, reader: DataReader,
     onToggleRead: @escaping (EntryRowDTO) -> Void, onMarkAllRead: @escaping (SidebarSelection) -> Void,
     onRenderedUnreadChange: @escaping (Set<Int>) -> Void, onSignInAgain: @escaping () -> Void
   ) {
     self.selection = selection
     self.title = title
-    self.query = query
+    self.cutoffDate = cutoffDate
+    self.accountDataVersion = accountDataVersion
     self.refreshVersion = refreshVersion
     self.pinnedFeedbinEntryID = pinnedFeedbinEntryID
     _filter = filter
+    self.scopeUnreadCount = scopeUnreadCount
     self.onToggleRead = onToggleRead
     self.onMarkAllRead = onMarkAllRead
     self.onRenderedUnreadChange = onRenderedUnreadChange
@@ -52,26 +70,18 @@ struct TimelineView: View {
     content
       .navigationTitle(title)
       .toolbar {
-        ToolbarItem(placement: .topBarTrailing) {
-          Button("Mark All as Read", systemImage: "checkmark.circle") {
-            isMarkAllReadConfirmationPresented = true
-          }
-          .disabled(filter == .read)
-        }
-        ToolbarItem(placement: .bottomBar) {
-          Picker("Filter", selection: $filter) {
-            ForEach(ArticleFilter.allCases, id: \.self) { filter in
-              Text(filter.rawValue).tag(filter)
-            }
-          }
-          .pickerStyle(.segmented)
-        }
         StatusSubtitleToolbar()
-      }
-      .confirmationDialog("Mark All as Read", isPresented: $isMarkAllReadConfirmationPresented) {
-        Button("Mark All as Read") { onMarkAllRead(selection) }
-      } message: {
-        Text("The unread articles in this list become read.")
+        ToolbarItem(placement: .bottomBar) {
+          Button("Mark All as Read", systemImage: ReadStateSymbol.markRead) {
+            onMarkAllRead(selection)
+          }
+          .disabled(!MarkAllReadAvailability.isEnabled(filter: filter, scopeUnreadCount: scopeUnreadCount))
+        }
+        ToolbarSpacer(.flexible, placement: .bottomBar)
+        ToolbarItem(placement: .bottomBar) {
+          ArticleFilterPicker(filter: $filter)
+        }
+        ToolbarSpacer(.flexible, placement: .bottomBar)
       }
       .task(id: query) {
         model.pinnedFeedbinEntryID = pinnedFeedbinEntryID
@@ -111,6 +121,12 @@ struct TimelineView: View {
       }
       .refreshable { await pullToRefresh() }
     }
+  }
+
+  private var query: TimelineQuery {
+    TimelineQuery(
+      scope: selection.entryScope, showRead: filter == .read, cutoffDate: cutoffDate,
+      accountDataVersion: accountDataVersion)
   }
 
   /// Pull to refresh runs the read-state routine. A list whose fetch failed
@@ -196,10 +212,9 @@ private struct TimelinePreviewHost: View {
     NavigationStack {
       if let reader {
         TimelineView(
-          selection: .allArticles, title: "All Articles",
-          query: TimelineQuery(
-            scope: .all, showRead: selectedFilter == .read, cutoffDate: .distantPast, accountDataVersion: 0),
-          refreshVersion: 0, pinnedFeedbinEntryID: nil, filter: $selectedFilter, reader: reader,
+          selection: .allArticles, title: "All Articles", cutoffDate: .distantPast, accountDataVersion: 0,
+          refreshVersion: 0, pinnedFeedbinEntryID: nil, filter: $selectedFilter, scopeUnreadCount: seed ? 3 : 0,
+          reader: reader,
           onToggleRead: { _ in }, onMarkAllRead: { _ in }, onRenderedUnreadChange: { _ in }, onSignInAgain: {})
       } else {
         ProgressView()
@@ -274,12 +289,12 @@ private func previewClassificationEngine(
   TimelinePreviewHost(filter: .read)
 }
 
-#Preview("Timeline - Largest Text") {
+#Preview("Timeline - Bar, Largest Text") {
   TimelinePreviewHost()
     .dynamicTypeSize(.accessibility5)
 }
 
-#Preview("Timeline - No Articles") {
+#Preview("Timeline - No Articles, Mark All Disabled") {
   TimelinePreviewHost(seed: false)
 }
 
