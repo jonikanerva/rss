@@ -7,6 +7,13 @@ nonisolated struct ScopeFolderGroup: Equatable, Identifiable, Sendable {
   let categories: [ScopeCategory]
 
   var id: String { label }
+
+  /// The category rows below the folder row: all categories while the folder
+  /// is expanded, none while it is collapsed. It returns the stored array, so
+  /// a render builds no new collection.
+  func visibleCategories(isExpanded: Bool) -> [ScopeCategory] {
+    isExpanded ? categories : []
+  }
 }
 
 /// One category row of the scope list.
@@ -17,31 +24,15 @@ nonisolated struct ScopeCategory: Equatable, Identifiable, Sendable {
   var id: String { label }
 }
 
-/// One row of a folder section of the scope list.
-nonisolated enum ScopeFolderRow: Equatable, Identifiable, Sendable {
-  /// The caret that expands and collapses the folder, and the link to the
-  /// folder timeline.
-  case folder(ScopeFolderGroup, isExpanded: Bool)
-  /// A category of the folder. Its text starts below the folder name.
-  case category(ScopeCategory)
-
-  /// Unique across folders and categories, which can share a label. The
-  /// expansion state is not part of it, so a toggle keeps the row identity.
-  var id: String {
-    switch self {
-    case .folder(let group, _): "folder:\(group.label)"
-    case .category(let category): "category:\(category.label)"
-    }
-  }
-
-  /// The folder row comes first. Its categories follow only while the folder
-  /// is expanded. No other row opens the folder timeline.
-  static func rows(of group: ScopeFolderGroup, isExpanded: Bool) -> [ScopeFolderRow] {
-    [.folder(group, isExpanded: isExpanded)] + (isExpanded ? group.categories.map(ScopeFolderRow.category) : [])
-  }
+/// The level of a scope row that has no caret.
+nonisolated enum ScopeRowLevel: Sendable {
+  /// All Articles and the categories outside a folder.
+  case topLevel
+  /// A category inside a folder.
+  case folderChild
 }
 
-/// The geometry of the folder caret.
+/// The geometry of the folder caret and of the rows below it.
 nonisolated enum ScopeRowLayout {
   /// The smallest touch target of the caret, in points.
   static let minimumTouchTarget: CGFloat = 44
@@ -52,10 +43,20 @@ nonisolated enum ScopeRowLayout {
   static func caretColumnWidth(scaled: CGFloat) -> CGFloat {
     max(minimumTouchTarget, scaled)
   }
+
+  /// The leading inset of the row text. A folder child starts its text at the
+  /// caret column width, where the folder name starts; a top-level row has no
+  /// inset.
+  static func textInset(for level: ScopeRowLevel, caretColumnWidth: CGFloat) -> CGFloat {
+    switch level {
+    case .topLevel: 0
+    case .folderChild: caretColumnWidth
+    }
+  }
 }
 
 /// The VoiceOver text of the scope rows. The caret and the folder name are
-/// two elements, so one activation either toggles the folder or opens it.
+/// two elements, each with its own action.
 nonisolated enum ScopeRowAccessibility {
   static func caretLabel(folderName: String) -> String {
     "\(folderName) categories"
@@ -74,8 +75,8 @@ nonisolated enum ScopeRowAccessibility {
 /// The first screen of the iPhone: the Mac sidebar content as a list. All
 /// Articles comes first, then each folder with its categories, then the
 /// categories outside a folder. The rows show no icon and no disclosure
-/// indicator. In a folder row, the leading caret only expands and collapses
-/// the folder, and the rest of the row only opens the folder timeline.
+/// indicator. In a folder row, the leading caret expands and collapses the
+/// folder, and the folder name opens the folder timeline.
 struct ScopeListView: View {
   let badgeCounts: SidebarBadgeCounts
   let folderGroups: [ScopeFolderGroup]
@@ -98,23 +99,18 @@ struct ScopeListView: View {
       SyncFailureSection(onSignInAgain: onSignInAgain)
       ClassificationFailureSection(onOpenSettings: onShowClassificationSettings)
       Section {
-        scopeRow(.allArticles, title: "All Articles", count: badgeCounts.allArticles)
+        scopeRow(.allArticles, title: "All Articles", count: badgeCounts.allArticles, level: .topLevel)
       }
       ForEach(folderGroups) { group in
+        let isExpanded = collapsedFolders[isExpanded: group.label]
         Section {
-          ForEach(ScopeFolderRow.rows(of: group, isExpanded: collapsedFolders[isExpanded: group.label])) { row in
-            switch row {
-            case .folder(let group, let isExpanded):
-              folderRow(group, isExpanded: isExpanded)
-            case .category(let category):
-              categoryRow(category, textInset: caretColumnWidth)
-            }
-          }
+          folderRow(group, isExpanded: isExpanded)
+          ForEach(group.visibleCategories(isExpanded: isExpanded)) { categoryRow($0, level: .folderChild) }
         }
       }
       if !rootCategories.isEmpty {
         Section {
-          ForEach(rootCategories) { categoryRow($0, textInset: 0) }
+          ForEach(rootCategories) { categoryRow($0, level: .topLevel) }
         }
       }
     }
@@ -134,9 +130,10 @@ struct ScopeListView: View {
     ScopeRowLayout.caretColumnWidth(scaled: scaledCaretColumn)
   }
 
-  /// The caret and the link are separate touch targets and separate
-  /// accessibility elements. A default-style button would fire with every tap
-  /// on the row, so the caret uses the borderless style.
+  /// The caret and the link must stay separate controls and separate
+  /// accessibility elements: no single control toggles and opens the folder.
+  /// The caret uses the borderless style, because a default-style button in a
+  /// list row can take the tap of the whole row.
   private func folderRow(_ group: ScopeFolderGroup, isExpanded: Bool) -> some View {
     let count = badgeCounts.byFolder[group.label, default: 0]
     return HStack(spacing: 0) {
@@ -164,16 +161,16 @@ struct ScopeListView: View {
     .badge(count)
   }
 
-  private func categoryRow(_ category: ScopeCategory, textInset: CGFloat) -> some View {
+  private func categoryRow(_ category: ScopeCategory, level: ScopeRowLevel) -> some View {
     scopeRow(
       .category(category.label), title: category.displayName,
-      count: badgeCounts.byCategory[category.label, default: 0], textInset: textInset)
+      count: badgeCounts.byCategory[category.label, default: 0], level: level)
   }
 
-  private func scopeRow(_ selection: SidebarSelection, title: String, count: Int, textInset: CGFloat = 0) -> some View {
+  private func scopeRow(_ selection: SidebarSelection, title: String, count: Int, level: ScopeRowLevel) -> some View {
     NavigationLink(value: ReadingRoute.scope(selection)) {
       Text(title)
-        .padding(.leading, textInset)
+        .padding(.leading, ScopeRowLayout.textInset(for: level, caretColumnWidth: caretColumnWidth))
     }
     .badge(count)
     .accessibilityValue(ScopeRowAccessibility.unreadValue(count))
@@ -204,7 +201,11 @@ private func scopeListPreview(
           label: "media", displayName: "Media",
           categories: [ScopeCategory(label: "movies", displayName: "Movies")]),
       ],
-      collapsedFolders: SidebarCollapsedFolders(labels: collapsedFolderLabels))
+      collapsedFolders: SidebarCollapsedFolders(labels: collapsedFolderLabels)
+    )
+    .navigationDestination(for: ReadingRoute.self) { route in
+      Text(String(describing: route))
+    }
   }
   .environment(syncEngine)
   .environment(classification)

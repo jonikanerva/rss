@@ -3,9 +3,9 @@ import Testing
 
 @testable import Feeder
 
-/// Pins the rows of the iPhone scope list: which rows a folder section shows,
-/// the caret column that sets the category indent, and the VoiceOver text of
-/// the caret and the folder name.
+/// Pins the rows of the iPhone scope list: which category rows a folder
+/// shows, the caret column and the text inset of each row level, and the
+/// VoiceOver text of the caret and the folder name.
 @Suite("iPhone scope list rows")
 struct ScopeListRowsTests {
   private static let apple = ScopeCategory(label: "apple", displayName: "Apple")
@@ -13,42 +13,21 @@ struct ScopeListRowsTests {
   private static let technology = ScopeFolderGroup(
     label: "technology", displayName: "Technology", categories: [apple, ai])
 
-  // MARK: - Rows
+  // MARK: - Category rows
 
   /// The folder row opens the folder timeline, so no extra row stands for the
-  /// whole folder.
+  /// whole folder: only the categories follow it.
   @Test
-  func expandedFolderShowsTheFolderRowAndThenItsCategoriesInOrder() {
-    let rows = ScopeFolderRow.rows(of: Self.technology, isExpanded: true)
-
-    #expect(rows == [.folder(Self.technology, isExpanded: true), .category(Self.apple), .category(Self.ai)])
+  func expandedFolderShowsItsCategoriesInOrder() {
+    #expect(Self.technology.visibleCategories(isExpanded: true) == [Self.apple, Self.ai])
   }
 
   @Test
-  func collapsedFolderShowsOnlyTheFolderRow() {
-    let rows = ScopeFolderRow.rows(of: Self.technology, isExpanded: false)
-
-    #expect(rows == [.folder(Self.technology, isExpanded: false)])
+  func collapsedFolderShowsNoCategoryRow() {
+    #expect(Self.technology.visibleCategories(isExpanded: false).isEmpty)
   }
 
-  @Test
-  func rowIdentityIgnoresTheExpansionState() {
-    let expanded = ScopeFolderRow.folder(Self.technology, isExpanded: true)
-    let collapsed = ScopeFolderRow.folder(Self.technology, isExpanded: false)
-
-    #expect(expanded.id == collapsed.id)
-  }
-
-  @Test
-  func folderAndCategoryWithTheSameLabelHaveDistinctRowIDs() {
-    let folder = ScopeFolderGroup(
-      label: "media", displayName: "Media", categories: [ScopeCategory(label: "media", displayName: "Media")])
-    let ids = ScopeFolderRow.rows(of: folder, isExpanded: true).map(\.id)
-
-    #expect(Set(ids).count == ids.count)
-  }
-
-  // MARK: - Caret column
+  // MARK: - Caret column and text inset
 
   @Test(arguments: [CGFloat(0), 20, 24, 43.9])
   func caretColumnNeverGoesBelowTheTouchTarget(scaled: CGFloat) {
@@ -58,6 +37,16 @@ struct ScopeListRowsTests {
   @Test(arguments: [CGFloat(44), 60, 75])
   func caretColumnGrowsWithTheScaledWidth(scaled: CGFloat) {
     #expect(ScopeRowLayout.caretColumnWidth(scaled: scaled) == scaled)
+  }
+
+  @Test
+  func folderChildTextStartsAtTheCaretColumnWidth() {
+    #expect(ScopeRowLayout.textInset(for: .folderChild, caretColumnWidth: 60) == 60)
+  }
+
+  @Test
+  func topLevelRowTextHasNoInset() {
+    #expect(ScopeRowLayout.textInset(for: .topLevel, caretColumnWidth: 60) == 0)
   }
 
   // MARK: - VoiceOver text
