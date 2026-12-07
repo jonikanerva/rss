@@ -29,9 +29,14 @@ struct ReadingRootView: View {
   /// the account switch reset, and the retention purge write it.
   @State
   private var selectedEntry: Entry?
-  /// One filter for every list; it stays when the user goes back.
+  /// One filter for the scope list and every article list. It stays when the
+  /// user goes back, and it is not stored.
   @State
   private var filter: ArticleFilter = .unread
+  /// The scope whose Mark All as Read waits for the alert answer. The stack
+  /// hosts the alert, so the pop after the answer does not remove its host.
+  @State
+  private var markAllReadTarget: SidebarSelection?
   @State
   private var isSignInPresented = false
   /// The Settings sheet and the pane that it opens on.
@@ -47,15 +52,17 @@ struct ReadingRootView: View {
   }
 
   var body: some View {
+    let counts = badgeCounts
     NavigationStack(path: $path) {
       ScopeListView(
-        badgeCounts: SidebarBadgeCounts(snapshot: timeline.unreadSnapshot, pendingReadIDs: timeline.pendingReadIDs),
-        folderGroups: folderGroups, rootCategories: rootCategoryRows, collapsedFolders: $collapsedFolders,
+        rowFilter: ScopeRowFilter(filter: filter, counts: counts, hasCounts: timeline.hasUnreadSnapshot),
+        folderGroups: folderGroups, rootCategories: rootCategoryRows, filter: $filter,
+        collapsedFolders: $collapsedFolders,
         onSignInAgain: { isSignInPresented = true }, onShowSettings: { settingsSheet = SettingsSheet(route: nil) },
         onShowClassificationSettings: { settingsSheet = SettingsSheet(route: .classification) }
       )
       .navigationDestination(for: ReadingRoute.self) { route in
-        destination(for: route)
+        destination(for: route, counts: counts)
       }
     }
     .environment(\.pendingReadIDs, timeline.pendingReadIDs)
@@ -90,6 +97,12 @@ struct ReadingRootView: View {
       CategoryFolderChangeTrigger(
         categoryFolderLabels: allCategories.map(\.folderLabel), onChange: { timeline.categoryFoldersChanged() })
     )
+    .alert("Mark All as Read", isPresented: isMarkAllReadAlertPresented, presenting: markAllReadTarget) { target in
+      Button("Mark All as Read") { markAllAsRead(target) }
+      Button("Cancel", role: .cancel) {}
+    } message: { _ in
+      Text("The unread articles in this list become read.")
+    }
     .sheet(isPresented: $isSignInPresented) {
       SignInSheet(isPresented: $isSignInPresented)
     }
@@ -108,7 +121,7 @@ struct ReadingRootView: View {
   // MARK: - Destinations
 
   @ViewBuilder
-  private func destination(for route: ReadingRoute) -> some View {
+  private func destination(for route: ReadingRoute, counts: SidebarBadgeCounts) -> some View {
     switch route {
     case .scope(let selection):
       TimelineView(
@@ -117,7 +130,10 @@ struct ReadingRootView: View {
           scope: selection.entryScope, showRead: filter == .read, cutoffDate: syncEngine.queryCutoffDate,
           accountDataVersion: timeline.accountDataVersion),
         refreshVersion: timeline.listVersion, pinnedFeedbinEntryID: selectedEntry?.feedbinEntryID,
-        filter: $filter, reader: store.reader, onToggleRead: toggleRowRead, onMarkAllRead: markAllAsRead,
+        filter: $filter,
+        isMarkAllReadEnabled: MarkAllReadAvailability.isEnabled(
+          filter: filter, scopeUnreadCount: counts.unreadCount(of: selection)),
+        reader: store.reader, onToggleRead: toggleRowRead, onMarkAllRead: { markAllReadTarget = $0 },
         onRenderedUnreadChange: { timeline.visibleEntriesChanged(renderedUnreadIDs: $0) },
         onSignInAgain: { isSignInPresented = true })
     case .article(let id):
@@ -141,6 +157,12 @@ struct ReadingRootView: View {
   }
 
   // MARK: - Scope rows
+
+  /// The unread counts of the scopes from the cached snapshot. Never a new
+  /// aggregation. `body` reads it once.
+  private var badgeCounts: SidebarBadgeCounts {
+    SidebarBadgeCounts(snapshot: timeline.unreadSnapshot, pendingReadIDs: timeline.pendingReadIDs)
+  }
 
   /// Only folders that hold a category show, as on the Mac.
   private var folderGroups: [ScopeFolderGroup] {
@@ -212,11 +234,23 @@ struct ReadingRootView: View {
     }
   }
 
+  private var isMarkAllReadAlertPresented: Binding<Bool> {
+    Binding(
+      get: { markAllReadTarget != nil },
+      set: { isPresented in
+        if !isPresented { markAllReadTarget = nil }
+      })
+  }
+
+  /// The answer of the alert. The list returns to the scope list for every
+  /// outcome of the write: the write task belongs to `timeline`, so the pop
+  /// does not cancel it, and the flush of the pop leaves it running.
   private func markAllAsRead(_ target: SidebarSelection) {
     guard filter == .unread else { return }
     let plan = markAllReadPlan(
       for: target, currentSelection: ReadingPath.scope(in: path), snapshot: timeline.unreadSnapshot)
     timeline.markAllAsRead(plan)
+    path = []
   }
 }
 

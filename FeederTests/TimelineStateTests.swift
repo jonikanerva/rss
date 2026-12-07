@@ -153,6 +153,41 @@ struct TimelineStateTests {
     #expect(timeline.snapshotVersion == 1)
   }
 
+  /// The iPhone returns to the scope list right after Mark All as Read, and
+  /// the pop sends a sidebar flush before the write ends. The write must
+  /// still commit and refresh the list.
+  @Test
+  func markAllCompletesWhenASidebarFlushFollowsAtOnce() async throws {
+    let (store, engine) = try await inMemory()
+    try await seedUnread([1, 2], in: store.writer)
+    let timeline = makeTimeline(store: store, engine: engine)
+    let plan = MarkAllReadPlan(markTarget: .all, optimisticIDs: [1, 2], clearsArticleSelection: true)
+
+    let markAll = timeline.markAllAsRead(plan)
+    let flush = timeline.flushPendingReads(.sidebarChange)
+    await markAll.value
+    await flush?.value
+
+    #expect(try await isRead(1, store) == true)
+    #expect(try await isRead(2, store) == true)
+    #expect(timeline.listVersion == 1)
+    #expect(queuedReadIDs == [1, 2])
+  }
+
+  /// A snapshot with no unread article reads the same as no snapshot, so the
+  /// owner says when the first fetch is applied.
+  @Test
+  func hasUnreadSnapshotTurnsOnAfterTheFirstFetchAlsoWithNothingUnread() async throws {
+    let (store, engine) = try await inMemory()
+    let timeline = makeTimeline(store: store, engine: engine)
+    #expect(timeline.hasUnreadSnapshot == false)
+
+    await timeline.refreshUnreadSnapshot(cutoffDate: .distantPast)
+
+    #expect(timeline.unreadSnapshot == .empty)
+    #expect(timeline.hasUnreadSnapshot == true)
+  }
+
   // MARK: - No success signal on failure
 
   @Test

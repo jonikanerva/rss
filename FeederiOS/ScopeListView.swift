@@ -72,15 +72,91 @@ nonisolated enum ScopeRowAccessibility {
   }
 }
 
+/// Which scope rows show under the Read/Unread filter, and the badge of each.
+/// The view asks once for each row, so no row collection is built. A row
+/// shows exactly when its badge count is above zero in Unread mode, so a
+/// shown row always has its count. The filter never changes the stored
+/// collapse state of a folder.
+struct ScopeRowFilter: Equatable {
+  let filter: ArticleFilter
+  let counts: SidebarBadgeCounts
+  /// The first unread snapshot is applied. Before it the counts read zero
+  /// but are unknown, so the empty state must not show.
+  let hasCounts: Bool
+
+  /// All Articles shows in both modes.
+  var allArticlesBadge: Int {
+    badge(counts.allArticles)
+  }
+
+  /// Unread mode with no unread article after the first snapshot.
+  var showsNothingUnread: Bool {
+    filter == .unread && hasCounts && counts.allArticles == 0
+  }
+
+  /// The folder count includes every unread article of the categories in
+  /// the folder, so a folder with an unread child always shows.
+  func showsFolder(_ label: String) -> Bool {
+    filter == .read || counts.byFolder[label, default: 0] > 0
+  }
+
+  func showsCategory(_ label: String) -> Bool {
+    filter == .read || counts.byCategory[label, default: 0] > 0
+  }
+
+  func folderBadge(_ label: String) -> Int {
+    badge(counts.byFolder[label, default: 0])
+  }
+
+  func categoryBadge(_ label: String) -> Int {
+    badge(counts.byCategory[label, default: 0])
+  }
+
+  /// Read mode shows every row, so an unread count would not explain why a
+  /// row shows. `.badge(0)` shows no badge.
+  private func badge(_ count: Int) -> Int {
+    filter == .unread ? count : 0
+  }
+}
+
+extension SidebarBadgeCounts {
+  /// The unread count of one scope: the snapshot less the optimistic reads.
+  func unreadCount(of selection: SidebarSelection) -> Int {
+    switch selection {
+    case .allArticles: allArticles
+    case .folder(let label): byFolder[label, default: 0]
+    case .category(let label): byCategory[label, default: 0]
+    }
+  }
+}
+
+/// The segmented Read/Unread control of the bottom bar. The scope list and
+/// the article list bind it to the same value.
+struct ArticleFilterPicker: View {
+  @Binding
+  var filter: ArticleFilter
+
+  var body: some View {
+    Picker("Filter", selection: $filter) {
+      ForEach(ArticleFilter.allCases, id: \.self) { filter in
+        Text(filter.rawValue).tag(filter)
+      }
+    }
+    .pickerStyle(.segmented)
+  }
+}
+
 /// The first screen of the iPhone: the Mac sidebar content as a list. All
 /// Articles comes first, then each folder with its categories, then the
 /// categories outside a folder. The rows show no icon and no disclosure
 /// indicator. In a folder row, the leading caret expands and collapses the
 /// folder, and the folder name opens the folder timeline.
 struct ScopeListView: View {
-  let badgeCounts: SidebarBadgeCounts
+  let rowFilter: ScopeRowFilter
   let folderGroups: [ScopeFolderGroup]
   let rootCategories: [ScopeCategory]
+  @Binding
+  var filter: ArticleFilter
   @Binding
   var collapsedFolders: SidebarCollapsedFolders
   let onSignInAgain: () -> Void
@@ -99,18 +175,32 @@ struct ScopeListView: View {
       SyncFailureSection(onSignInAgain: onSignInAgain)
       ClassificationFailureSection(onOpenSettings: onShowClassificationSettings)
       Section {
-        scopeRow(.allArticles, title: "All Articles", count: badgeCounts.allArticles, level: .topLevel)
+        scopeRow(.allArticles, title: "All Articles", count: rowFilter.allArticlesBadge, level: .topLevel)
+      }
+      if rowFilter.showsNothingUnread {
+        Section {
+          ContentUnavailableView(
+            "No Unread Articles", systemImage: "checkmark.circle",
+            description: Text("Choose Read to see every category."))
+        }
+        .listRowBackground(Color.clear)
       }
       ForEach(folderGroups) { group in
-        let isExpanded = collapsedFolders[isExpanded: group.label]
-        Section {
-          folderRow(group, isExpanded: isExpanded)
-          ForEach(group.visibleCategories(isExpanded: isExpanded)) { categoryRow($0, level: .folderChild) }
+        if rowFilter.showsFolder(group.label) {
+          let isExpanded = collapsedFolders[isExpanded: group.label]
+          Section {
+            folderRow(group, isExpanded: isExpanded)
+            ForEach(group.visibleCategories(isExpanded: isExpanded)) { category in
+              if rowFilter.showsCategory(category.label) { categoryRow(category, level: .folderChild) }
+            }
+          }
         }
       }
-      if !rootCategories.isEmpty {
+      if !rootCategories.isEmpty && !rowFilter.showsNothingUnread {
         Section {
-          ForEach(rootCategories) { categoryRow($0, level: .topLevel) }
+          ForEach(rootCategories) { category in
+            if rowFilter.showsCategory(category.label) { categoryRow(category, level: .topLevel) }
+          }
         }
       }
     }
@@ -123,6 +213,11 @@ struct ScopeListView: View {
         Button("Settings", systemImage: "gearshape", action: onShowSettings)
       }
       StatusSubtitleToolbar()
+      ToolbarSpacer(.flexible, placement: .bottomBar)
+      ToolbarItem(placement: .bottomBar) {
+        ArticleFilterPicker(filter: $filter)
+      }
+      ToolbarSpacer(.flexible, placement: .bottomBar)
     }
   }
 
@@ -135,7 +230,7 @@ struct ScopeListView: View {
   /// The caret uses the borderless style, because a default-style button in a
   /// list row can take the tap of the whole row.
   private func folderRow(_ group: ScopeFolderGroup, isExpanded: Bool) -> some View {
-    let count = badgeCounts.byFolder[group.label, default: 0]
+    let count = rowFilter.folderBadge(group.label)
     return HStack(spacing: 0) {
       Button {
         withAnimation(reduceMotion ? nil : .default) {
@@ -164,7 +259,7 @@ struct ScopeListView: View {
   private func categoryRow(_ category: ScopeCategory, level: ScopeRowLevel) -> some View {
     scopeRow(
       .category(category.label), title: category.displayName,
-      count: badgeCounts.byCategory[category.label, default: 0], level: level)
+      count: rowFilter.categoryBadge(category.label), level: level)
   }
 
   private func scopeRow(_ selection: SidebarSelection, title: String, count: Int, level: ScopeRowLevel) -> some View {
@@ -179,17 +274,21 @@ struct ScopeListView: View {
 
 // MARK: - Previews
 
+private let previewUnreadSnapshot = UnreadCountsSnapshot(
+  categoryCounts: ["apple": 3, "world": 12, "movies": 4], folderCounts: ["technology": 3, "media": 4],
+  unreadFeedbinEntryIDs: Set(1...20), unreadIDByCategory: [:], unreadIDByFolder: [:], totalUnread: 20)
+
+/// The default shows Unread mode with unread articles in Apple, Movies, and
+/// World News, so AI and Uncategorized do not show.
 @MainActor
 private func scopeListPreview(
   syncEngine: SyncEngine = SyncEngine.preview(), classification: ClassificationEngine = ClassificationEngine(),
-  collapsedFolderLabels: Set<String> = [], technologyName: String = "Technology"
+  collapsedFolderLabels: Set<String> = [], technologyName: String = "Technology", filter: ArticleFilter = .unread,
+  snapshot: UnreadCountsSnapshot = previewUnreadSnapshot, hasCounts: Bool = true
 ) -> some View {
-  let snapshot = UnreadCountsSnapshot(
-    categoryCounts: ["apple": 3, "world": 12, "movies": 4], folderCounts: ["technology": 3, "media": 4],
-    unreadFeedbinEntryIDs: Set(1...20), unreadIDByCategory: [:], unreadIDByFolder: [:], totalUnread: 20)
-  return NavigationStack {
+  NavigationStack {
     ScopeListPreviewHost(
-      badgeCounts: SidebarBadgeCounts(snapshot: snapshot, pendingReadIDs: []),
+      badgeCounts: SidebarBadgeCounts(snapshot: snapshot, pendingReadIDs: []), hasCounts: hasCounts, filter: filter,
       folderGroups: [
         ScopeFolderGroup(
           label: "technology", displayName: technologyName,
@@ -212,21 +311,27 @@ private func scopeListPreview(
   .environment(ForegroundSession(syncEngine: syncEngine, classificationEngine: classification))
 }
 
-/// Holds the collapse state, so a folder expands and collapses in the canvas.
+/// Holds the filter and the collapse state, so the filter switches and a
+/// folder expands and collapses in the canvas.
 private struct ScopeListPreviewHost: View {
   let badgeCounts: SidebarBadgeCounts
+  let hasCounts: Bool
+  @State
+  var filter: ArticleFilter
   let folderGroups: [ScopeFolderGroup]
   @State
   var collapsedFolders: SidebarCollapsedFolders
 
   var body: some View {
     ScopeListView(
-      badgeCounts: badgeCounts, folderGroups: folderGroups,
+      rowFilter: ScopeRowFilter(filter: filter, counts: badgeCounts, hasCounts: hasCounts),
+      folderGroups: folderGroups,
       rootCategories: [
         ScopeCategory(label: "world", displayName: "World News"),
         ScopeCategory(label: "uncategorized", displayName: "Uncategorized"),
       ],
-      collapsedFolders: $collapsedFolders, onSignInAgain: {}, onShowSettings: {}, onShowClassificationSettings: {})
+      filter: $filter, collapsedFolders: $collapsedFolders, onSignInAgain: {}, onShowSettings: {},
+      onShowClassificationSettings: {})
   }
 }
 
@@ -268,6 +373,28 @@ private func syncedEngine(daysAgo: Int = 0) -> SyncEngine {
   scopeListPreview()
 }
 
+#Preview("Scopes - Read") {
+  scopeListPreview(syncEngine: syncedEngine(), filter: .read)
+}
+
+#Preview("Scopes - Unread, Nothing Unread") {
+  scopeListPreview(syncEngine: syncedEngine(), snapshot: .empty)
+}
+
+#Preview("Scopes - Unread, Counts Loading") {
+  scopeListPreview(syncEngine: syncedEngine(), snapshot: .empty, hasCounts: false)
+}
+
+#Preview("Scopes - Unread, Nothing Unread, Largest Text") {
+  scopeListPreview(syncEngine: syncedEngine(), snapshot: .empty)
+    .dynamicTypeSize(.accessibility5)
+}
+
+#Preview("Scopes - Read, Largest Text") {
+  scopeListPreview(syncEngine: syncedEngine(), filter: .read)
+    .dynamicTypeSize(.accessibility5)
+}
+
 #Preview("Scopes - Folders Expanded") {
   scopeListPreview(syncEngine: syncedEngine())
 }
@@ -297,7 +424,7 @@ private func syncedEngine(daysAgo: Int = 0) -> SyncEngine {
   scopeListPreview(syncEngine: syncingEngine(fetched: 480, total: 1000))
 }
 
-#Preview("Scopes - Synced") {
+#Preview("Scopes - Synced, Unread") {
   scopeListPreview(syncEngine: syncedEngine())
 }
 

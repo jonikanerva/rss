@@ -42,6 +42,9 @@ final class TimelineState {
   /// The cached sidebar aggregation. Only `refreshUnreadSnapshot(cutoffDate:)`
   /// writes it; never aggregate inside `body`.
   private(set) var unreadSnapshot: UnreadCountsSnapshot = .empty
+  /// The first fetched snapshot is applied. Before it, `unreadSnapshot` reads
+  /// as no unread article, which is not known yet.
+  private(set) var hasUnreadSnapshot = false
   /// A bump refetches the loaded article window and the unread snapshot.
   private(set) var listVersion = 0
   /// A bump refetches the unread snapshot only.
@@ -275,6 +278,7 @@ final class TimelineState {
     let fresh = try? await reader.fetchUnreadCountsSnapshot(cutoffDate: cutoffDate)
     guard !Task.isCancelled, generation == sessionGeneration, let fresh else { return }
     unreadSnapshot = fresh
+    if !hasUnreadSnapshot { hasUnreadSnapshot = true }
     prunePendingReadIDs()
   }
 

@@ -1,6 +1,15 @@
 import SwiftData
 import SwiftUI
 
+/// Mark All as Read is enabled only in Unread mode while the scope has an
+/// unread article. The count is the scope badge count, so a row that the
+/// user read and that still shows dimmed counts as read.
+enum MarkAllReadAvailability {
+  static func isEnabled(filter: ArticleFilter, scopeUnreadCount: Int) -> Bool {
+    filter == .unread && scopeUnreadCount > 0
+  }
+}
+
 /// The article list of one sidebar scope on the iPhone, newest first and
 /// grouped by day as on the Mac. `TimelineListModel` owns the loaded window;
 /// this view only starts its fetches and renders its rows.
@@ -14,7 +23,9 @@ struct TimelineView: View {
   let pinnedFeedbinEntryID: Int?
   @Binding
   var filter: ArticleFilter
+  let isMarkAllReadEnabled: Bool
   let onToggleRead: (EntryRowDTO) -> Void
+  /// Asks to mark the scope read. The caller confirms with the user first.
   let onMarkAllRead: (SidebarSelection) -> Void
   /// The unread rows of the loaded window changed.
   let onRenderedUnreadChange: (Set<Int>) -> Void
@@ -26,12 +37,10 @@ struct TimelineView: View {
   private var session
   @State
   private var model: TimelineListModel
-  @State
-  private var isMarkAllReadConfirmationPresented = false
 
   init(
     selection: SidebarSelection, title: String, query: TimelineQuery, refreshVersion: Int,
-    pinnedFeedbinEntryID: Int?, filter: Binding<ArticleFilter>, reader: DataReader,
+    pinnedFeedbinEntryID: Int?, filter: Binding<ArticleFilter>, isMarkAllReadEnabled: Bool, reader: DataReader,
     onToggleRead: @escaping (EntryRowDTO) -> Void, onMarkAllRead: @escaping (SidebarSelection) -> Void,
     onRenderedUnreadChange: @escaping (Set<Int>) -> Void, onSignInAgain: @escaping () -> Void
   ) {
@@ -41,6 +50,7 @@ struct TimelineView: View {
     self.refreshVersion = refreshVersion
     self.pinnedFeedbinEntryID = pinnedFeedbinEntryID
     _filter = filter
+    self.isMarkAllReadEnabled = isMarkAllReadEnabled
     self.onToggleRead = onToggleRead
     self.onMarkAllRead = onMarkAllRead
     self.onRenderedUnreadChange = onRenderedUnreadChange
@@ -52,26 +62,18 @@ struct TimelineView: View {
     content
       .navigationTitle(title)
       .toolbar {
-        ToolbarItem(placement: .topBarTrailing) {
-          Button("Mark All as Read", systemImage: "checkmark.circle") {
-            isMarkAllReadConfirmationPresented = true
-          }
-          .disabled(filter == .read)
-        }
-        ToolbarItem(placement: .bottomBar) {
-          Picker("Filter", selection: $filter) {
-            ForEach(ArticleFilter.allCases, id: \.self) { filter in
-              Text(filter.rawValue).tag(filter)
-            }
-          }
-          .pickerStyle(.segmented)
-        }
         StatusSubtitleToolbar()
-      }
-      .confirmationDialog("Mark All as Read", isPresented: $isMarkAllReadConfirmationPresented) {
-        Button("Mark All as Read") { onMarkAllRead(selection) }
-      } message: {
-        Text("The unread articles in this list become read.")
+        ToolbarItem(placement: .bottomBar) {
+          Button("Mark All as Read", systemImage: ReadStateSymbol.markRead) {
+            onMarkAllRead(selection)
+          }
+          .disabled(!isMarkAllReadEnabled)
+        }
+        ToolbarSpacer(.flexible, placement: .bottomBar)
+        ToolbarItem(placement: .bottomBar) {
+          ArticleFilterPicker(filter: $filter)
+        }
+        ToolbarSpacer(.flexible, placement: .bottomBar)
       }
       .task(id: query) {
         model.pinnedFeedbinEntryID = pinnedFeedbinEntryID
@@ -179,7 +181,8 @@ private struct TimelineUnavailableView: View {
 
 // MARK: - Previews
 
-/// Builds the reader for a preview container before the list exists.
+/// Builds the reader for a preview container before the list exists. The
+/// seed has three unread rows.
 private struct TimelinePreviewHost: View {
   var seed = true
   var filter: ArticleFilter = .unread
@@ -199,7 +202,9 @@ private struct TimelinePreviewHost: View {
           selection: .allArticles, title: "All Articles",
           query: TimelineQuery(
             scope: .all, showRead: selectedFilter == .read, cutoffDate: .distantPast, accountDataVersion: 0),
-          refreshVersion: 0, pinnedFeedbinEntryID: nil, filter: $selectedFilter, reader: reader,
+          refreshVersion: 0, pinnedFeedbinEntryID: nil, filter: $selectedFilter,
+          isMarkAllReadEnabled: MarkAllReadAvailability.isEnabled(
+            filter: selectedFilter, scopeUnreadCount: seed ? 3 : 0), reader: reader,
           onToggleRead: { _ in }, onMarkAllRead: { _ in }, onRenderedUnreadChange: { _ in }, onSignInAgain: {})
       } else {
         ProgressView()
@@ -274,12 +279,12 @@ private func previewClassificationEngine(
   TimelinePreviewHost(filter: .read)
 }
 
-#Preview("Timeline - Largest Text") {
+#Preview("Timeline - Bar, Largest Text") {
   TimelinePreviewHost()
     .dynamicTypeSize(.accessibility5)
 }
 
-#Preview("Timeline - No Articles") {
+#Preview("Timeline - No Articles, Mark All Disabled") {
   TimelinePreviewHost(seed: false)
 }
 

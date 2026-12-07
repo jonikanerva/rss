@@ -1,0 +1,138 @@
+import Foundation
+import Testing
+
+@testable import Feeder
+
+/// Pins the rules of the iPhone bottom bar and its Read/Unread filter: which
+/// scope rows show in each mode, the badge of each row, the empty state, when
+/// Mark All as Read is enabled, and the one symbol of the mark-read actions.
+@MainActor
+@Suite("iPhone read filter bar")
+struct ReadFilterBarTests {
+  /// Apple has unread articles and AI has none. The Technology folder holds
+  /// both. The Media folder and World News have no unread article.
+  private static let counts = SidebarBadgeCounts(
+    snapshot: UnreadCountsSnapshot(
+      categoryCounts: ["apple": 2], folderCounts: ["technology": 2], unreadFeedbinEntryIDs: [1, 2, 3],
+      unreadIDByCategory: ["apple": [1, 2]], unreadIDByFolder: ["technology": [1, 2]], totalUnread: 3),
+    pendingReadIDs: [])
+
+  private static func rowFilter(
+    _ filter: ArticleFilter, counts: SidebarBadgeCounts = counts, hasCounts: Bool = true
+  ) -> ScopeRowFilter {
+    ScopeRowFilter(filter: filter, counts: counts, hasCounts: hasCounts)
+  }
+
+  private static let nothingUnread = SidebarBadgeCounts(snapshot: .empty, pendingReadIDs: [])
+
+  // MARK: - Unread mode
+
+  @Test
+  func unreadModeHidesAFolderWithNoUnreadArticle() {
+    #expect(Self.rowFilter(.unread).showsFolder("media") == false)
+  }
+
+  /// The folder count counts each unread article of the categories in the
+  /// folder, because `DataWriter` moves `primaryFolder` with its category.
+  @Test
+  func unreadModeShowsAFolderWhoseCategoriesHaveUnreadArticles() {
+    #expect(Self.rowFilter(.unread).showsFolder("technology"))
+  }
+
+  @Test
+  func unreadModeShowsOnlyCategoriesWithUnreadArticles() {
+    let filter = Self.rowFilter(.unread)
+    #expect(filter.showsCategory("apple"))
+    #expect(filter.showsCategory("ai") == false)
+    #expect(filter.showsCategory("world") == false)
+  }
+
+  @Test
+  func unreadModeShowsTheUnreadCountOfEachShownRow() {
+    let filter = Self.rowFilter(.unread)
+    #expect(filter.allArticlesBadge == 3)
+    #expect(filter.folderBadge("technology") == 2)
+    #expect(filter.categoryBadge("apple") == 2)
+  }
+
+  /// An article that the user opened leaves the count at once, so its
+  /// category hides before the store write lands.
+  @Test
+  func unreadModeHidesACategoryWhoseLastUnreadArticleIsPendingRead() {
+    let counts = SidebarBadgeCounts(
+      snapshot: UnreadCountsSnapshot(
+        categoryCounts: ["apple": 1], folderCounts: ["technology": 1], unreadFeedbinEntryIDs: [1],
+        unreadIDByCategory: ["apple": [1]], unreadIDByFolder: ["technology": [1]], totalUnread: 1),
+      pendingReadIDs: [1])
+    let filter = Self.rowFilter(.unread, counts: counts)
+    #expect(filter.showsCategory("apple") == false)
+    #expect(filter.showsFolder("technology") == false)
+    #expect(filter.showsNothingUnread)
+  }
+
+  // MARK: - Read mode
+
+  @Test
+  func readModeShowsEveryFolderAndCategory() {
+    let filter = Self.rowFilter(.read)
+    #expect(filter.showsFolder("media"))
+    #expect(filter.showsFolder("technology"))
+    #expect(filter.showsCategory("ai"))
+    #expect(filter.showsCategory("world"))
+  }
+
+  @Test
+  func readModeShowsNoBadge() {
+    let filter = Self.rowFilter(.read)
+    #expect(filter.allArticlesBadge == 0)
+    #expect(filter.folderBadge("technology") == 0)
+    #expect(filter.categoryBadge("apple") == 0)
+  }
+
+  // MARK: - Empty state
+
+  @Test
+  func unreadModeWithNothingUnreadShowsTheEmptyState() {
+    #expect(Self.rowFilter(.unread, counts: Self.nothingUnread).showsNothingUnread)
+  }
+
+  @Test
+  func emptyStateWaitsForTheFirstSnapshot() {
+    #expect(Self.rowFilter(.unread, counts: Self.nothingUnread, hasCounts: false).showsNothingUnread == false)
+  }
+
+  @Test
+  func emptyStateNeverShowsInReadModeOrWithUnreadArticles() {
+    #expect(Self.rowFilter(.read, counts: Self.nothingUnread).showsNothingUnread == false)
+    #expect(Self.rowFilter(.unread).showsNothingUnread == false)
+  }
+
+  // MARK: - Scope count
+
+  @Test
+  func unreadCountOfEachScopeComesFromTheBadgeCounts() {
+    #expect(Self.counts.unreadCount(of: .allArticles) == 3)
+    #expect(Self.counts.unreadCount(of: .folder("technology")) == 2)
+    #expect(Self.counts.unreadCount(of: .category("apple")) == 2)
+    #expect(Self.counts.unreadCount(of: .category("ai")) == 0)
+    #expect(Self.counts.unreadCount(of: .folder("media")) == 0)
+  }
+
+  // MARK: - Mark All as Read
+
+  @Test
+  func markAllIsEnabledOnlyInUnreadModeWithAnUnreadArticle() {
+    #expect(MarkAllReadAvailability.isEnabled(filter: .unread, scopeUnreadCount: 1))
+    #expect(MarkAllReadAvailability.isEnabled(filter: .unread, scopeUnreadCount: 0) == false)
+    #expect(MarkAllReadAvailability.isEnabled(filter: .read, scopeUnreadCount: 5) == false)
+  }
+
+  // MARK: - Symbols
+
+  /// Mark All as Read in the article list uses the same symbol.
+  @Test
+  func markReadUsesTheCheckmarkAndMarkUnreadKeepsTheEnvelope() {
+    #expect(ReadStateSymbol.markRead == "checkmark.circle")
+    #expect(ReadStateSymbol.markUnread == "envelope.badge")
+  }
+}

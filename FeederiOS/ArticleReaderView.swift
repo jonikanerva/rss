@@ -69,11 +69,7 @@ struct ArticleReaderView: View {
         }
         Spacer()
         Button(action: onToggleRead) {
-          if isRead {
-            Label("Mark as Unread", systemImage: "envelope.badge")
-          } else {
-            Label("Mark as Read", systemImage: "envelope.open")
-          }
+          ToggleReadLabel(isRead: isRead)
         }
         Spacer()
         Button("Open in Browser", systemImage: "safari") {

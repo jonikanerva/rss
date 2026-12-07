@@ -52,6 +52,26 @@ struct ArticleRowView: View {
   }
 }
 
+/// The SF Symbols of the read-state actions. Mark as Read of one article and
+/// Mark All as Read use the same symbol, so one symbol means "make read".
+enum ReadStateSymbol {
+  static let markRead = "checkmark.circle"
+  static let markUnread = "envelope.badge"
+}
+
+/// The label of the action that toggles the read state of one article.
+struct ToggleReadLabel: View {
+  let isRead: Bool
+
+  var body: some View {
+    if isRead {
+      Label("Mark as Unread", systemImage: ReadStateSymbol.markUnread)
+    } else {
+      Label("Mark as Read", systemImage: ReadStateSymbol.markRead)
+    }
+  }
+}
+
 /// The link of an article that Open in Browser opens: only an http or https
 /// link, as for a link inside the article (`STACK.md § 8`).
 nonisolated func browserURL(forEntryLink storedLink: String) -> URL? {
@@ -96,11 +116,7 @@ struct ArticleRowLink: View {
     Button {
       onToggleRead(row)
     } label: {
-      if isRead {
-        Label("Mark as Unread", systemImage: "envelope.badge")
-      } else {
-        Label("Mark as Read", systemImage: "envelope.open")
-      }
+      ToggleReadLabel(isRead: isRead)
     }
   }
 }
