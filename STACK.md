@@ -42,6 +42,7 @@ The two apps share the platform-neutral code in place. Both apps compile under t
 - Each loose file at the top level of `Feeder/` is a file reference with a build-phase membership, for example `FeederiOS/compile-sources`. `FeederApp.swift` and `Feeder.entitlements` serve the Mac app only. Both apps package `PrivacyInfo.xcprivacy`, `AppIcon.icon`, and `Assets.xcassets`.
 - `FeederiOS/` holds the files of the iPhone app only. `FeederiOSTests/` holds the tests of those files. The folder excludes `Info.plist`: the target reads it through `INFOPLIST_FILE` and merges it with the generated keys, because no `INFOPLIST_KEY_` build setting holds the arrays `UIBackgroundModes` and `BGTaskSchedulerPermittedIdentifiers`.
 - `FeederTests/` belongs to both test bundles. The folder names the Mac-only test files as exclusions of `FeederiOSTests`.
+- Git holds the two shared schemes in `Feeder.xcodeproj/xcshareddata/xcschemes/`, which every `make` target uses: `Feeder` builds the Mac app and holds `FeederTests` and `FeederUITests`; `FeederiOS` builds the iPhone app and holds `FeederiOSTests`. A new target needs a scheme edit: no `make` target depends on a scheme that Xcode creates automatically.
 - An exception list of a synchronized folder takes file paths only, not a subfolder. A new subfolder or a new loose file at the top level of `Feeder/` needs a project edit. A file in a shared folder must compile for both platforms: an AppKit import fails the iPhone build.
 
 ---
