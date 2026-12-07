@@ -27,6 +27,9 @@ struct ArticleReaderView: View {
   let row: EntryRowDTO
   let isRead: Bool
   let onToggleRead: () -> Void
+  /// A change means that a committed write can have changed the stored
+  /// article, so the article loads again.
+  let refreshVersion: Int
   @State
   private var content: ArticleContentModel
   @State
@@ -38,15 +41,16 @@ struct ArticleReaderView: View {
   /// `mode` seeds the previews of the native reader. `rendersWebArticle` false
   /// keeps the web reader at its loading header, for its preview.
   init(
-    row: EntryRowDTO, isRead: Bool, onToggleRead: @escaping () -> Void,
+    row: EntryRowDTO, isRead: Bool, onToggleRead: @escaping () -> Void, refreshVersion: Int = 0,
     read: @escaping @Sendable (Int) async throws -> ArticleContentDTO?, mode: ArticleReaderMode = .web,
     rendersWebArticle: Bool = true
   ) {
     self.row = row
     self.isRead = isRead
     self.onToggleRead = onToggleRead
+    self.refreshVersion = refreshVersion
     self.rendersWebArticle = rendersWebArticle
-    _content = State(initialValue: ArticleContentModel(read: read))
+    _content = State(initialValue: ArticleContentModel(publishedAt: row.publishedAt, read: read))
     _mode = State(initialValue: mode)
   }
 
@@ -54,13 +58,14 @@ struct ArticleReaderView: View {
     Group {
       switch content.phase {
       case .loading:
-        ArticleLoadingView(row: row)
+        ArticleLoadingView(row: row, date: content.headerDate, author: nil)
       case .loaded(let article):
         switch mode {
         case .web:
-          ArticleWebReaderContainer(row: row, article: article, rendersArticle: rendersWebArticle)
+          ArticleWebReaderContainer(
+            row: row, article: article, date: content.headerDate, rendersArticle: rendersWebArticle)
         case .native:
-          ArticleNativeReader(article: article)
+          ArticleNativeReader(article: article, date: content.headerDate)
         }
       case .unavailable:
         ArticleUnavailableView()
@@ -73,8 +78,10 @@ struct ArticleReaderView: View {
     .navigationBarTitleDisplayMode(.inline)
     .accessibilityElement(children: .contain)
     .accessibilityLabel("Article: \(row.title ?? "Untitled")")
-    // Back removes the view, and the removal cancels the read.
-    .task(id: row.feedbinEntryID) {
+    // Back removes the view, and the removal cancels the read. The sync can
+    // save the extracted article for this entry while it is open, so a list
+    // refresh and a switch of the reader read the article again.
+    .task(id: ArticleLoadKey(feedbinEntryID: row.feedbinEntryID, refreshVersion: refreshVersion, mode: mode)) {
       await content.load(feedbinEntryID: row.feedbinEntryID)
     }
     .toolbar {
@@ -102,6 +109,13 @@ struct ArticleReaderView: View {
   }
 }
 
+/// The inputs whose change loads the open article again.
+private struct ArticleLoadKey: Equatable {
+  let feedbinEntryID: Int
+  let refreshVersion: Int
+  let mode: ArticleReaderMode
+}
+
 extension ArticleContentPhase {
   /// The article loads or shows, so its actions apply.
   fileprivate var showsArticle: Bool {
@@ -114,31 +128,36 @@ extension ArticleContentPhase {
 
 // MARK: - Loading header
 
-/// The header of the web reader from the row, while the article loads. It
-/// uses the sizes and the spacing of the header in `article-style.css` at the
-/// same scale, so that the web reader replaces it at the same place.
+/// The header of the web reader while the article loads. It uses the sizes,
+/// the spacing, and the order of the header in `article-style.css` at the same
+/// scale, so that the web reader replaces it at the same place. The author is
+/// known only after the read.
 private struct ArticleLoadingView: View {
   let row: EntryRowDTO
+  let date: String
+  let author: String?
   @Environment(\.dynamicTypeSize)
   private var dynamicTypeSize
 
   var body: some View {
     // A CSS pixel of the web view is one point.
     let rootSize = 16 * articleWebScale(for: dynamicTypeSize)
-    let dateSize = rootSize * 0.75
+    let captionSize = rootSize * 0.75
     let domainSize = rootSize * 0.875
     ScrollView {
       VStack(alignment: .leading, spacing: 0) {
         // The stylesheet sets a line height of 1.65 on the body text.
-        Text(DetailDateFormatting.formatDate(row.publishedAt))
-          .font(.system(size: dateSize, weight: .semibold))
+        Text(date)
+          .font(.system(size: captionSize, weight: .semibold))
           .foregroundStyle(.secondary)
-          .frame(minHeight: dateSize * 1.65)
+          .frame(minHeight: captionSize * 1.65)
           .padding(.bottom, 8)
         Text(row.title ?? "Untitled")
           .font(.system(size: rootSize * 1.625, weight: .bold))
           .accessibilityAddTraits(.isHeader)
           .padding(.bottom, 12)
+        // The byline keeps the empty author item of the HTML, so the domain
+        // sits after two gaps also when the article names no author.
         HStack(spacing: 8) {
           Text(row.feedInitial)
             .font(.system(size: 11, weight: .bold))
@@ -146,6 +165,9 @@ private struct ArticleLoadingView: View {
             .frame(width: 20, height: 20)
             .background(.tertiary.opacity(0.3), in: .rect(cornerRadius: 4))
             .accessibilityHidden(true)
+          Text(author ?? "")
+            .font(.system(size: captionSize, weight: .semibold))
+            .foregroundStyle(.secondary)
           if let domain = row.displayDomain {
             Text(domain.lowercased())
               .font(.system(size: domainSize, weight: .medium))
@@ -166,18 +188,22 @@ private struct ArticleLoadingView: View {
 // MARK: - Web reader
 
 /// Renders the article HTML off the main actor and hosts the web view. The
-/// loading header shows until the HTML is ready. A new Dynamic Type size
-/// renders the HTML again at the new scale, and the rendered article stays
-/// visible until then.
+/// loading header covers the web view until the web view has content to
+/// draw. A new Dynamic Type size renders the HTML again at the new scale, and
+/// the rendered article stays visible until then.
 private struct ArticleWebReaderContainer: View {
   let row: EntryRowDTO
   let article: ArticleContentDTO
+  let date: String
   let rendersArticle: Bool
   @Environment(\.dynamicTypeSize)
   private var dynamicTypeSize
   @State
   private var renderedHTML: String?
+  @State
+  private var hasWebContent = false
 
+  /// The bundle files load at the first render, inside the detached task.
   nonisolated static let articleTemplate: String = loadStaticResource("article-template", ext: "html")
   /// The shared stylesheet pads the body for the Mac detail pane. The iPhone
   /// uses the standard 16-point margins of the system.
@@ -185,11 +211,17 @@ private struct ArticleWebReaderContainer: View {
     loadStaticResource("article-style", ext: "css") + "\nbody { padding: 16px 16px 32px; }\n"
 
   var body: some View {
-    Group {
+    ZStack {
       if let renderedHTML {
-        ArticleWebReader(feedbinEntryID: article.feedbinEntryID, baseURL: article.url, renderedHTML: renderedHTML)
-      } else {
-        ArticleLoadingView(row: row)
+        ArticleWebReader(
+          feedbinEntryID: article.feedbinEntryID, baseURL: article.url, renderedHTML: renderedHTML,
+          onContentCommitted: { hasWebContent = true }
+        )
+        .accessibilityHidden(!hasWebContent)
+      }
+      if !hasWebContent {
+        ArticleLoadingView(row: row, date: date, author: article.author)
+          .background(.background)
       }
     }
     .task(id: "\(article.feedbinEntryID)|\(dynamicTypeSize)") {
@@ -203,14 +235,12 @@ private struct ArticleWebReaderContainer: View {
   private static func renderHTML(_ article: ArticleContentDTO, scaleFactor: CGFloat) async -> String {
     let signpost = perfSignposter.beginInterval(PerformanceSignpostName.detailRender)
     defer { perfSignposter.endInterval(PerformanceSignpostName.detailRender, signpost) }
-    let template = articleTemplate
-    let css = articleCSS
     return await Task.detached(priority: .userInitiated) {
       renderArticleHTML(
         feedHTMLBody: article.feedHTML, title: article.title, author: article.author,
         publishedAt: article.publishedAt, displayDomain: article.displayDomain,
         faviconBase64: article.faviconBase64, feedTitleInitial: article.feedTitleInitial,
-        scaleFactor: scaleFactor, template: template, css: css)
+        scaleFactor: scaleFactor, template: articleTemplate, css: articleCSS)
     }.value
   }
 }
@@ -222,6 +252,7 @@ struct ArticleWebReader: UIViewRepresentable {
   /// The stored link of the article. It can be empty or fail to parse.
   let baseURL: String
   let renderedHTML: String
+  var onContentCommitted: (() -> Void)?
 
   /// The link preview stays off: a long press would show the link
   /// destination, and `STACK.md § 8 → Article resources` opens a link only in
@@ -243,6 +274,7 @@ struct ArticleWebReader: UIViewRepresentable {
   }
 
   func updateUIView(_ webView: WKWebView, context: Context) {
+    context.coordinator.onContentCommitted = onContentCommitted
     // Hashing the HTML keeps the guard cheap: comparing the strings would
     // allocate on every update.
     let htmlHash = renderedHTML.hashValue
@@ -261,6 +293,7 @@ struct ArticleWebReader: UIViewRepresentable {
 /// The stored article blocks in native views. The text follows Dynamic Type.
 private struct ArticleNativeReader: View {
   let article: ArticleContentDTO
+  let date: String
   @State
   private var blocks: [ArticleBlock] = []
 
@@ -275,7 +308,8 @@ private struct ArticleNativeReader: View {
       .padding()
       .frame(maxWidth: .infinity, alignment: .leading)
     }
-    .task(id: article.feedbinEntryID) {
+    // The extracted article replaces the blocks of the same entry.
+    .task(id: article.articleBlocksData) {
       blocks = decodeBlocks(
         data: article.articleBlocksData, fallbackPlainText: article.plainText, fallbackURL: article.url)
     }
@@ -283,7 +317,7 @@ private struct ArticleNativeReader: View {
 
   private var header: some View {
     VStack(alignment: .leading, spacing: 6) {
-      Text(DetailDateFormatting.formatDate(article.publishedAt))
+      Text(date)
         .font(.subheadline)
         .foregroundStyle(.secondary)
       Text(article.title ?? "Untitled")

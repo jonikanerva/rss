@@ -112,11 +112,14 @@ struct ReadingRootView: View {
     }
     // The first web view of a launch starts WebKit on the main actor. The
     // warm moves that cost from the first article open to a moment after the
-    // first frame. The headless host does not warm, for the reason in
+    // scene becomes active. A background launch and an inactive scene create
+    // no web view. The headless host does not warm, for the reason in
     // `ContentView`.
-    .task(priority: .utility) {
+    .task(id: scenePhase, priority: .utility) {
+      guard scenePhase == .active, !HeadlessMode.isEnabled else { return }
       await Task.yield()
-      if !HeadlessMode.isEnabled { WebKitPreheat.warmIfNeeded() }
+      guard !Task.isCancelled else { return }
+      WebKitPreheat.warmIfNeeded()
     }
     // On the stack, not on a screen in it: a push must not run it. Only the
     // account gate removes the stack.
@@ -293,7 +296,7 @@ private struct OpenArticleScreen: View {
     let reader = reader
     ArticleReaderView(
       row: row, isRead: timeline.isRead(feedbinEntryID: row.feedbinEntryID, storeIsRead: storeIsRead),
-      onToggleRead: { onToggleRead(row.feedbinEntryID, storeIsRead) },
+      onToggleRead: { onToggleRead(row.feedbinEntryID, storeIsRead) }, refreshVersion: timeline.listVersion,
       read: { try await reader.fetchArticleContent(feedbinEntryID: $0) })
   }
 }

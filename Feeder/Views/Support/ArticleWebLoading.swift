@@ -29,6 +29,9 @@ final class ArticleWebCoordinator: NSObject, WKNavigationDelegate {
   var currentEntryID: Int?
   var currentHTMLHash: Int?
   var pageSequence = DetailPageCommand.initial.sequence
+  /// Runs when the main frame of a load commits, so the web view has content
+  /// to draw. The iPhone reader shows its header until then.
+  var onContentCommitted: (() -> Void)?
   /// Opens a link of a user click in the default browser. The decision has
   /// already checked the scheme.
   private let openLink: @MainActor (URL) -> Void
@@ -115,6 +118,10 @@ final class ArticleWebCoordinator: NSObject, WKNavigationDelegate {
       openLink(url)
       return .cancel
     }
+  }
+
+  func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+    onContentCommitted?()
   }
 
   /// A terminated web content process drops a pending decision, so the queued

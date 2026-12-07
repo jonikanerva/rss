@@ -6,6 +6,11 @@ import WebKit
 
 @testable import Feeder
 
+@MainActor
+private final class CommitCount {
+  var value = 0
+}
+
 /// Pins the iPhone reading stack: the navigation path, the web reader setup,
 /// the web reader text scale, and the link that Open in Browser opens.
 @MainActor
@@ -89,6 +94,22 @@ struct ReadingStackTests {
     #expect(coordinator.webView === webView)
     #expect(webView.configuration.websiteDataStore === ArticleWebConfiguration.dataStore)
     #expect(webView.configuration.defaultWebpagePreferences.allowsContentJavaScript == false)
+  }
+
+  /// The article screen covers the web view with its header until this call,
+  /// so a missing call keeps the article hidden.
+  @Test("The web reader reports that its article committed")
+  func webReaderReportsTheCommit() async throws {
+    await ArticleWebConfiguration.applyCookiePolicy()
+    let coordinator = ArticleWebCoordinator(openLink: { _ in })
+    let webView = ArticleWebReader.makeWebView(coordinator: coordinator)
+    let commits = CommitCount()
+    coordinator.onContentCommitted = { commits.value += 1 }
+
+    coordinator.load("<p>Article</p>", baseURL: nil)
+
+    try await waitUntil("the article commits") { await MainActor.run { commits.value > 0 } }
+    withExtendedLifetime(webView) {}
   }
 
   @Test("The web reader text is as large as the body text style")
