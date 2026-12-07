@@ -97,12 +97,15 @@ nonisolated func updatedStatusText(
 }
 
 /// The status line in the large title area and in the inline title of a
-/// screen. Each placement shows only in its own title mode.
+/// screen. Each placement shows only in its own title mode. The large title
+/// is leading aligned, so the line in its area fills the width and starts at
+/// the leading edge; the inline line stays centred below the inline title.
 struct StatusSubtitleToolbar: ToolbarContent {
   var body: some ToolbarContent {
     ToolbarItem(placement: .largeSubtitle) {
       StatusSubtitle()
         .font(.subheadline)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
     ToolbarItem(placement: .subtitle) {
       StatusSubtitle()
