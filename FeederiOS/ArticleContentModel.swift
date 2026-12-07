@@ -22,23 +22,15 @@ nonisolated enum ArticleContentPhase: Equatable, Sendable {
 final class ArticleContentModel {
   private(set) var phase: ArticleContentPhase = .loading
 
-  /// The date line of the article header, made once for each open, so that
-  /// no `body` formats it again.
-  @ObservationIgnored
-  private(set) lazy var headerDate = DetailDateFormatting.formatDate(publishedAt)
-
-  @ObservationIgnored
-  private let publishedAt: Date
   @ObservationIgnored
   private let read: @Sendable (Int) async throws -> ArticleContentDTO?
 
-  init(publishedAt: Date, read: @escaping @Sendable (Int) async throws -> ArticleContentDTO?) {
-    self.publishedAt = publishedAt
+  init(read: @escaping @Sendable (Int) async throws -> ArticleContentDTO?) {
     self.read = read
   }
 
-  convenience init(publishedAt: Date, reader: DataReader) {
-    self.init(publishedAt: publishedAt) { try await reader.fetchArticleContent(feedbinEntryID: $0) }
+  convenience init(reader: DataReader) {
+    self.init { try await reader.fetchArticleContent(feedbinEntryID: $0) }
   }
 
   /// Reads the article. The sync can save the extracted article for the same

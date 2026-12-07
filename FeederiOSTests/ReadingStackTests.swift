@@ -7,7 +7,7 @@ import WebKit
 @testable import Feeder
 
 @MainActor
-private final class CommitCount {
+private final class LoadEndCount {
   var value = 0
 }
 
@@ -18,7 +18,7 @@ private final class CommitCount {
 struct ReadingStackTests {
   // MARK: - Navigation path
 
-  /// The article screen shows its header from the route row, so the push
+  /// The article screen shows the title of the route row, so the push
   /// needs no store read.
   @Test("The path names its scope and the row of its article")
   func pathNamesScopeAndArticle() {
@@ -103,13 +103,27 @@ struct ReadingStackTests {
     await ArticleWebConfiguration.applyCookiePolicy()
     let coordinator = ArticleWebCoordinator(openLink: { _ in })
     let webView = ArticleWebReader.makeWebView(coordinator: coordinator)
-    let commits = CommitCount()
-    coordinator.onContentCommitted = { commits.value += 1 }
+    let commits = LoadEndCount()
+    coordinator.onLoadEnded = { commits.value += 1 }
 
     coordinator.load("<p>Article</p>", baseURL: nil)
 
     try await waitUntil("the article commits") { await MainActor.run { commits.value > 0 } }
     withExtendedLifetime(webView) {}
+  }
+
+  /// A web content process that ends before the commit must not leave the
+  /// header and its spinner on screen.
+  @Test("The web reader reports the end of a load whose web content process ended")
+  func webReaderReportsATerminatedLoad() {
+    let coordinator = ArticleWebCoordinator(openLink: { _ in })
+    let webView = ArticleWebReader.makeWebView(coordinator: coordinator)
+    let ends = LoadEndCount()
+    coordinator.onLoadEnded = { ends.value += 1 }
+
+    coordinator.webViewWebContentProcessDidTerminate(webView)
+
+    #expect(ends.value == 1)
   }
 
   @Test("The web reader text is as large as the body text style")

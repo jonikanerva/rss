@@ -69,6 +69,22 @@ struct DataReaderArticleContentTests {
     #expect(content.faviconBase64 == nil)
   }
 
+  /// The iPhone header shows this string and does no date formatting on the
+  /// main actor. The web reader then replaces the header at the same place.
+  @Test("The read makes the date line of the web header")
+  func readMakesTheWebHeaderDate() async throws {
+    let (writer, reader) = try await DataWriterTestSupport.makeWriterAndReader()
+    try await writer.syncFeeds([FeedbinFixtures.subscription()])
+    _ = try await writer.persistEntries([FeedbinFixtures.entry(id: 11)], unreadIDs: [11])
+
+    let content = try #require(try await reader.fetchArticleContent(feedbinEntryID: 11))
+
+    let webDate = renderArticleHTML(
+      feedHTMLBody: "", title: nil, author: nil, publishedAt: content.publishedAt, displayDomain: nil,
+      faviconBase64: nil, feedTitleInitial: nil, scaleFactor: 1, template: "[[date]]", css: "")
+    #expect(content.headerDate == webDate)
+  }
+
   @Test("An entry that the store does not hold reads as nil")
   func missingEntryReadsAsNil() async throws {
     let (writer, reader) = try await DataWriterTestSupport.makeWriterAndReader()

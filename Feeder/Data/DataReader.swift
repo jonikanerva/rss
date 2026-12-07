@@ -419,6 +419,7 @@ actor DataReader: ModelActor {
       author: entry.author,
       url: entry.url,
       publishedAt: entry.publishedAt,
+      headerDate: DetailDateFormatting.formatDate(entry.publishedAt),
       displayDomain: entry.displayDomain,
       feedHTML: entry.feedHTML,
       faviconBase64: feed?.faviconData?.base64EncodedString(),

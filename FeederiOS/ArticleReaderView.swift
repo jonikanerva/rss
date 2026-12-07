@@ -19,7 +19,7 @@ nonisolated func articleWebScale(for size: DynamicTypeSize) -> CGFloat {
   return UIFontMetrics(forTextStyle: .body).scaledValue(for: 17, compatibleWith: traits) / 16
 }
 
-/// One article on the iPhone. The screen shows the header of the row that
+/// One article on the iPhone. The screen shows the title of the row that
 /// opened it at once, and loads the stored article off the main actor. Each
 /// new article opens in the web reader. The toolbar switches the reader,
 /// toggles the read state, and opens the article in the default browser.
@@ -50,7 +50,7 @@ struct ArticleReaderView: View {
     self.onToggleRead = onToggleRead
     self.refreshVersion = refreshVersion
     self.rendersWebArticle = rendersWebArticle
-    _content = State(initialValue: ArticleContentModel(publishedAt: row.publishedAt, read: read))
+    _content = State(initialValue: ArticleContentModel(read: read))
     _mode = State(initialValue: mode)
   }
 
@@ -58,14 +58,13 @@ struct ArticleReaderView: View {
     Group {
       switch content.phase {
       case .loading:
-        ArticleLoadingView(row: row, date: content.headerDate, author: nil)
+        ArticleLoadingView(row: row, article: nil)
       case .loaded(let article):
         switch mode {
         case .web:
-          ArticleWebReaderContainer(
-            row: row, article: article, date: content.headerDate, rendersArticle: rendersWebArticle)
+          ArticleWebReaderContainer(row: row, article: article, rendersArticle: rendersWebArticle)
         case .native:
-          ArticleNativeReader(article: article, date: content.headerDate)
+          ArticleNativeReader(article: article)
         }
       case .unavailable:
         ArticleUnavailableView()
@@ -130,12 +129,12 @@ extension ArticleContentPhase {
 
 /// The header of the web reader while the article loads. It uses the sizes,
 /// the spacing, and the order of the header in `article-style.css` at the same
-/// scale, so that the web reader replaces it at the same place. The author is
-/// known only after the read.
+/// scale, so that the web reader replaces it at the same place. Before the
+/// read, the date line and the byline keep their height and show no text, so
+/// no text moves when the read fills them.
 private struct ArticleLoadingView: View {
   let row: EntryRowDTO
-  let date: String
-  let author: String?
+  let article: ArticleContentDTO?
   @Environment(\.dynamicTypeSize)
   private var dynamicTypeSize
 
@@ -147,7 +146,7 @@ private struct ArticleLoadingView: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 0) {
         // The stylesheet sets a line height of 1.65 on the body text.
-        Text(date)
+        Text(article?.headerDate ?? "")
           .font(.system(size: captionSize, weight: .semibold))
           .foregroundStyle(.secondary)
           .frame(minHeight: captionSize * 1.65)
@@ -165,10 +164,10 @@ private struct ArticleLoadingView: View {
             .frame(width: 20, height: 20)
             .background(.tertiary.opacity(0.3), in: .rect(cornerRadius: 4))
             .accessibilityHidden(true)
-          Text(author ?? "")
+          Text(article?.author ?? "")
             .font(.system(size: captionSize, weight: .semibold))
             .foregroundStyle(.secondary)
-          if let domain = row.displayDomain {
+          if let domain = article?.displayDomain {
             Text(domain.lowercased())
               .font(.system(size: domainSize, weight: .medium))
               .foregroundStyle(.secondary)
@@ -188,20 +187,19 @@ private struct ArticleLoadingView: View {
 // MARK: - Web reader
 
 /// Renders the article HTML off the main actor and hosts the web view. The
-/// loading header covers the web view until the web view has content to
-/// draw. A new Dynamic Type size renders the HTML again at the new scale, and
-/// the rendered article stays visible until then.
+/// loading header covers the web view until the load of the web view ends. A
+/// new Dynamic Type size renders the HTML again at the new scale, and the
+/// rendered article stays visible until then.
 private struct ArticleWebReaderContainer: View {
   let row: EntryRowDTO
   let article: ArticleContentDTO
-  let date: String
   let rendersArticle: Bool
   @Environment(\.dynamicTypeSize)
   private var dynamicTypeSize
   @State
   private var renderedHTML: String?
   @State
-  private var hasWebContent = false
+  private var hasLoadEnded = false
 
   /// The bundle files load at the first render, inside the detached task.
   nonisolated static let articleTemplate: String = loadStaticResource("article-template", ext: "html")
@@ -215,12 +213,12 @@ private struct ArticleWebReaderContainer: View {
       if let renderedHTML {
         ArticleWebReader(
           feedbinEntryID: article.feedbinEntryID, baseURL: article.url, renderedHTML: renderedHTML,
-          onContentCommitted: { hasWebContent = true }
+          onLoadEnded: { hasLoadEnded = true }
         )
-        .accessibilityHidden(!hasWebContent)
+        .accessibilityHidden(!hasLoadEnded)
       }
-      if !hasWebContent {
-        ArticleLoadingView(row: row, date: date, author: article.author)
+      if !hasLoadEnded {
+        ArticleLoadingView(row: row, article: article)
           .background(.background)
       }
     }
@@ -252,7 +250,7 @@ struct ArticleWebReader: UIViewRepresentable {
   /// The stored link of the article. It can be empty or fail to parse.
   let baseURL: String
   let renderedHTML: String
-  var onContentCommitted: (() -> Void)?
+  var onLoadEnded: (() -> Void)?
 
   /// The link preview stays off: a long press would show the link
   /// destination, and `STACK.md § 8 → Article resources` opens a link only in
@@ -274,7 +272,7 @@ struct ArticleWebReader: UIViewRepresentable {
   }
 
   func updateUIView(_ webView: WKWebView, context: Context) {
-    context.coordinator.onContentCommitted = onContentCommitted
+    context.coordinator.onLoadEnded = onLoadEnded
     // Hashing the HTML keeps the guard cheap: comparing the strings would
     // allocate on every update.
     let htmlHash = renderedHTML.hashValue
@@ -293,7 +291,6 @@ struct ArticleWebReader: UIViewRepresentable {
 /// The stored article blocks in native views. The text follows Dynamic Type.
 private struct ArticleNativeReader: View {
   let article: ArticleContentDTO
-  let date: String
   @State
   private var blocks: [ArticleBlock] = []
 
@@ -317,7 +314,7 @@ private struct ArticleNativeReader: View {
 
   private var header: some View {
     VStack(alignment: .leading, spacing: 6) {
-      Text(date)
+      Text(article.headerDate)
         .font(.subheadline)
         .foregroundStyle(.secondary)
       Text(article.title ?? "Untitled")
@@ -350,7 +347,8 @@ private func previewArticle(content: String) -> (EntryRowDTO, ArticleContentDTO)
     isRead: false, publishedAt: published, feedFeedbinID: 1, feedInitial: "T")
   let article = ArticleContentDTO(
     feedbinEntryID: 1, title: row.title, author: "Tom Warren", url: row.url, publishedAt: published,
-    displayDomain: "theverge.com", feedHTML: content, faviconBase64: nil, feedTitleInitial: "T",
+    headerDate: DetailDateFormatting.formatDate(published), displayDomain: "theverge.com", feedHTML: content, faviconBase64: nil,
+    feedTitleInitial: "T",
     articleBlocksData: nil, plainText: "Apple today announced a new chip.")
   return (row, article)
 }

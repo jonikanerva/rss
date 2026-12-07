@@ -81,6 +81,9 @@ nonisolated struct ArticleContentDTO: Sendable, Equatable {
   let author: String?
   let url: String
   let publishedAt: Date
+  /// The date line of the web header. The read makes it, so no `body`
+  /// formats a date.
+  let headerDate: String
   let displayDomain: String?
   /// `Entry.feedHTML`, with its fallback.
   let feedHTML: String
