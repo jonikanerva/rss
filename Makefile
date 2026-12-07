@@ -93,6 +93,7 @@ IOS_DEVICE = IOS_DEVICE_TYPE='$(IOS_DEVICE_TYPE)' IOS_RUNTIME='$(IOS_RUNTIME)' \
 
 APP_NAME        ?= Feeder
 INSTALL_DIR     ?= /Applications
+INSTALL_LOG     ?= artifacts/local/logs/install-build.log
 
 .PHONY: lint lint-fix build install light ios-device test test-stress-tsan test-ui test-focus test-all clean artifacts help
 
@@ -131,9 +132,13 @@ build: ## Build for testing: the Mac app, the iPhone app, and their unit tests
 # A Keychain access list trusts the designated requirement of the app. Automatic
 # signing with the team's Apple Development identity keeps that requirement the
 # same for each build. Without the identity, xcodebuild stops before it builds.
+# The build output goes to INSTALL_LOG; a failed build shows its error lines and
+# the end of the log, and stops before the installed app changes. The log path reaches the recipe through
+# the environment, so a space, a quote, or "$" in it stays one argument.
+install: export FEEDER_INSTALL_LOG := $(value INSTALL_LOG)
 install: ## Build Release and install to /Applications
 	@echo "==> build Release"
-	xcodebuild build \
+	@./Tools/QuietRun/quiet_run.sh "$$FEEDER_INSTALL_LOG" xcodebuild build \
 		-project $(PROJECT) \
 		-scheme $(SCHEME) \
 		-configuration Release \
