@@ -4,10 +4,12 @@
 # Usage: quiet_run.sh <log file> <command> [argument ...]
 #
 # The script prints the absolute log path before the command starts. When the
-# command fails, the script prints the error lines of the log, or the last
-# lines when the log has no error line, and the log path again. It then exits
-# with the status of the command.
+# command fails, the script prints the `error:` lines of the log and then the
+# last lines of the log, so a cause without an `error:` prefix also shows. It
+# then prints the log path again and exits with the status of the command.
 set -euo pipefail
+# With CDPATH set, `cd` prints the folder, and the log path gets a second line.
+unset CDPATH
 
 if [[ $# -lt 2 ]]; then
   echo "usage: quiet_run.sh <log file> <command> [argument ...]" >&2
@@ -16,8 +18,9 @@ fi
 
 log_file="$1"
 shift
-mkdir -p "$(dirname "$log_file")"
-log_path="$(cd "$(dirname "$log_file")" && pwd)/$(basename "$log_file")"
+log_dir="$(dirname -- "$log_file")"
+mkdir -p -- "$log_dir"
+log_path="$(cd -P -- "$log_dir" >/dev/null && pwd)/$(basename -- "$log_file")"
 echo "    log: $log_path"
 
 status=0
@@ -27,14 +30,13 @@ if [[ "$status" -eq 0 ]]; then
 fi
 
 # `|| true`: a log without a match is not a failure of this script.
-errors="$(grep -E '(^|[^[:alnum:]_])error:|^\*\* [A-Z ]+ FAILED \*\*' "$log_path" | awk '!seen[$0]++' | head -n 40 || true)"
+errors="$(grep -E '(^|[^[:alnum:]_])error:' "$log_path" | awk '!seen[$0]++' | head -n 40 || true)"
 if [[ -n "$errors" ]]; then
   echo "--- error lines of the log ---" >&2
   printf '%s\n' "$errors" >&2
-else
-  echo "--- last lines of the log ---" >&2
-  tail -n 30 "$log_path" >&2 || true
 fi
+echo "--- last lines of the log ---" >&2
+tail -n 30 "$log_path" >&2 || true
 echo "--- end ---" >&2
 echo "error: $1 failed with exit status $status; full log: $log_path" >&2
 exit "$status"
