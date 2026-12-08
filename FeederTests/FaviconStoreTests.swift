@@ -133,7 +133,7 @@ struct FaviconStoreTests {
     for await _ in started { break }
     warm.cancel()
     releaseContinuation.yield()
-    await warm.value
+    #expect(await warm.value == false)
     #expect(store.image(for: 4) == nil)
 
     var requested: [Set<Int>] = []

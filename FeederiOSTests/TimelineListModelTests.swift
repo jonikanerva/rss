@@ -217,6 +217,7 @@ struct TimelineListModelTests {
     await model.show(query(), refreshVersion: 0)
     await model.warmFavicons(into: faviconStore)
     #expect(faviconStore.image(for: 200) != nil)
+    #expect(model.unwarmedFeedIDs.isEmpty)
     let version = model.faviconWarmVersion
 
     await model.warmFavicons(into: faviconStore)
