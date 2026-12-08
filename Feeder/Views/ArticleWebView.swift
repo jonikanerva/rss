@@ -93,6 +93,8 @@ struct ArticleWebView: NSViewRepresentable {
   func makeNSView(context: Context) -> WKWebView {
     let config = ArticleWebConfiguration.make()
     let webView = BareKeyForwardingWebView(frame: .zero, configuration: config)
+    // The link preview stays off: `STACK.md § 8 → Article resources`.
+    webView.allowsLinkPreview = false
     webView.bareKeyActions = bareKeyActions
     webView.navigationDelegate = context.coordinator
     context.coordinator.webView = webView
