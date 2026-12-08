@@ -3,14 +3,15 @@ import SwiftUI
 
 /// Mark All as Read is enabled only in Unread mode while the scope can hold
 /// an unread article. The count is the scope badge count, so a row that the
-/// user read and that still shows dimmed counts as read. `nil` means that no
-/// snapshot is available: the button stays enabled, and a write with nothing
-/// to mark changes nothing.
+/// user read and that still shows dimmed counts as read. With no unread
+/// snapshot (`scopeUnreadCount` is `nil`), the resolved article list decides:
+/// `listHasUnreadRow` is `nil` while the list is not resolved, and the button
+/// is then disabled.
 enum MarkAllReadAvailability {
-  static func isEnabled(filter: ArticleFilter, scopeUnreadCount: Int?) -> Bool {
+  static func isEnabled(filter: ArticleFilter, scopeUnreadCount: Int?, listHasUnreadRow: Bool?) -> Bool {
     guard filter == .unread else { return false }
-    guard let scopeUnreadCount else { return true }
-    return scopeUnreadCount > 0
+    if let scopeUnreadCount { return scopeUnreadCount > 0 }
+    return listHasUnreadRow ?? false
   }
 }
 
@@ -29,7 +30,8 @@ struct TimelineView: View {
   let pinnedFeedbinEntryID: Int?
   @Binding
   var filter: ArticleFilter
-  /// `nil` while no unread snapshot is available (`MarkAllReadAvailability`).
+  /// `nil` while no unread snapshot is available. The resolved list then
+  /// decides (`MarkAllReadAvailability`).
   let scopeUnreadCount: Int?
   let onToggleRead: (EntryRowDTO) -> Void
   /// Asks to mark the scope read. The caller confirms with the user first.
@@ -71,17 +73,16 @@ struct TimelineView: View {
       .navigationTitle(title)
       .toolbar {
         StatusSubtitleToolbar()
-        ToolbarItem(placement: .bottomBar) {
-          Button("Mark All as Read", systemImage: ReadStateSymbol.markRead) {
-            onMarkAllRead(selection)
-          }
-          .disabled(!MarkAllReadAvailability.isEnabled(filter: filter, scopeUnreadCount: scopeUnreadCount))
+      }
+      .feederBottomBar {
+        Button("Mark All as Read", systemImage: ReadStateSymbol.markRead) {
+          onMarkAllRead(selection)
         }
-        ToolbarSpacer(.flexible, placement: .bottomBar)
-        ToolbarItem(placement: .bottomBar) {
-          ArticleFilterPicker(filter: $filter)
-        }
-        ToolbarSpacer(.flexible, placement: .bottomBar)
+        .disabled(!isMarkAllReadEnabled)
+      } center: {
+        ArticleFilterPicker(filter: $filter)
+      } trailing: {
+        EmptyView()
       }
       .task(id: query) {
         model.pinnedFeedbinEntryID = pinnedFeedbinEntryID
@@ -136,6 +137,12 @@ struct TimelineView: View {
     if model.phase == .failed {
       await model.show(query, refreshVersion: refreshVersion)
     }
+  }
+
+  private var isMarkAllReadEnabled: Bool {
+    MarkAllReadAvailability.isEnabled(
+      filter: filter, scopeUnreadCount: scopeUnreadCount,
+      listHasUnreadRow: model.phase == .resolved ? !model.renderedUnreadIDs.isEmpty : nil)
   }
 
   private var displayState: EntryListDisplayState {
@@ -199,6 +206,9 @@ private struct TimelineUnavailableView: View {
 private struct TimelinePreviewHost: View {
   var seed = true
   var filter: ArticleFilter = .unread
+  /// False passes no unread snapshot, so the resolved list decides Mark All
+  /// as Read.
+  var hasSnapshot = true
   var syncEngine = SyncEngine.preview()
   var classificationEngine = ClassificationEngine()
   @State
@@ -213,7 +223,7 @@ private struct TimelinePreviewHost: View {
       if let reader {
         TimelineView(
           selection: .allArticles, title: "All Articles", cutoffDate: .distantPast, accountDataVersion: 0,
-          refreshVersion: 0, pinnedFeedbinEntryID: nil, filter: $selectedFilter, scopeUnreadCount: seed ? 3 : 0,
+          refreshVersion: 0, pinnedFeedbinEntryID: nil, filter: $selectedFilter, scopeUnreadCount: hasSnapshot ? (seed ? 3 : 0) : nil,
           reader: reader,
           onToggleRead: { _ in }, onMarkAllRead: { _ in }, onRenderedUnreadChange: { _ in }, onSignInAgain: {})
       } else {
@@ -296,6 +306,14 @@ private func previewClassificationEngine(
 
 #Preview("Timeline - No Articles, Mark All Disabled") {
   TimelinePreviewHost(seed: false)
+}
+
+#Preview("Timeline - No Snapshot, Unread Row") {
+  TimelinePreviewHost(hasSnapshot: false)
+}
+
+#Preview("Timeline - No Snapshot, No Articles") {
+  TimelinePreviewHost(seed: false, hasSnapshot: false)
 }
 
 #Preview("Timeline - Offline") {

@@ -21,8 +21,9 @@ nonisolated func articleWebScale(for size: DynamicTypeSize) -> CGFloat {
 
 /// One article on the iPhone. The screen shows the title of the row that
 /// opened it at once, and loads the stored article off the main actor. Each
-/// new article opens in the web reader. The toolbar switches the reader,
-/// toggles the read state, and opens the article in the default browser.
+/// new article opens in the web reader. The bottom bar switches the reader,
+/// toggles the read state, shares the article link, and opens the article in
+/// the default browser. The bar shows in every load phase.
 struct ArticleReaderView: View {
   let row: EntryRowDTO
   let isRead: Bool
@@ -35,8 +36,6 @@ struct ArticleReaderView: View {
   @State
   private var mode: ArticleReaderMode
   private let rendersWebArticle: Bool
-  @Environment(\.openURL)
-  private var openURL
 
   /// `mode` seeds the previews of the native reader. `rendersWebArticle` false
   /// keeps the web reader at its loading header, for its preview.
@@ -83,28 +82,93 @@ struct ArticleReaderView: View {
     .task(id: ArticleLoadKey(feedbinEntryID: row.feedbinEntryID, refreshVersion: refreshVersion, mode: mode)) {
       await content.load(feedbinEntryID: row.feedbinEntryID)
     }
-    .toolbar {
-      if content.phase.showsArticle {
-        ToolbarItemGroup(placement: .bottomBar) {
-          Button {
-            mode = mode == .web ? .native : .web
-          } label: {
-            Label(
-              mode == .web ? "Reader Mode" : "Web Mode",
-              systemImage: mode == .web ? "doc.plaintext" : "doc.richtext")
-          }
-          Spacer()
-          Button(action: onToggleRead) {
-            ToggleReadLabel(isRead: isRead)
-          }
-          Spacer()
-          Button("Open in Browser", systemImage: "safari") {
-            if let url = browserURL(forEntryLink: row.url) { openURL(url) }
-          }
-          .disabled(browserURL(forEntryLink: row.url) == nil)
-        }
-      }
+    .articleReaderBar(
+      actions: ArticleBarActions(phase: content.phase, storedLink: row.url), mode: mode, isRead: isRead,
+      title: row.title, onSwitchReader: { mode = mode == .web ? .native : .web }, onToggleRead: onToggleRead)
+  }
+}
+
+/// The article route of an entry that an account switch or the retention
+/// purge deleted. It keeps the bar of the article view with every action
+/// disabled, because the entry must not reach the read queues.
+struct DeletedArticleScreen: View {
+  let row: EntryRowDTO
+
+  var body: some View {
+    ArticleUnavailableView()
+      .navigationBarTitleDisplayMode(.inline)
+      .articleReaderBar(
+        actions: ArticleBarActions(phase: nil, storedLink: row.url), mode: .web, isRead: row.isRead,
+        title: row.title, onSwitchReader: {}, onToggleRead: {})
+  }
+}
+
+// MARK: - Bottom bar
+
+/// The actions of the article bar that apply. `phase` is `nil` for an entry
+/// that the store deleted: no action applies then. An article that the store
+/// does not hold keeps only the actions of its link. A failed read keeps the
+/// read toggle, because the entry exists.
+nonisolated struct ArticleBarActions: Equatable, Sendable {
+  let canSwitchReader: Bool
+  let canToggleRead: Bool
+  /// The http or https link of the article, for Share and Open in Browser.
+  let link: URL?
+
+  init(phase: ArticleContentPhase?, storedLink: String) {
+    switch phase {
+    case .loading, .loaded:
+      canSwitchReader = true
+      canToggleRead = true
+    case .failed:
+      canSwitchReader = false
+      canToggleRead = true
+    case .unavailable, nil:
+      canSwitchReader = false
+      canToggleRead = false
     }
+    link = phase == nil ? nil : browserURL(forEntryLink: storedLink)
+  }
+}
+
+extension View {
+  /// The bottom bar of the article view: the reader switch, the read toggle,
+  /// Share, and Open in Browser. An action that does not apply shows disabled.
+  fileprivate func articleReaderBar(
+    actions: ArticleBarActions, mode: ArticleReaderMode, isRead: Bool, title: String?,
+    onSwitchReader: @escaping () -> Void, onToggleRead: @escaping () -> Void
+  ) -> some View {
+    feederBottomBar {
+      Button(action: onSwitchReader) {
+        Label(
+          mode == .web ? "Reader Mode" : "Web Mode",
+          systemImage: mode == .web ? "doc.plaintext" : "doc.richtext")
+      }
+      .disabled(!actions.canSwitchReader)
+    } center: {
+      Button(action: onToggleRead) {
+        ToggleReadLabel(isRead: isRead)
+      }
+      .disabled(!actions.canToggleRead)
+    } trailing: {
+      ShareArticleLink(link: actions.link, title: title)
+      OpenInBrowserButton(link: actions.link)
+    }
+  }
+}
+
+/// Opens the article link in the default browser. It shows disabled without
+/// a link.
+private struct OpenInBrowserButton: View {
+  let link: URL?
+  @Environment(\.openURL)
+  private var openURL
+
+  var body: some View {
+    Button("Open in Browser", systemImage: "safari") {
+      if let link { openURL(link) }
+    }
+    .disabled(link == nil)
   }
 }
 
@@ -113,16 +177,6 @@ private struct ArticleLoadKey: Equatable {
   let feedbinEntryID: Int
   let refreshVersion: Int
   let mode: ArticleReaderMode
-}
-
-extension ArticleContentPhase {
-  /// The article loads or shows, so its actions apply.
-  fileprivate var showsArticle: Bool {
-    switch self {
-    case .loading, .loaded: true
-    case .unavailable, .failed: false
-    }
-  }
 }
 
 // MARK: - Loading header
@@ -336,13 +390,16 @@ private struct ArticleNativeReader: View {
 
 // MARK: - Previews
 
-/// A row and its stored article, with no store.
+/// A row and its stored article, with no store. `link` is the stored link of
+/// the row.
 @MainActor
-private func previewArticle(content: String) -> (EntryRowDTO, ArticleContentDTO) {
+private func previewArticle(
+  content: String, link: String = "https://example.com/1"
+) -> (EntryRowDTO, ArticleContentDTO) {
   let published = Date(timeIntervalSince1970: 1_789_560_000)
   let row = EntryRowDTO(
     persistentID: PreviewSupport.mintEntryIdentifiers(count: 1)[0], feedbinEntryID: 1,
-    title: "Apple unveils a new chip with record performance", url: "https://example.com/1",
+    title: "Apple unveils a new chip with record performance", url: link,
     formattedPublishedTime: "09.30", displayDomain: "theverge.com", excerpt: "Apple today announced a new chip.",
     isRead: false, publishedAt: published, feedFeedbinID: 1, feedInitial: "T")
   let article = ArticleContentDTO(
@@ -357,9 +414,10 @@ private func previewArticle(content: String) -> (EntryRowDTO, ArticleContentDTO)
 @MainActor
 private func readerPreview(
   isRead: Bool = false, mode: ArticleReaderMode = .web, rendersWebArticle: Bool = true,
+  link: String = "https://example.com/1",
   read: @escaping @Sendable (ArticleContentDTO) async throws -> ArticleContentDTO?
 ) -> some View {
-  let (row, article) = previewArticle(content: readerPreviewHTML)
+  let (row, article) = previewArticle(content: readerPreviewHTML, link: link)
   return NavigationStack {
     ArticleReaderView(
       row: row, isRead: isRead, onToggleRead: {}, read: { _ in try await read(article) }, mode: mode,
@@ -419,4 +477,23 @@ private struct PreviewReadFailure: Error {}
 
 #Preview("Reader - Failed") {
   readerPreview { _ in throw PreviewReadFailure() }
+}
+
+#Preview("Reader - No Web Link") {
+  readerPreview(link: "mailto:news@example.com") { $0 }
+}
+
+#Preview("Reader - Native, Read") {
+  readerPreview(isRead: true, mode: .native) { $0 }
+}
+
+#Preview("Reader - Failed, Largest Text") {
+  readerPreview { _ in throw PreviewReadFailure() }
+    .dynamicTypeSize(.accessibility5)
+}
+
+#Preview("Reader - Deleted Entry") {
+  NavigationStack {
+    DeletedArticleScreen(row: previewArticle(content: readerPreviewHTML).0)
+  }
 }
