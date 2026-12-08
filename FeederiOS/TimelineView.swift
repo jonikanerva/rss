@@ -137,10 +137,10 @@ struct TimelineView: View {
       accountDataVersion: accountDataVersion)
   }
 
-  /// Pull to refresh runs the read-state routine. A list whose fetch failed
-  /// also loads again.
+  /// Pull to refresh waits for one sync (`ForegroundSession.requestSync()`).
+  /// A list whose fetch failed also loads again.
   private func pullToRefresh() async {
-    await session.refreshReadState()
+    await session.requestSync().value
     if model.phase == .failed {
       await model.show(query, refreshVersion: refreshVersion)
     }

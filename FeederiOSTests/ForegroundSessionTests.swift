@@ -116,9 +116,7 @@ struct ForegroundSessionTests {
     let session = makeSession(engine, periodicSync: periodicSync.control)
 
     session.sceneChanged(to: .active)
-    // A call during a routine joins that routine, so this waits until the
-    // first routine ends.
-    try #require(try await BoundedTask { await session.refreshReadState() }.value("the first routine ends") != nil)
+    try #require(try await BoundedTask { await session.waitForReadStateRoutine() }.value("the first routine ends") != nil)
     #expect(await client.unreadIDsCallCount == 1)
     session.sceneChanged(to: .inactive)
     session.sceneChanged(to: .active)
@@ -129,39 +127,113 @@ struct ForegroundSessionTests {
     session.sceneChanged(to: .background)
   }
 
-  @Test("Pull to refresh applies the unread state of Feedbin")
-  func pullToRefreshAppliesTheUnreadState() async throws {
+  // MARK: - Pull to refresh
+
+  /// Entry 3 is read on the iPhone and waits in the read queue. Feedbin
+  /// lists entry 2 as its only unread entry.
+  @Test("Pull to refresh runs one sync, which pushes the read queue and applies the unread state of Feedbin")
+  func pullToRefreshSyncs() async throws {
     let client = FakeFeedbinClient()
     let (engine, writer) = try await makeEngine(client: client)
-    try await seedUnreadEntries([1, 2], in: writer)
+    try await seedUnreadEntries([1, 2, 3], in: writer)
+    await client.setSubscriptionsResponse([try FeedbinFixtures.subscription(id: 1, feedId: 100)])
+    await client.setEntryPagesResponse([FeedbinFixtures.entriesPage([])])
     await client.setUnreadIDsResponse([2])
+    engine.queueReadIDs([3])
     let session = makeSession(engine, periodicSync: RecordingPeriodicSync().control)
 
-    try #require(try await BoundedTask { await session.refreshReadState() }.value("the routine ends") != nil)
+    try #require(try await BoundedTask { await session.requestSync().value }.value("the pull ends") != nil)
 
+    #expect(engine.lastSyncDate != nil)
+    #expect(await client.fetchSubscriptionsCallCount == 1)
+    #expect(await client.deleteUnreadEntriesCallLog == [[3]])
     #expect(try await writer.fetchEntrySnapshot(feedbinEntryID: 1)?.isRead == true)
     #expect(try await writer.fetchEntrySnapshot(feedbinEntryID: 2)?.isRead == false)
+    #expect(try await writer.fetchEntrySnapshot(feedbinEntryID: 3)?.isRead == true)
+  }
+
+  /// The periodic sync runs `SyncEngine.sync()`. The pull gets the task of
+  /// that sync in the step of its decision, before the held page returns.
+  @Test("Pull to refresh during the periodic sync joins it and starts no second sync")
+  func pullJoinsTheRunningSync() async throws {
+    let client = FakeFeedbinClient()
+    let gate = AsyncGate()
+    defer { gate.open() }
+    await client.setEntryPagesResponse([FeedbinFixtures.entriesPage([])])
+    await client.holdEntryPages(until: gate)
+    let (engine, _) = try await makeEngine(client: client)
+    let session = makeSession(engine, periodicSync: RecordingPeriodicSync().control)
+    let periodic = BoundedTask { await engine.sync() }
+    try await waitUntil("the sync waits for its first page") { await client.fetchEntryPagesCallCount == 1 }
+
+    let pulled = session.requestSync()
+    #expect(pulled == engine.runningSync)
+    gate.open()
+    try #require(try await BoundedTask { await pulled.value }.value("the pull ends") != nil)
+
+    #expect(engine.lastSyncDate != nil)
+    #expect(await client.fetchSubscriptionsCallCount == 1)
+    #expect(try await periodic.value("the periodic sync ends") != nil)
+  }
+
+  /// The sync of Try Again has not reached the engine when the pull comes,
+  /// so only the session knows that it runs.
+  @Test("Pull to refresh right after Try Again joins its sync")
+  func pullJoinsTheSyncOfTryAgain() async throws {
+    let client = FakeFeedbinClient()
+    await client.setEntryPagesResponse([FeedbinFixtures.entriesPage([])])
+    let (engine, _) = try await makeEngine(client: client)
+    let session = makeSession(engine, periodicSync: RecordingPeriodicSync().control)
+
+    let tryAgain = session.requestSync()
+    let pulled = session.requestSync()
+    #expect(pulled == tryAgain)
+    try #require(try await BoundedTask { await pulled.value }.value("the pull ends") != nil)
+
+    #expect(engine.lastSyncDate != nil)
+    #expect(await client.fetchSubscriptionsCallCount == 1)
   }
 
   /// Without the stop, the held sync completes after the gate opens and
   /// records its sync date.
-  @Test("A sync that Try Again starts stops when the app goes to the background")
-  func userSyncStopsInTheBackground() async throws {
+  @Test("A sync that pull to refresh starts stops when the app goes to the background, and the pull ends")
+  func pulledSyncStopsInTheBackground() async throws {
     let client = FakeFeedbinClient()
     let gate = AsyncGate()
+    defer { gate.open() }
     await client.setEntryPagesResponse([FeedbinFixtures.entriesPage([])])
     await client.holdEntryPages(until: gate)
     let (engine, _) = try await makeEngine(client: client)
     let session = makeSession(engine, periodicSync: RecordingPeriodicSync().control)
 
-    session.requestSync()
+    let pulled = BoundedTask { await session.requestSync().value }
     try await waitUntil("the sync waits for its first page") { await client.fetchEntryPagesCallCount == 1 }
     session.sceneChanged(to: .background)
     gate.open()
-    try await waitUntil("the sync ends") { await MainActor.run { !engine.isSyncing } }
+    try #require(try await pulled.value("the pull ends") != nil)
 
+    #expect(!engine.isSyncing)
     #expect(engine.lastSyncDate == nil)
     #expect(engine.lastError == nil)
+  }
+
+  @Test("A pulled sync that fails offline shows Offline in the status line")
+  func failedPulledSyncShowsInTheStatusLine() async throws {
+    let client = FakeFeedbinClient()
+    await client.setSubscriptionsError(URLError(.notConnectedToInternet))
+    let (engine, _) = try await makeEngine(client: client)
+    let classification = makeClassification()
+    let session = makeSession(engine, classification: classification, periodicSync: RecordingPeriodicSync().control)
+
+    try #require(try await BoundedTask { await session.requestSync().value }.value("the pull ends") != nil)
+
+    let line = StatusLine.of(engine, classification)
+    guard case .syncFailed(let error) = line else {
+      Issue.record("The status line shows \(line), not the failure")
+      return
+    }
+    #expect(error.isNetworkError)
+    #expect(line.text(now: .now, calendar: .current, timeZone: .gmt, locale: Locale(identifier: "en_US")) == "Offline")
   }
 
   // MARK: - Classification
@@ -285,7 +357,7 @@ struct ForegroundSessionTests {
 
     session.sceneChanged(to: .active)
     session.signInChanged()
-    await session.refreshReadState()
+    await session.requestSync().value
     flow.continueToNextStep()
     #expect(periodicSync.startCount == 0)
     #expect(session.sessionStartCount == 0)
@@ -332,7 +404,7 @@ struct ForegroundSessionTests {
 
     session.sceneChanged(to: .active)
     session.signInChanged()
-    await session.refreshReadState()
+    await session.requestSync().value
     session.sceneChanged(to: .background)
     session.sceneChanged(to: .active)
     session.sceneChanged(to: .background)
