@@ -33,9 +33,9 @@ final class TimelineListModel {
   /// The unread rows of the window, one side of the read-overlay prune of
   /// `TimelineState`.
   private(set) var renderedUnreadIDs: Set<Int> = []
-  /// Changes when the empty `unwarmedFeedIDs` gets feeds outside a warm. The
-  /// list then runs `warmFavicons(into:)`. A change cancels the previous
-  /// warm, so it must not change while queued feeds wait for a warm.
+  /// Changes when new feeds arrive while no warm runs and no warm is owed.
+  /// The list then runs `warmFavicons(into:)`. A change cancels the previous
+  /// warm, so it must not change while an owed warm has not started.
   private(set) var faviconWarmVersion = 0
   /// The row whose appearance asks for the next page. `nil` when no page is
   /// left.
@@ -63,15 +63,20 @@ final class TimelineListModel {
   private var appendTask: Task<Void, Never>?
   @ObservationIgnored
   private var appendTaskID: UUID?
-  /// The feeds handed to the favicon warm: loaded, in a warm, or queued in
+  /// The feeds handed to the favicon warm: loaded, in a warm, or pending in
   /// `unwarmedFeedIDs`. A result that changes the rows hands over only its
   /// feeds outside this set.
   @ObservationIgnored
   private var handedOverFeedIDs: Set<Int> = []
+  /// Feeds that wait for a warm, also the feeds of a failed or cancelled warm.
+  /// Each run of `warmFavicons(into:)` loads them.
   @ObservationIgnored
   private(set) var unwarmedFeedIDs: Set<Int> = []
   @ObservationIgnored
   private var isWarmingFavicons = false
+  /// The warm version changed, and its warm has not started yet.
+  @ObservationIgnored
+  private var isFaviconWarmOwed = false
 
   init(reader: DataReader) {
     self.reader = reader
@@ -196,11 +201,12 @@ final class TimelineListModel {
 
   // MARK: - Favicons
 
-  /// Load the favicons of the queued feeds, one warm at a time: feeds that
+  /// Load the favicons of the pending feeds, one warm at a time: feeds that
   /// arrive during a warm join its next round. Feeds that a failed or
-  /// cancelled warm did not load leave the handed-over set, so a later result
-  /// hands them over again.
+  /// cancelled warm did not load stay pending, so the next run loads them:
+  /// the list runs the warm again when it appears again.
   func warmFavicons(into faviconStore: FaviconStore) async {
+    isFaviconWarmOwed = false
     guard !isWarmingFavicons else { return }
     isWarmingFavicons = true
     defer { isWarmingFavicons = false }
@@ -210,10 +216,8 @@ final class TimelineListModel {
       let isLoaded = await faviconStore.ensureLoaded(feedIDs: feedIDs) { [reader] ids in
         try await reader.fetchFaviconData(feedbinFeedIDs: ids)
       }
-      if !isLoaded { handedOverFeedIDs.subtract(feedIDs) }
-      if Task.isCancelled {
-        handedOverFeedIDs.subtract(unwarmedFeedIDs)
-        unwarmedFeedIDs = []
+      guard isLoaded else {
+        unwarmedFeedIDs.formUnion(feedIDs)
         return
       }
     }
@@ -240,7 +244,10 @@ final class TimelineListModel {
       sections = result.sections
       let newFeedIDs = result.distinctFeedIDs.subtracting(handedOverFeedIDs)
       if !newFeedIDs.isEmpty {
-        if unwarmedFeedIDs.isEmpty, !isWarmingFavicons { faviconWarmVersion &+= 1 }
+        if !isFaviconWarmOwed, !isWarmingFavicons {
+          isFaviconWarmOwed = true
+          faviconWarmVersion &+= 1
+        }
         handedOverFeedIDs.formUnion(newFeedIDs)
         unwarmedFeedIDs.formUnion(newFeedIDs)
       }

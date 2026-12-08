@@ -182,9 +182,11 @@ struct TimelineListModelTests {
     #expect(model.faviconWarmVersion == version)
   }
 
-  /// The user leaves the list during the warm.
-  @Test("A cancelled favicon warm gives its feeds back")
-  func cancelledFaviconWarmGivesItsFeedsBack() async throws {
+  /// The user opens an article during the warm, and goes back to the list.
+  /// The cancel comes before the store read; a cancel during the read takes
+  /// the same branch of the model.
+  @Test("A cancelled favicon warm keeps its feeds pending for the next run")
+  func cancelledFaviconWarmKeepsItsFeedsPending() async throws {
     let (writer, reader) = try await DataWriterTestSupport.makeWriterAndReader()
     try await seedIconFeeds(writer)
     try await persistEntry(1, feedID: 200, in: writer)
@@ -198,13 +200,50 @@ struct TimelineListModelTests {
     }
     await warm.value
     #expect(faviconStore.image(for: 200) == nil)
-    #expect(model.unwarmedFeedIDs.isEmpty)
-
-    try await persistEntry(2, feedID: 200, in: writer)
-    await model.refresh(version: 1)
     #expect(model.unwarmedFeedIDs == [200])
+
     await model.warmFavicons(into: faviconStore)
     #expect(faviconStore.image(for: 200) != nil)
+    #expect(model.unwarmedFeedIDs.isEmpty)
+  }
+
+  @Test("A run after a successful favicon warm has nothing to load")
+  func successfulFaviconWarmLeavesNothingPending() async throws {
+    let (writer, reader) = try await DataWriterTestSupport.makeWriterAndReader()
+    try await seedIconFeeds(writer)
+    try await persistEntry(1, feedID: 200, in: writer)
+    let model = TimelineListModel(reader: reader)
+    let faviconStore = FaviconStore()
+    await model.show(query(), refreshVersion: 0)
+    await model.warmFavicons(into: faviconStore)
+    #expect(faviconStore.image(for: 200) != nil)
+    let version = model.faviconWarmVersion
+
+    await model.warmFavicons(into: faviconStore)
+    #expect(model.unwarmedFeedIDs.isEmpty)
+    #expect(model.faviconWarmVersion == version)
+  }
+
+  /// Pending feeds of a cancelled warm must not hold back the warm of a new
+  /// feed while the list stays on screen.
+  @Test("A new feed after a cancelled favicon warm changes the warm version")
+  func newFeedAfterCancelledWarmChangesTheVersion() async throws {
+    let (writer, reader) = try await DataWriterTestSupport.makeWriterAndReader()
+    try await seedIconFeeds(writer)
+    try await persistEntry(1, feedID: 200, in: writer)
+    let model = TimelineListModel(reader: reader)
+    await model.show(query(), refreshVersion: 0)
+    let warm = Task {
+      withUnsafeCurrentTask { $0?.cancel() }
+      await model.warmFavicons(into: FaviconStore())
+    }
+    await warm.value
+    let version = model.faviconWarmVersion
+
+    try await persistEntry(2, feedID: 300, in: writer)
+    await model.refresh(version: 1)
+    #expect(model.unwarmedFeedIDs == [200, 300])
+    #expect(model.faviconWarmVersion == version + 1)
   }
 
   /// The list shows again when the user goes back from an article. Without
