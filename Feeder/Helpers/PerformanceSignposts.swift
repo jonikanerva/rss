@@ -92,7 +92,8 @@ nonisolated enum PerformanceSignpostName {
   static let readIntentQueue: StaticString = "read-intent-queue"
   /// One write of downloaded feed icons on the writer actor.
   static let feedIconWrite: StaticString = "feed-icon-write"
-  /// The reload of the missing favicons of one Mac window after an icon
-  /// write: the read on the reader actor and the decode on the main actor.
+  /// The reload of the missing favicons of one favicon cache.
   static let faviconReload: StaticString = "favicon-reload"
+  /// The first load of new favicons into one favicon cache.
+  static let faviconLoad: StaticString = "favicon-load"
 }
