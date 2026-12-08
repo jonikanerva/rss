@@ -105,5 +105,5 @@ The product succeeds when the user feels:
 
 ## Audience & Voice *(OPTIONAL)*
 
-- **Primary audience:** the developer-owner (single-user MVP) — a daily heavy RSS reader who values chronology, keyboard flow, and native macOS quality.
+- **Primary audience:** the developer-owner (single-user MVP) — a daily heavy RSS reader who values chronology, keyboard flow on the Mac, and native quality on each platform.
 - **Tone:** calm — quiet microcopy, no engagement nudges, no exclamation marks.

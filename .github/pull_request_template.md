@@ -22,7 +22,7 @@ VISION decision filter (`VISION.md → Decision Filter`):
 
 1. Exactly one main category per article — **<yes / no>**. <Reason.>
 2. Timeline order stays canonical timestamp descending — **<yes / no>**. <Reason.>
-3. Calm, keyboard-operable, vanilla macOS — **<yes / no>**. <Reason.>
+3. Calm and vanilla on each platform: keyboard-operable on the Mac, touch-first on the iPhone — **<yes / no>**. <Reason.>
 4. Smallest polished capability, reversible — **<yes / no>**. <Reason.>
 
 The owner merges this PR (`CLAUDE.md → Owner reservations`), unless the owner asks the lead to merge in this task.
