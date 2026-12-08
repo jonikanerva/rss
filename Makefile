@@ -283,13 +283,22 @@ endif
 ifneq ($(origin MAC_UNIT_TEST) $(origin IOS_UNIT_TEST),file file)
 $(error make test-all runs every unit test and refuses a set MAC_UNIT_TEST or IOS_UNIT_TEST; use make test for a selection)
 endif
+# RUN_START must stay `:=` and stay above the build queue, so make records HEAD
+# and the tree state at parse time, before the queue wait. A checkout that
+# changes during the wait then gets tree=dirty. Only this recipe prints the
+# stamp; a sub-make would record its own start.
+RUN_START      := $(shell git rev-parse --verify -q HEAD 2>/dev/null)$(if $(shell git --no-optional-locks status --porcelain --untracked-files=normal 2>/dev/null || echo error),+dirty)
 endif
 
-# One heavy run at a time on this Mac (STACK.md § 3 → Build queue). The queue
-# waits at parse time, after the checks above and before any recipe, so the
-# lock covers every prerequisite, also the background start of ios-device.
-# $$PPID is this make process: the lock ends when it ends. A nested make of
-# the run finds FEEDER_BUILD_QUEUE_HOLDER and does not wait.
+# Stop an empty UI selector list before the build queue wait.
+ifneq ($(filter test-ui test-focus,$(MAKECMDGOALS)),)
+ifeq ($(strip $(UI_TEST)),)
+$(error The test selector list is empty; name at least one suite or method)
+endif
+endif
+
+# The build queue (STACK.md § 3 → Build queue). Keep this block after every
+# parse-time check and before any recipe. $$PPID is this make process.
 HEAVY_GOALS    := build light test test-all test-stress-tsan install test-ui test-focus
 ifneq ($(filter $(HEAVY_GOALS),$(MAKECMDGOALS)),)
 BUILD_QUEUE_HOLDER := $(shell ./Tools/BuildQueue/build_queue.sh acquire $$PPID)
@@ -297,13 +306,6 @@ ifeq ($(strip $(BUILD_QUEUE_HOLDER)),)
 $(error The build queue gave this run no lock; the error line above states the cause)
 endif
 export FEEDER_BUILD_QUEUE_HOLDER := $(BUILD_QUEUE_HOLDER)
-endif
-
-# RUN_START must stay `:=`, so make records HEAD and the tree state at parse
-# time, after the queue wait and before any recipe runs. Only this recipe
-# prints the stamp; a sub-make would record its own start.
-ifneq ($(filter test-all,$(MAKECMDGOALS)),)
-RUN_START      := $(shell git rev-parse --verify -q HEAD 2>/dev/null)$(if $(shell git --no-optional-locks status --porcelain --untracked-files=normal 2>/dev/null || echo error),+dirty)
 endif
 
 test-all: ios-device lint build test ## Gate: lint + build + unit tests on both platforms, then the verify: line
