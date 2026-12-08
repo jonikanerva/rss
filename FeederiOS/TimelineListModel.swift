@@ -3,7 +3,7 @@ import OSLog
 import Observation
 import SwiftData
 
-private let logger = Logger(subsystem: "com.feeder.app", category: "TimelineListModel")
+private let logger = Logger(subsystem: "com.calmdonut.feeder", category: "TimelineListModel")
 
 /// The inputs whose change means that the iPhone shows another article list.
 nonisolated struct TimelineQuery: Equatable, Sendable {

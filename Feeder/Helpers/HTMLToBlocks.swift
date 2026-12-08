@@ -4,7 +4,7 @@ import OSLog
 // MARK: - HTML to ArticleBlock conversion
 
 private enum HTMLConstants {
-  nonisolated static let logger = Logger(subsystem: "com.feeder.app", category: "HTMLToBlocks")
+  nonisolated static let logger = Logger(subsystem: "com.calmdonut.feeder", category: "HTMLToBlocks")
 
   /// Tags that are known-safe to skip silently (no content loss).
   nonisolated static let knownSkipTags: Set<String> = [

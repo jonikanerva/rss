@@ -76,10 +76,10 @@ actor DataWriter: ModelActor {
     // the caller's thread, and sharing the reader's instance would re-serialise
     // reads behind writes (`STACK.md § 14`).
     self.modelExecutor = BackgroundSerialModelExecutor(
-      modelContext: context, queueLabel: "com.feeder.datawriter")
+      modelContext: context, queueLabel: "com.calmdonut.feeder.datawriter")
   }
 
-  private static let logger = Logger(subsystem: "com.feeder.app", category: "DataWriter")
+  private static let logger = Logger(subsystem: "com.calmdonut.feeder", category: "DataWriter")
 
   // MARK: - Commit
 

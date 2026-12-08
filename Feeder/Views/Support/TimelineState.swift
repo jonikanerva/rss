@@ -2,7 +2,7 @@ import Foundation
 import Observation
 import os
 
-private let logger = Logger(subsystem: "com.feeder.app", category: "TimelineState")
+private let logger = Logger(subsystem: "com.calmdonut.feeder", category: "TimelineState")
 
 // MARK: - Timeline state
 

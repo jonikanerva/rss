@@ -12,7 +12,7 @@ import os.signpost
 /// no `#if DEBUG` gating. `nonisolated`, because the render path crosses
 /// MainActor and a detached task.
 nonisolated let perfSignposter = OSSignposter(
-  subsystem: "com.feeder.app",
+  subsystem: "com.calmdonut.feeder",
   category: .pointsOfInterest
 )
 

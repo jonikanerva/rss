@@ -9,7 +9,7 @@ import Testing
 @MainActor
 @Suite("Pasteboard link writing")
 struct PasteboardLinkTests {
-  private static let privateType = NSPasteboard.PasteboardType("com.feeder.tests.old-contents")
+  private static let privateType = NSPasteboard.PasteboardType("com.calmdonut.feeder.tests.old-contents")
 
   /// Run `body` with a new unique pasteboard that holds two old items, and
   /// release the pasteboard afterwards.

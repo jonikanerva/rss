@@ -2,7 +2,7 @@ import Foundation
 import OSLog
 import SwiftData
 
-private let logger = Logger(subsystem: "com.feeder.app", category: "StoreRecovery")
+private let logger = Logger(subsystem: "com.calmdonut.feeder", category: "StoreRecovery")
 
 // MARK: - Launch phase
 

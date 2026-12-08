@@ -57,7 +57,7 @@ struct KeychainHelperTests {
       Set(query.keys)
         == [kSecClass as String, kSecAttrService as String, kSecAttrAccount as String, kSecValueData as String])
     #expect(query[kSecClass as String] as? String == kSecClassGenericPassword as String)
-    #expect(query[kSecAttrService as String] as? String == "com.feeder.app")
+    #expect(query[kSecAttrService as String] as? String == "com.calmdonut.feeder")
     #expect(query[kSecAttrAccount as String] as? String == "test_account")
     #expect(query[kSecValueData as String] as? Data == Data("secret".utf8))
   }

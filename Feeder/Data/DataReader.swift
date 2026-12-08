@@ -32,7 +32,7 @@ actor DataReader: ModelActor {
     // on the main thread, and sharing the writer's instance would re-serialise
     // reads behind writes (`STACK.md § 14`).
     self.modelExecutor = BackgroundSerialModelExecutor(
-      modelContext: context, queueLabel: "com.feeder.datareader")
+      modelContext: context, queueLabel: "com.calmdonut.feeder.datareader")
   }
 
   /// Construct a `DataReader` on a detached background task: the init must

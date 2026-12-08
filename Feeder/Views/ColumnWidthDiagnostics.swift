@@ -8,9 +8,9 @@ import os
 /// both columns so one `log show` predicate reads either.
 ///
 /// Read with:
-/// `log show --predicate 'subsystem == "com.feeder.app" AND category == "ContentColumnWidth"' --last 2h`
+/// `log show --predicate 'subsystem == "com.calmdonut.feeder" AND category == "ContentColumnWidth"' --last 2h`
 nonisolated enum ColumnWidthDiagnostics {
-  static let logger = Logger(subsystem: "com.feeder.app", category: "ContentColumnWidth")
+  static let logger = Logger(subsystem: "com.calmdonut.feeder", category: "ContentColumnWidth")
 
   /// Once per launch and column: the `ideal` handed to the split view and the
   /// raw stored value behind it.

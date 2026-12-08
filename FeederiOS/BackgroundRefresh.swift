@@ -2,7 +2,7 @@ import BackgroundTasks
 import Foundation
 import OSLog
 
-nonisolated private let logger = Logger(subsystem: "com.feeder.app", category: "BackgroundRefresh")
+nonisolated private let logger = Logger(subsystem: "com.calmdonut.feeder", category: "BackgroundRefresh")
 
 /// Submits the request for the next background refresh. A test and a headless
 /// launch pass `.none`, so they never reach `BGTaskScheduler`.
@@ -62,7 +62,7 @@ enum BackgroundRefreshOutcome: Equatable {
 @MainActor
 final class BackgroundRefresh {
   /// Must match `BGTaskSchedulerPermittedIdentifiers` in `FeederiOS/Info.plist`.
-  nonisolated static let taskIdentifier = "donut.Feeder.ios.refresh"
+  nonisolated static let taskIdentifier = "com.calmdonut.feeder.ios.refresh"
   static let earliestStartDelay: TimeInterval = 15 * 60
 
   private let launch: StoreLaunch

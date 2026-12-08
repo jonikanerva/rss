@@ -2,7 +2,7 @@ import Foundation
 import OSLog
 import Observation
 
-private let logger = Logger(subsystem: "com.feeder.app", category: "ArticleContentModel")
+private let logger = Logger(subsystem: "com.calmdonut.feeder", category: "ArticleContentModel")
 
 /// The load state of the open article on the iPhone.
 nonisolated enum ArticleContentPhase: Equatable, Sendable {

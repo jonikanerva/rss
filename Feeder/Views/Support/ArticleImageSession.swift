@@ -10,7 +10,7 @@ nonisolated final class ArticleImageSession: Sendable {
   /// One session for the reader, so image requests share open connections.
   static let reader = ArticleImageSession()
 
-  private static let logger = Logger(subsystem: "com.feeder.app", category: "ArticleImageSession")
+  private static let logger = Logger(subsystem: "com.calmdonut.feeder", category: "ArticleImageSession")
   private static let memoryCacheBytes = 32 * 1024 * 1024
   private let session: URLSession
 

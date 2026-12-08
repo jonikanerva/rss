@@ -2,7 +2,7 @@ import Foundation
 import OSLog
 
 nonisolated enum CredentialResidue {
-  private static let logger = Logger(subsystem: "com.feeder.app", category: "CredentialResidue")
+  private static let logger = Logger(subsystem: "com.calmdonut.feeder", category: "CredentialResidue")
 
   /// GET URLs that any Feeder build requests only with an `Authorization`
   /// header. A cached response for any of them means the cache also holds

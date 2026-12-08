@@ -26,7 +26,7 @@ enum WebKitPreheatPhase: Sendable, Equatable {
 /// cross-actor hops per access for no isolation benefit.
 @MainActor
 enum WebKitPreheat {
-  private static let logger = Logger(subsystem: "com.feeder.app", category: "WebKitPreheat")
+  private static let logger = Logger(subsystem: "com.calmdonut.feeder", category: "WebKitPreheat")
 
   /// Current preheat lifecycle phase. Read-only outside this type.
   private(set) static var phase: WebKitPreheatPhase = .cold
