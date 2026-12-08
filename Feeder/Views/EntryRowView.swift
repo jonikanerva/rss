@@ -105,40 +105,6 @@ struct EntryRowView: View {
   }
 }
 
-// MARK: - Favicon View
-
-/// The favicon slot: a pre-decoded image when `FaviconStore` has one, and the
-/// feed-initial fallback in the same fixed box otherwise, so a cache miss
-/// causes no layout shift. The decode happens once per feed in the store, never
-/// here.
-struct FaviconView: View {
-  let image: NSImage?
-  let fallbackLetter: String
-
-  var body: some View {
-    Group {
-      if let image {
-        Image(nsImage: image)
-          .resizable()
-          .aspectRatio(contentMode: .fit)
-          .clipShape(RoundedRectangle(cornerRadius: 4))
-      } else {
-        initialsIcon
-      }
-    }
-  }
-
-  private var initialsIcon: some View {
-    ZStack {
-      RoundedRectangle(cornerRadius: 4)
-        .fill(Color.secondary.opacity(0.2))
-      Text(fallbackLetter)
-        .font(.system(size: 12, weight: .bold))
-        .foregroundStyle(.secondary)
-    }
-  }
-}
-
 // MARK: - Preview
 
 #Preview("Unread Entry") {
