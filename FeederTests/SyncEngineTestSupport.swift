@@ -15,6 +15,7 @@ actor FakeFeedbinClient: FeedbinClientProtocol {
 
   var subscriptionsResponse: [FeedbinSubscription] = []
   var unreadIDsResponse: [Int] = []
+  var iconsResponse: [FeedbinIcon] = []
   var entryPagesResponse: [FeedbinEntriesPage] = []
   /// While set, the page stream models the Feedbin `since` filter: one page
   /// with the entries whose `createdAt` is after `since`, newest first.
@@ -31,6 +32,7 @@ actor FakeFeedbinClient: FeedbinClientProtocol {
   // MARK: Configurable errors (non-nil → thrown instead of returning)
 
   var subscriptionsError: Error?
+  var iconsError: Error?
   /// Thrown by `fetchUnreadEntryIDs()` after any gate wait.
   var unreadIDsError: Error?
   /// Thrown after the call enters `deleteUnreadEntriesCallLog`, so the log
@@ -89,6 +91,8 @@ actor FakeFeedbinClient: FeedbinClientProtocol {
   var fetchSubscriptionsCallCount: Int = 0
   /// Bumped when `verifyCredentials()` is entered, before any gate wait.
   var verifyCallCount: Int = 0
+  /// The value of `fetchEntryPagesCallCount` at each `fetchIcons()` call.
+  var entryPagesCallCountAtIconsRequest: [Int] = []
 
   // MARK: - FeedbinClientProtocol
 
@@ -99,9 +103,9 @@ actor FakeFeedbinClient: FeedbinClientProtocol {
   }
 
   func fetchIcons() async throws -> [FeedbinIcon] {
-    // No test asserts on icons, so return an empty list and let the sync finish
-    // its icon pass.
-    []
+    entryPagesCallCountAtIconsRequest.append(fetchEntryPagesCallCount)
+    if let error = iconsError { throw error }
+    return iconsResponse
   }
 
   func fetchUnreadEntryIDs() async throws -> [Int] {
@@ -170,6 +174,8 @@ actor FakeFeedbinClient: FeedbinClientProtocol {
   func setServerEntries(_ value: [FeedbinEntry]?) { serverEntries = value }
   func setEntryPagesError(_ value: Error?) { entryPagesError = value }
   func setSubscriptionsError(_ value: Error?) { subscriptionsError = value }
+  func setIconsResponse(_ value: [FeedbinIcon]) { iconsResponse = value }
+  func setIconsError(_ value: Error?) { iconsError = value }
   func setUnreadIDsError(_ value: Error?) { unreadIDsError = value }
   func holdUnreadIDs(until gate: AsyncGate) { unreadIDsGate = gate }
   func setVerifyResult(_ value: Result<Bool, any Error>) { verifyResult = value }

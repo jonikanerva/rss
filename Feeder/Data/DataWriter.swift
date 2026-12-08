@@ -250,23 +250,25 @@ actor DataWriter: ModelActor {
     return needed
   }
 
-  /// Persist favicon URLs and pre-fetched image data for feeds.
-  /// Only updates feeds whose icon URL changed or whose data was missing.
-  /// Preserves existing faviconData when the replacement download failed.
+  /// Store the icon URL and the downloaded data of each feed whose icon URL
+  /// changed or whose data is missing. Pass the full Feedbin list, so each
+  /// feed resolves to the same icon URL as in `iconURLsNeedingFetch`. A feed
+  /// whose icon has no data in `prefetchedData` keeps its URL and data.
   func syncIcons(_ icons: [FeedbinIcon], prefetchedData: [String: Data]) throws {
     dispatchPrecondition(condition: .notOnQueue(.main))
-    guard !icons.isEmpty else { return }
+    guard !icons.isEmpty, !prefetchedData.isEmpty else { return }
+    let signpost = perfSignposter.beginInterval(PerformanceSignpostName.feedIconWrite)
+    defer { perfSignposter.endInterval(PerformanceSignpostName.feedIconWrite, signpost) }
     let (iconsByHost, feeds) = try resolveIconMapping(icons)
 
     var updated = 0
     for feed in feeds {
       if let iconURL = matchIconURL(feed: feed, iconsByHost: iconsByHost),
-        feed.faviconURL != iconURL || feed.faviconData == nil
+        feed.faviconURL != iconURL || feed.faviconData == nil,
+        let data = prefetchedData[iconURL]
       {
         feed.faviconURL = iconURL
-        if let data = prefetchedData[iconURL] {
-          feed.faviconData = data
-        }
+        feed.faviconData = data
         updated += 1
       }
     }

@@ -57,4 +57,20 @@ struct DataWriterOffMainExecutorTests {
     let flips = try await writer.updateReadState(unreadIDs: [], queuedReadIDs: [], queuedUnreadIDs: [], heldIDs: [])
     #expect(flips == 0)
   }
+
+  /// The feed icon pass runs these after each sync, and one write per batch.
+  @Test
+  func feedIconReadAndWriteRunOffMainWhenAwaitedFromMainActor() async throws {
+    let container = try DataWriterTestSupport.makeInMemoryContainer()
+    let writer = await DataWriter.makeDetached(
+      modelContainer: container, defaultsFlagStore: InMemoryFlagStore())
+    try await writer.syncFeeds([try FeedbinFixtures.subscription(id: 1, feedId: 100, siteUrl: "https://a.example")])
+    let icons = [FeedbinIcon(host: "a.example", url: "https://icons.example/a.png")]
+
+    let needed = try await writer.iconURLsNeedingFetch(icons)
+    try await writer.syncIcons(icons, prefetchedData: ["https://icons.example/a.png": Data([1])])
+
+    #expect(needed == ["https://icons.example/a.png"])
+    #expect(try await writer.iconURLsNeedingFetch(icons).isEmpty)
+  }
 }

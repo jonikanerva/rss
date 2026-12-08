@@ -117,4 +117,27 @@ struct FaviconStoreTests {
     #expect(loaderCalls == 1)
     #expect(store.image(for: 9) == nil)
   }
+
+  /// The sync writes the icons after the entries, so a list can miss an icon
+  /// that arrives later. An icon write reloads only the misses.
+  @Test
+  func reloadMissingLoadsOnlyTheMissedFeeds() async throws {
+    let store = FaviconStore()
+    let png = try Self.tinyPNG()
+    await store.ensureLoaded(feedIDs: [1, 2]) { _ in [1: png] }
+    #expect(store.image(for: 2) == nil)
+
+    var reloadRequests: [Set<Int>] = []
+    await store.reloadMissing { ids in
+      reloadRequests.append(ids)
+      return [2: png]
+    }
+    await store.reloadMissing { ids in
+      reloadRequests.append(ids)
+      return [:]
+    }
+
+    #expect(reloadRequests == [[2]])
+    #expect(store.image(for: 2) != nil)
+  }
 }

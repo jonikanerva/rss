@@ -172,6 +172,7 @@ struct ContentView: View {
     }
     .environment(\.bareKeyActions, bareKeyActions)
     .environment(faviconStore)
+    .background(FaviconRefreshRouter(faviconStore: faviconStore, reader: store.reader))
     .onPreferenceChange(VisibleEntriesKey.self) { payload in
       // Open the interval before the writes below dirty `ContentView`; the
       // paired end fires on the next render pass.
