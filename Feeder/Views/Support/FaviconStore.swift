@@ -38,7 +38,8 @@ final class FaviconStore {
   /// not-yet-attempted ids, and an id missing from its result is
   /// negative-cached. A throwing loader or a cancelled task un-marks the
   /// batch: a store error is not "this feed has no favicon". Returns `false`
-  /// when the batch was un-marked.
+  /// when the caller must keep the batch pending; an already-cancelled call
+  /// returns `false` before it marks anything.
   @discardableResult
   func ensureLoaded(
     feedIDs: Set<Int>, load: (Set<Int>) async throws -> [Int: Data]

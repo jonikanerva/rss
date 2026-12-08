@@ -68,15 +68,11 @@ final class TimelineListModel {
   /// feeds outside this set.
   @ObservationIgnored
   private var handedOverFeedIDs: Set<Int> = []
-  /// Feeds that wait for a warm, also the feeds of a failed or cancelled warm.
-  /// Each run of `warmFavicons(into:)` loads them.
+  /// Feeds that wait for a warm; `warmFavicons(into:)` states when they load.
   @ObservationIgnored
   private(set) var unwarmedFeedIDs: Set<Int> = []
   @ObservationIgnored
-  private var isWarmingFavicons = false
-  /// The warm version changed, and its warm has not started yet.
-  @ObservationIgnored
-  private var isFaviconWarmOwed = false
+  private var faviconWarmPhase = FaviconWarmPhase.idle
 
   init(reader: DataReader) {
     self.reader = reader
@@ -206,10 +202,9 @@ final class TimelineListModel {
   /// cancelled warm did not load stay pending, so the next run loads them:
   /// the list runs the warm again when it appears again.
   func warmFavicons(into faviconStore: FaviconStore) async {
-    isFaviconWarmOwed = false
-    guard !isWarmingFavicons else { return }
-    isWarmingFavicons = true
-    defer { isWarmingFavicons = false }
+    guard faviconWarmPhase != .running else { return }
+    faviconWarmPhase = .running
+    defer { faviconWarmPhase = .idle }
     while !unwarmedFeedIDs.isEmpty {
       let feedIDs = unwarmedFeedIDs
       unwarmedFeedIDs = []
@@ -244,8 +239,8 @@ final class TimelineListModel {
       sections = result.sections
       let newFeedIDs = result.distinctFeedIDs.subtracting(handedOverFeedIDs)
       if !newFeedIDs.isEmpty {
-        if !isFaviconWarmOwed, !isWarmingFavicons {
-          isFaviconWarmOwed = true
+        if faviconWarmPhase == .idle {
+          faviconWarmPhase = .scheduled
           faviconWarmVersion &+= 1
         }
         handedOverFeedIDs.formUnion(newFeedIDs)
@@ -261,4 +256,9 @@ final class TimelineListModel {
       .flatMap { result.hasMore ? result.allEntryIDs[$0] : nil }
     if triggerID != appendTriggerID { appendTriggerID = triggerID }
   }
+}
+
+/// `scheduled`: the warm version changed, and its warm has not started yet.
+private enum FaviconWarmPhase {
+  case idle, scheduled, running
 }
