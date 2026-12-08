@@ -13,6 +13,8 @@ nonisolated struct TimelineQuery: Equatable, Sendable {
   /// Changes after the data of a previous account is deleted, so the list
   /// loads again.
   let accountDataVersion: Int
+  /// Narrows the list and never changes its order.
+  let search: ArticleSearchTerm?
 }
 
 /// Owns the loaded window of the iPhone article list: a prefix of the
@@ -26,6 +28,7 @@ final class TimelineListModel {
   /// The append trigger row sits this many rows before the end of the window,
   /// so the next page usually lands before the user reaches the bottom.
   static let appendTriggerMargin = 20
+  static let searchTypingPause: Duration = .milliseconds(200)
 
   private(set) var sections: [EntryListSection] = []
   private(set) var phase: FetchPhase = .pending
@@ -43,6 +46,12 @@ final class TimelineListModel {
   /// Stays in the window whatever the filter says, so the open article keeps
   /// its row. A change takes effect at the next fetch.
   var pinnedFeedbinEntryID: Int?
+  /// The text of the search field. It lives here and not in the view, so it
+  /// stays while an article covers the list.
+  var searchText = ""
+  /// The term of the shown list: `searchText` after the typing pause. The
+  /// caller puts it in the `TimelineQuery`. It is never logged.
+  private(set) var searchTerm: ArticleSearchTerm?
 
   @ObservationIgnored
   private let reader: DataReader
@@ -195,6 +204,23 @@ final class TimelineListModel {
     apply(current.appending(page))
   }
 
+  // MARK: - Search
+
+  /// Commits `searchText` after the typing pause. A cleared field commits at
+  /// once. A cancel during the pause commits nothing.
+  func commitSearchTextAfterPause() async {
+    if ArticleSearchTerm(searchText) != nil {
+      try? await Task.sleep(for: Self.searchTypingPause)
+      guard !Task.isCancelled else { return }
+    }
+    commitSearchText()
+  }
+
+  func commitSearchText() {
+    let typed = ArticleSearchTerm(searchText)
+    if typed != searchTerm { searchTerm = typed }
+  }
+
   // MARK: - Favicons
 
   /// Load the favicons of the pending feeds, one warm at a time: feeds that
@@ -224,7 +250,7 @@ final class TimelineListModel {
   private func fetch(_ query: TimelineQuery, window: EntryListWindow) async -> EntryListFetchResult? {
     do {
       return try await reader.fetchEntrySections(
-        scope: query.scope, showRead: query.showRead, cutoffDate: query.cutoffDate,
+        scope: query.scope, showRead: query.showRead, cutoffDate: query.cutoffDate, search: query.search,
         pinnedFeedbinEntryID: pinnedFeedbinEntryID, window: window)
     } catch is CancellationError {
       return nil

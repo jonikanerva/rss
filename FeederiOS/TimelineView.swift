@@ -2,15 +2,16 @@ import SwiftData
 import SwiftUI
 
 /// Mark All as Read is enabled only in Unread mode while the scope can hold
-/// an unread article. The count is the scope badge count, so a row that the
-/// user read and that still shows dimmed counts as read. With no unread
-/// snapshot (`scopeUnreadCount` is `nil`), the resolved article list decides:
-/// `listHasUnreadRow` is `nil` while the list is not resolved, and the button
-/// is then disabled.
+/// an unread article. The scope badge count decides, so a dimmed row that the
+/// user read counts as read. With no unread snapshot, or during a search,
+/// whose matches the count does not describe, the resolved list decides; a
+/// list that is not resolved (`listHasUnreadRow` is `nil`) disables the button.
 enum MarkAllReadAvailability {
-  static func isEnabled(filter: ArticleFilter, scopeUnreadCount: Int?, listHasUnreadRow: Bool?) -> Bool {
+  static func isEnabled(
+    filter: ArticleFilter, scopeUnreadCount: Int?, listHasUnreadRow: Bool?, isSearching: Bool = false
+  ) -> Bool {
     guard filter == .unread else { return false }
-    if let scopeUnreadCount { return scopeUnreadCount > 0 }
+    if !isSearching, let scopeUnreadCount { return scopeUnreadCount > 0 }
     return listHasUnreadRow ?? false
   }
 }
@@ -34,8 +35,9 @@ struct TimelineView: View {
   /// decides (`MarkAllReadAvailability`).
   let scopeUnreadCount: Int?
   let onToggleRead: (EntryRowDTO) -> Void
-  /// Asks to mark the scope read. The caller confirms with the user first.
-  let onMarkAllRead: (SidebarSelection) -> Void
+  /// Asks to mark the scope read, narrowed to the term of the shown list.
+  /// The caller confirms with the user first.
+  let onMarkAllRead: (SidebarSelection, ArticleSearchTerm?) -> Void
   /// The unread rows of the loaded window changed.
   let onRenderedUnreadChange: (Set<Int>) -> Void
   let onSignInAgain: () -> Void
@@ -51,7 +53,8 @@ struct TimelineView: View {
   init(
     selection: SidebarSelection, title: String, cutoffDate: Date, accountDataVersion: Int, refreshVersion: Int,
     pinnedFeedbinEntryID: Int?, filter: Binding<ArticleFilter>, scopeUnreadCount: Int?, reader: DataReader,
-    faviconStore: FaviconStore, onToggleRead: @escaping (EntryRowDTO) -> Void, onMarkAllRead: @escaping (SidebarSelection) -> Void,
+    faviconStore: FaviconStore, onToggleRead: @escaping (EntryRowDTO) -> Void,
+    onMarkAllRead: @escaping (SidebarSelection, ArticleSearchTerm?) -> Void,
     onRenderedUnreadChange: @escaping (Set<Int>) -> Void, onSignInAgain: @escaping () -> Void
   ) {
     self.selection = selection
@@ -78,7 +81,7 @@ struct TimelineView: View {
       }
       .feederBottomBar {
         Button("Mark All as Read", systemImage: ReadStateSymbol.markRead) {
-          onMarkAllRead(selection)
+          onMarkAllRead(selection, model.searchTerm)
         }
         .disabled(!isMarkAllReadEnabled)
       } center: {
@@ -86,6 +89,7 @@ struct TimelineView: View {
       } trailing: {
         EmptyView()
       }
+      .modifier(TimelineSearchField(model: model))
       .task(id: query) {
         model.pinnedFeedbinEntryID = pinnedFeedbinEntryID
         await model.show(query, refreshVersion: refreshVersion)
@@ -125,7 +129,8 @@ struct TimelineView: View {
     case .authFailed, .offline, .error, .noArticles:
       ScrollableUnavailableView {
         TimelineUnavailableView(
-          state: displayState, emptyListMessage: emptyListMessage, onSignInAgain: onSignInAgain)
+          content: .of(displayState, search: model.searchTerm), emptyListMessage: emptyListMessage,
+          onSignInAgain: onSignInAgain)
       }
       .refreshable { await pullToRefresh() }
     }
@@ -134,7 +139,7 @@ struct TimelineView: View {
   private var query: TimelineQuery {
     TimelineQuery(
       scope: selection.entryScope, showRead: filter == .read, cutoffDate: cutoffDate,
-      accountDataVersion: accountDataVersion)
+      accountDataVersion: accountDataVersion, search: model.searchTerm)
   }
 
   /// Pull to refresh waits for one sync (`ForegroundSession.requestSync()`).
@@ -149,7 +154,8 @@ struct TimelineView: View {
   private var isMarkAllReadEnabled: Bool {
     MarkAllReadAvailability.isEnabled(
       filter: filter, scopeUnreadCount: scopeUnreadCount,
-      listHasUnreadRow: model.phase == .resolved ? !model.renderedUnreadIDs.isEmpty : nil)
+      listHasUnreadRow: model.phase == .resolved ? !model.renderedUnreadIDs.isEmpty : nil,
+      isSearching: model.searchTerm != nil)
   }
 
   private var displayState: EntryListDisplayState {
@@ -169,15 +175,50 @@ struct TimelineView: View {
   }
 }
 
+/// The search field of the article list. Only this modifier reads the text of
+/// the field, so typing does not evaluate the body of the list.
+private struct TimelineSearchField: ViewModifier {
+  @Bindable
+  var model: TimelineListModel
+
+  func body(content: Content) -> some View {
+    content
+      .searchable(text: $model.searchText)
+      .task(id: model.searchText) {
+        await model.commitSearchTextAfterPause()
+      }
+  }
+}
+
+/// What the article list shows in place of its rows.
+enum TimelineUnavailableContent: Equatable {
+  case authFailed
+  case offline
+  case error
+  case noArticles
+  case noSearchMatch(ArticleSearchTerm)
+
+  /// A search changes only the empty list at rest. An expired sign-in,
+  /// offline, and a failed fetch outrank it, as on the Mac.
+  static func of(_ state: EntryListDisplayState, search: ArticleSearchTerm?) -> TimelineUnavailableContent {
+    switch state {
+    case .authFailed: .authFailed
+    case .offline: .offline
+    case .error: .error
+    case .noArticles, .blank, .list: search.map { .noSearchMatch($0) } ?? .noArticles
+    }
+  }
+}
+
 /// The article list states with no row: an expired sign-in, offline, a failed
-/// fetch, and a list with no article.
+/// fetch, a search with no match, and a list with no article.
 private struct TimelineUnavailableView: View {
-  let state: EntryListDisplayState
+  let content: TimelineUnavailableContent
   let emptyListMessage: String
   let onSignInAgain: () -> Void
 
   var body: some View {
-    switch state {
+    switch content {
     case .authFailed:
       ContentUnavailableView {
         Label("Signed out of Feedbin", systemImage: "person.crop.circle.badge.exclamationmark")
@@ -197,7 +238,9 @@ private struct TimelineUnavailableView: View {
       } description: {
         Text("Pull down to try again.")
       }
-    case .noArticles, .blank, .list:
+    case .noSearchMatch(let search):
+      ContentUnavailableView.search(text: search.text)
+    case .noArticles:
       ContentUnavailableView {
         Label("No Articles", systemImage: "newspaper")
       } description: {
@@ -232,7 +275,7 @@ private struct TimelinePreviewHost: View {
           selection: .allArticles, title: "All Articles", cutoffDate: .distantPast, accountDataVersion: 0,
           refreshVersion: 0, pinnedFeedbinEntryID: nil, filter: $selectedFilter, scopeUnreadCount: hasSnapshot ? (seed ? 3 : 0) : nil,
           reader: reader, faviconStore: FaviconStore(),
-          onToggleRead: { _ in }, onMarkAllRead: { _ in }, onRenderedUnreadChange: { _ in }, onSignInAgain: {})
+          onToggleRead: { _ in }, onMarkAllRead: { _, _ in }, onRenderedUnreadChange: { _ in }, onSignInAgain: {})
       } else {
         ProgressView()
       }
@@ -333,7 +376,21 @@ private func previewClassificationEngine(
 }
 
 #Preview("Timeline - Couldn't Load") {
-  TimelineUnavailableView(state: .error, emptyListMessage: "", onSignInAgain: {})
+  TimelineUnavailableView(content: .error, emptyListMessage: "", onSignInAgain: {})
+}
+
+#Preview("Timeline - Search, No Match") {
+  TimelineUnavailableView(
+    content: .of(.noArticles, search: ArticleSearchTerm("nothing matches this")), emptyListMessage: "",
+    onSignInAgain: {})
+}
+
+#Preview("Timeline - Search, No Match, Largest Text") {
+  TimelineUnavailableView(
+    content: .of(.noArticles, search: ArticleSearchTerm("nothing matches this")), emptyListMessage: "",
+    onSignInAgain: {}
+  )
+  .dynamicTypeSize(.accessibility5)
 }
 
 #Preview("Timeline - Syncing") {

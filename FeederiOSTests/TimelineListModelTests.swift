@@ -37,8 +37,11 @@ struct TimelineListModelTests {
     _ = try await writer.persistEntries(entries, unreadIDs: Set(ids).subtracting(readIDs))
   }
 
-  private func query(showRead: Bool = false, accountDataVersion: Int = 0) -> TimelineQuery {
-    TimelineQuery(scope: .all, showRead: showRead, cutoffDate: .distantPast, accountDataVersion: accountDataVersion)
+  private func query(
+    showRead: Bool = false, accountDataVersion: Int = 0, search: ArticleSearchTerm? = nil
+  ) -> TimelineQuery {
+    TimelineQuery(
+      scope: .all, showRead: showRead, cutoffDate: .distantPast, accountDataVersion: accountDataVersion, search: search)
   }
 
   private func ids(_ model: TimelineListModel) -> [Int] {
@@ -305,6 +308,108 @@ struct TimelineListModelTests {
     #expect(model.phase == .resolved)
     #expect(model.sections.isEmpty)
     #expect(model.renderedUnreadIDs.isEmpty)
+  }
+
+  // MARK: - Search
+
+  /// Even IDs are "Apple" stories and odd IDs are "Pear" stories.
+  private func persistFruit(_ ids: ClosedRange<Int>, in writer: DataWriter) async throws {
+    let entries = try ids.map {
+      try FeedbinFixtures.entry(
+        id: $0, title: "\($0.isMultiple(of: 2) ? "Apple" : "Pear") story \($0)", published: Self.published($0))
+    }
+    _ = try await writer.persistEntries(entries, unreadIDs: Set(ids))
+  }
+
+  private func searchQuery(_ text: String) throws -> TimelineQuery {
+    let term = try #require(ArticleSearchTerm(text))
+    return query(search: term)
+  }
+
+  /// Without the term in the fetch, the window holds every row.
+  @Test("A search narrows the first page, the appended page, and the refresh to the matches in canonical order")
+  func searchNarrowsEveryFetch() async throws {
+    let (writer, reader) = try await DataWriterTestSupport.makeWriterAndReader()
+    try await writer.syncFeeds([FeedbinFixtures.subscription()])
+    try await persistFruit(1...250, in: writer)
+    let model = TimelineListModel(reader: reader)
+    let apple = try searchQuery("apple")
+    let matches = Array(stride(from: 250, through: 2, by: -2))
+
+    await model.show(apple, refreshVersion: 0)
+    #expect(ids(model) == Array(matches.prefix(TimelineListModel.pageSize)))
+    #expect(model.hasMore)
+    await model.appendNextPage()
+    #expect(ids(model) == matches)
+
+    await model.show(apple, refreshVersion: 0)
+    #expect(ids(model) == matches)
+
+    try await persistFruit(251...252, in: writer)
+    await model.refresh(version: 1)
+    #expect(ids(model) == [252] + matches)
+  }
+
+  @Test("A search with no match resolves with no rows and shows the search empty state")
+  func searchWithNoMatchIsEmpty() async throws {
+    let (_, reader) = try await seed(1...3)
+    let model = TimelineListModel(reader: reader)
+    let query = try searchQuery("nothing matches this")
+
+    await model.show(query, refreshVersion: 0)
+
+    #expect(model.phase == .resolved)
+    #expect(model.sections.isEmpty)
+    let state = entryListDisplayState(
+      phase: model.phase, hasSections: !model.sections.isEmpty, isAuthFailed: false, isOffline: false)
+    let term = try #require(query.search)
+    #expect(TimelineUnavailableContent.of(state, search: query.search) == .noSearchMatch(term))
+  }
+
+  @Test("A failure outranks the search empty state, and a list with no term shows No Articles")
+  func searchEmptyStatePrecedence() throws {
+    let term = try #require(ArticleSearchTerm("apple"))
+
+    #expect(TimelineUnavailableContent.of(.offline, search: term) == .offline)
+    #expect(TimelineUnavailableContent.of(.authFailed, search: term) == .authFailed)
+    #expect(TimelineUnavailableContent.of(.error, search: term) == .error)
+    #expect(TimelineUnavailableContent.of(.noArticles, search: nil) == .noArticles)
+  }
+
+  @Test("The search field commits a trimmed term, and a blank field ends the search")
+  func searchFieldCommitsTheTerm() async throws {
+    let (_, reader) = try await seed(1...1)
+    let model = TimelineListModel(reader: reader)
+
+    model.searchText = "  apple "
+    model.commitSearchText()
+    #expect(model.searchTerm?.text == "apple")
+    #expect(model.searchText == "  apple ")
+
+    model.searchText = "   "
+    model.commitSearchText()
+    #expect(model.searchTerm == nil)
+  }
+
+  /// A cancel stands for a new keystroke during the pause.
+  @Test("The typing pause commits the term, a cancel during the pause commits nothing, and a cleared field commits")
+  func typingPauseCommitsTheTerm() async throws {
+    let (_, reader) = try await seed(1...1)
+    let model = TimelineListModel(reader: reader)
+
+    model.searchText = "apple"
+    await model.commitSearchTextAfterPause()
+    #expect(model.searchTerm?.text == "apple")
+
+    model.searchText = "pear"
+    let interrupted = Task { await model.commitSearchTextAfterPause() }
+    interrupted.cancel()
+    await interrupted.value
+    #expect(model.searchTerm?.text == "apple")
+
+    model.searchText = ""
+    await model.commitSearchTextAfterPause()
+    #expect(model.searchTerm == nil)
   }
 
   @Test("The read filter shows only read rows, and the pin keeps the open article")

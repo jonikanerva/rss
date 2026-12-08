@@ -35,10 +35,10 @@ struct ReadingRootView: View {
   /// mode switch does not evaluate `body` and build the scope rows again.
   @State
   private var filter: ArticleFilter = .unread
-  /// The scope whose Mark All as Read waits for the alert answer. The stack
-  /// hosts the alert, so the pop after the answer does not remove its host.
+  /// The Mark All as Read that waits for the alert answer. The stack hosts
+  /// the alert, so the pop after the answer does not remove its host.
   @State
-  private var markAllReadTarget: SidebarSelection?
+  private var markAllReadTarget: MarkAllReadTarget?
   @State
   private var isSignInPresented = false
   /// The Settings sheet and the pane that it opens on.
@@ -140,7 +140,8 @@ struct ReadingRootView: View {
         accountDataVersion: timeline.accountDataVersion, refreshVersion: timeline.listVersion,
         pinnedFeedbinEntryID: selectedRow?.feedbinEntryID, filter: $filter,
         scopeUnreadCount: timeline.hasUnreadSnapshot ? badgeCounts.unreadCount(of: selection) : nil,
-        reader: store.reader, faviconStore: faviconStore, onToggleRead: toggleRowRead, onMarkAllRead: { markAllReadTarget = $0 },
+        reader: store.reader, faviconStore: faviconStore, onToggleRead: toggleRowRead,
+        onMarkAllRead: { markAllReadTarget = MarkAllReadTarget(selection: $0, search: $1) },
         onRenderedUnreadChange: { timeline.visibleEntriesChanged(renderedUnreadIDs: $0) },
         onSignInAgain: { isSignInPresented = true })
     case .article(let row):
@@ -247,13 +248,20 @@ struct ReadingRootView: View {
   /// The answer of the alert. The list returns to the scope list for every
   /// outcome of the write: the write task belongs to `timeline`, so the pop
   /// does not cancel it, and the flush of the pop leaves it running.
-  private func markAllAsRead(_ target: SidebarSelection) {
+  private func markAllAsRead(_ target: MarkAllReadTarget) {
     guard filter == .unread else { return }
     let plan = markAllReadPlan(
-      for: target, currentSelection: ReadingPath.scope(in: path), snapshot: timeline.unreadSnapshot)
+      for: target.selection, currentSelection: ReadingPath.scope(in: path), snapshot: timeline.unreadSnapshot,
+      search: target.search)
     timeline.markAllAsRead(plan)
     path = []
   }
+}
+
+/// The scope of a Mark All as Read and the search term of its list.
+private struct MarkAllReadTarget {
+  let selection: SidebarSelection
+  let search: ArticleSearchTerm?
 }
 
 /// Passes the read overlays of the window to the rows, builds the badge

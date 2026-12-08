@@ -166,6 +166,19 @@ struct ReadFilterBarTests {
     #expect(MarkAllReadAvailability.isEnabled(filter: .unread, scopeUnreadCount: nil, listHasUnreadRow: nil) == false)
   }
 
+  /// The scope count does not tell which unread articles match the term.
+  @Test
+  func markAllDuringASearchFollowsTheResolvedList() {
+    #expect(
+      MarkAllReadAvailability.isEnabled(
+        filter: .unread, scopeUnreadCount: 5, listHasUnreadRow: false, isSearching: true) == false)
+    #expect(
+      MarkAllReadAvailability.isEnabled(filter: .unread, scopeUnreadCount: 0, listHasUnreadRow: true, isSearching: true))
+    #expect(
+      MarkAllReadAvailability.isEnabled(
+        filter: .unread, scopeUnreadCount: 5, listHasUnreadRow: nil, isSearching: true) == false)
+  }
+
   // MARK: - Article bar
 
   @Test
