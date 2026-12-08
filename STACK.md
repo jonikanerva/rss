@@ -552,7 +552,18 @@ Name owners by responsibility, not mechanical suffix. Model phases as tagged uni
 
 ### Concurrency
 
-Strictest async-safety mode (§ 1), no new warnings. Isolate critical-path state explicitly. Shared mutable non-UI state lives behind a thread-safe primitive; services expose async methods or streams. Prefer structured concurrency; use detached work only when it must outlive its caller, with a why comment. **Cancellation is mandatory** — work stops when its surface goes away. Types crossing concurrency boundaries are thread-safe; never pass mutable reference graphs across them. The critical path never blocks on async work. Escape hatches are a last resort, each needing an inline justification naming the underlying-API constraint; § 7 lists the banned ones.
+Strictest async-safety mode (§ 1), no new warnings. Isolate critical-path state explicitly. Shared mutable non-UI state lives behind a thread-safe primitive; services expose async methods or streams. Prefer structured concurrency; use detached work only when it must outlive its caller, with a why comment. **Cancellation is mandatory** — work stops when its surface goes away.
+
+**Stop rule.** A unit of work is one request to an external system, one batch, one read of a secret, or the start of one provider.
+
+- After a cancel, an operation starts no new unit of work.
+- A unit in flight ends. Data that an external system already returned commits, unless the section of that operation states otherwise.
+- A cancelled operation does not move a cursor or another progress marker past the data that it committed. It records no failure for a unit that it did not finish: no skip, no strike, and no fallback category.
+- An operation checks for a cancel once, at the start of each unit. A guard at each suspension point is not required and is a smell.
+- Each long-running task has one owner. When two owners can want the same work, for example a scene and a background run, one rule decides which owner runs it, and the other owner joins the work or does nothing. The owner evaluates this rule synchronously at the start of the work.
+- An issue or a PR that adds a long-running task, a cancel path, or an owner states, before the code: the phases as one tagged union, the owner of each task, and the units of work of the stop rule.
+
+Types crossing concurrency boundaries are thread-safe; never pass mutable reference graphs across them. The critical path never blocks on async work. Escape hatches are a last resort, each needing an inline justification naming the underlying-API constraint; § 7 lists the banned ones.
 
 ### Responsiveness & resource budget
 
@@ -610,7 +621,7 @@ Default to no — especially for what the platform already solves. A genuinely n
 
 ### Reject changes that…
 
-violate a decision-filter question or add a `VISION.md → Non-Goals` feature; add a competing framework or boilerplate where a smaller owner suffices; put heavy work on the critical path or in per-event code; couple the interface layer to network/storage/sensor internals; store or compute in local time (or hand-roll timezone-offset math) instead of UTC-internally with conversion only at the boundary; hide failure behind infinite spinners or use parallel booleans for a state machine; suppress warnings with escape hatches; spawn fire-and-forget async with no ownership or cancellation; add a dependency for what the platform solves or lower the minimum version in § 1; introduce debug output, stubs, or commented-out code, or log PII; narrate history, rationale, or an unresolvable issue/PR reference in a comment instead of the issue or the PR (Comments above); add singletons/DI containers without approval in this file; or break any § 7 rule.
+violate a decision-filter question or add a `VISION.md → Non-Goals` feature; add a competing framework or boilerplate where a smaller owner suffices; put heavy work on the critical path or in per-event code; couple the interface layer to network/storage/sensor internals; store or compute in local time (or hand-roll timezone-offset math) instead of UTC-internally with conversion only at the boundary; hide failure behind infinite spinners or use parallel booleans for a state machine; suppress warnings with escape hatches; spawn fire-and-forget async with no ownership or cancellation; break the stop rule (Concurrency above); add a dependency for what the platform solves or lower the minimum version in § 1; introduce debug output, stubs, or commented-out code, or log PII; narrate history, rationale, or an unresolvable issue/PR reference in a comment instead of the issue or the PR (Comments above); add singletons/DI containers without approval in this file; or break any § 7 rule.
 
 ### Definition of done
 
