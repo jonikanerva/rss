@@ -78,7 +78,7 @@ nonisolated struct VercelClassificationProvider: ClassificationProvider {
     while try encode(fittedTitle, "").count > maximumRequestBytes {
       fittedTitle = String(fittedTitle.dropLast())
     }
-    // The encoded byte limit includes JSON escaping and complete category metadata.
+    // The encoded byte limit includes JSON escaping and each whole category label and description.
     let characters = Array(body.prefix(maximumRequestBytes))
     var low = 0
     var high = characters.count
@@ -118,8 +118,7 @@ nonisolated struct VercelClassificationProvider: ClassificationProvider {
       guard !category.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
         criteria[category.label] == nil
       else { throw VercelClassificationError.invalidCategories }
-      let keywords = category.keywords.isEmpty ? "" : "\nKeywords: " + category.keywords.joined(separator: ", ")
-      criteria[category.label] = category.description + keywords
+      criteria[category.label] = category.description
     }
     if criteria[uncategorizedLabel] == nil {
       criteria[uncategorizedLabel] = "No other category matches this article."
