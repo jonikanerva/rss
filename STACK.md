@@ -204,7 +204,7 @@ A full clone uses `/tmp/FeederDerivedData`. A linked `git worktree`, or a copy w
 - **Scope:** the run waits while `make` reads the `Makefile`, before the first recipe. The lock therefore covers every prerequisite, also the background start of the test device. A nested `make` of the run does not wait.
 - **Release:** `Tools/BuildQueue/build_queue.sh` holds the lock in a background process. That process ends when the `make` process ends: after success, a failure, an interrupt, or a kill. The kernel releases the lock when that process ends, also after `SIGKILL`, so no lock stays behind. A recipe process that outlives a killed `make` process runs outside the queue.
 - **Wait:** a waiting run prints the PID and the checkout of the holder when it starts to wait, and again every 30 seconds. The file `/tmp/feeder-build-queue-<uid>.holder` holds the same values. The wait has no time limit, because a long queue and a stopped holder look the same. Ctrl-C ends the wait and does not change the holder.
-- **Job cap:** each `xcodebuild` call that builds passes `-jobs $(XCODEBUILD_JOBS)`. The default 4 leaves about half of the cores of an 8-core Mac free. A `test-without-building` call builds nothing and takes no cap.
+- **Job cap:** each `xcodebuild` call that builds passes `-jobs $(XCODEBUILD_JOBS)`. The default is 4, half of the 8 cores of the owner's Mac. A `test-without-building` call builds nothing and takes no cap.
 
 ---
 

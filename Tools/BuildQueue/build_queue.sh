@@ -46,7 +46,7 @@ hold() {
 # A nested make of that run goes on at once. The wait has no time limit: it
 # reports the holder every report_seconds, and it ends with the make process.
 acquire() {
-  local make_pid=$1 record current shown="" ticks=0
+  local make_pid=$1 record current shown="" next_report=$((SECONDS + report_seconds))
   if [ -n "${FEEDER_BUILD_QUEUE_HOLDER:-}" ] && kill -0 "$FEEDER_BUILD_QUEUE_HOLDER" 2>/dev/null; then
     case "$(read_holder)" in
       "$FEEDER_BUILD_QUEUE_HOLDER "*)
@@ -77,14 +77,14 @@ acquire() {
     elif [ "$current" != "$shown" ]; then
       echo "==> build queue: wait for make ${current%% *} in ${current#* }" >&2
       shown=$current
-    elif [ $((ticks % (2 * report_seconds))) -eq 0 ]; then
-      echo "==> build queue: still waiting after $((ticks / 2)) s for make ${current%% *} in ${current#* }" >&2
+    elif [ "$SECONDS" -ge "$next_report" ]; then
+      echo "==> build queue: still waiting after $SECONDS s for make ${current%% *} in ${current#* }" >&2
+      next_report=$((SECONDS + report_seconds))
     fi
     sleep 0.5
-    ticks=$((ticks + 1))
   done
   hold_pid=""
-  if [ -n "$shown" ]; then echo "==> build queue: this run holds the lock after $((ticks / 2)) s" >&2; fi
+  if [ -n "$shown" ]; then echo "==> build queue: this run holds the lock after $SECONDS s" >&2; fi
   echo "$make_pid"
 }
 
