@@ -22,8 +22,13 @@ nonisolated enum SplitViewAutosaveReset {
   /// reopen, and Window → Feeder. AppKit writes a key again during the
   /// session, and a new window in the same launch restores that key unless
   /// this call removes it. One small-plist dictionary copy per call.
+  /// The unit-test host removes no key and returns 0 (`isUnitTestHost`).
   @discardableResult
-  static func removeStaleFrames(in defaults: UserDefaults = .standard) -> Int {
+  static func removeStaleFrames(
+    in defaults: UserDefaults = .standard,
+    environment: [String: String] = ProcessInfo.processInfo.environment
+  ) -> Int {
+    guard !isUnitTestHost(environment) else { return 0 }
     let keys = defaults.dictionaryRepresentation().keys.filter { $0.hasPrefix(keyPrefix) }
     for key in keys {
       defaults.removeObject(forKey: key)
@@ -31,5 +36,13 @@ nonisolated enum SplitViewAutosaveReset {
     ColumnWidthDiagnostics.logger.notice(
       "removed autosaved split-view frame sets: \(keys.count, privacy: .public)")
     return keys.count
+  }
+
+  /// True for a launch that hosts a unit-test bundle, with or without
+  /// `FEEDER_HEADLESS`. That host shares the defaults domain of the installed
+  /// app, so it must not remove keys there. The app that the UI checks launch
+  /// has no `XCTestBundlePath`, and their window-reopen check needs the removal.
+  static func isUnitTestHost(_ environment: [String: String]) -> Bool {
+    environment["XCTestBundlePath"] != nil
   }
 }
