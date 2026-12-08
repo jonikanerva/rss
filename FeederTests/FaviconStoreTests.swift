@@ -102,10 +102,11 @@ struct FaviconStoreTests {
     let store = FaviconStore()
     let png = try Self.tinyPNG()
     var loaderCalls = 0
-    await store.ensureLoaded(feedIDs: [3]) { _ in
+    let isLoaded = await store.ensureLoaded(feedIDs: [3]) { _ in
       loaderCalls += 1
       throw LoaderFailure()
     }
+    #expect(!isLoaded)
     #expect(store.image(for: 3) == nil)
     await store.ensureLoaded(feedIDs: [3]) { _ in
       loaderCalls += 1
@@ -115,8 +116,7 @@ struct FaviconStoreTests {
     #expect(store.image(for: 3) != nil)
   }
 
-  /// The user leaves the list while the read runs. The cancelled load
-  /// creates no image, and the feed does not stay in flight.
+  /// The user leaves the list while the read runs.
   @Test
   func cancelledLoadCachesNothingAndALaterLoadRetries() async throws {
     let store = FaviconStore()
@@ -143,6 +143,42 @@ struct FaviconStoreTests {
     }
     #expect(requested == [[4]])
     #expect(store.image(for: 4) != nil)
+  }
+
+  @Test
+  func alreadyCancelledLoadMakesNoRead() async throws {
+    let store = FaviconStore()
+    let png = try Self.tinyPNG()
+    var requested: [Set<Int>] = []
+    let isLoaded = await Task {
+      withUnsafeCurrentTask { $0?.cancel() }
+      return await store.ensureLoaded(feedIDs: [5]) { ids in
+        requested.append(ids)
+        return [5: png]
+      }
+    }.value
+    #expect(!isLoaded)
+    #expect(requested.isEmpty)
+
+    await store.ensureLoaded(feedIDs: [5]) { ids in
+      requested.append(ids)
+      return [:]
+    }
+    await Task {
+      withUnsafeCurrentTask { $0?.cancel() }
+      await store.reloadMissing { ids in
+        requested.append(ids)
+        return [5: png]
+      }
+    }.value
+    #expect(requested == [[5]])
+
+    await store.reloadMissing { ids in
+      requested.append(ids)
+      return [5: png]
+    }
+    #expect(requested == [[5], [5]])
+    #expect(store.image(for: 5) != nil)
   }
 
   @Test

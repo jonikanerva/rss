@@ -36,32 +36,35 @@ final class FaviconStore {
 
   /// Warm the cache for the given feeds. `load` receives only the
   /// not-yet-attempted ids, and an id missing from its result is
-  /// negative-cached. A throwing loader un-marks the batch so a later reload
-  /// retries: a store error is not "this feed has no favicon".
+  /// negative-cached. A throwing loader or a cancelled task un-marks the
+  /// batch: a store error is not "this feed has no favicon". Returns `false`
+  /// when the batch was un-marked.
+  @discardableResult
   func ensureLoaded(
     feedIDs: Set<Int>, load: (Set<Int>) async throws -> [Int: Data]
-  ) async {
+  ) async -> Bool {
+    guard !Task.isCancelled else { return false }
     let missing = feedIDs.subtracting(attempted)
-    guard !missing.isEmpty else { return }
+    guard !missing.isEmpty else { return true }
     attempted.formUnion(missing)
-    let signpost = perfSignposter.beginInterval(PerformanceSignpostName.faviconLoad)
+    let signpost = perfSignposter.beginInterval(PerformanceSignpostName.faviconLoad, id: perfSignposter.makeSignpostID())
     defer { perfSignposter.endInterval(PerformanceSignpostName.faviconLoad, signpost) }
-    // A cancelled load creates no image and un-marks its feeds, so a later
-    // load of the same feeds reads them again.
     guard let faviconData = try? await load(missing), !Task.isCancelled else {
       attempted.subtract(missing)
-      return
+      return false
     }
     cacheImages(from: faviconData)
+    return true
   }
 
   /// Load again each attempted feed that has no image, after the sync writes
   /// new feed icons. A feed with no data stays attempted, and a throwing
   /// loader changes nothing, so the next icon write retries.
   func reloadMissing(load: (Set<Int>) async throws -> [Int: Data]) async {
+    guard !Task.isCancelled else { return }
     let missing = attempted.subtracting(images.keys)
     guard !missing.isEmpty else { return }
-    let signpost = perfSignposter.beginInterval(PerformanceSignpostName.faviconReload)
+    let signpost = perfSignposter.beginInterval(PerformanceSignpostName.faviconReload, id: perfSignposter.makeSignpostID())
     defer { perfSignposter.endInterval(PerformanceSignpostName.faviconReload, signpost) }
     guard let faviconData = try? await load(missing), !Task.isCancelled else { return }
     cacheImages(from: faviconData)

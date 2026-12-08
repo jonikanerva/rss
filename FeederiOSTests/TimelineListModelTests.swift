@@ -88,8 +88,7 @@ struct TimelineListModelTests {
     #expect(model.appendTriggerID == nil)
   }
 
-  /// Three feeds with an icon each: feed 100 on example.com, 200 on
-  /// example.org, and 300 on example.net.
+  /// Feeds 100, 200, and 300 have an icon each. Feed 400 has no icon.
   private func seedIconFeeds(_ writer: DataWriter) async throws {
     try await writer.syncFeeds([
       FeedbinFixtures.subscription(id: 1, feedId: 100, siteUrl: "https://example.com"),
@@ -97,6 +96,8 @@ struct TimelineListModelTests {
         id: 2, feedId: 200, feedUrl: "https://example.org/feed.xml", siteUrl: "https://example.org"),
       FeedbinFixtures.subscription(
         id: 3, feedId: 300, feedUrl: "https://example.net/feed.xml", siteUrl: "https://example.net"),
+      FeedbinFixtures.subscription(
+        id: 4, feedId: 400, feedUrl: "https://example.io/feed.xml", siteUrl: "https://example.io"),
     ])
     let png = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1)).pngData { context in
       context.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
@@ -107,11 +108,14 @@ struct TimelineListModelTests {
       prefetchedData: Dictionary(uniqueKeysWithValues: hosts.map { ("https://\($0)/icon.png", png) }))
   }
 
-  /// Each append warms the feeds of its page, not the feeds of every loaded
-  /// page. A refresh that changes no row, and a return to the list, warm
-  /// nothing (`STACK.md § 4`).
-  @Test("The favicon warm gets only the feeds of a new page or a changed result")
-  func faviconWarmIsBoundedByThePage() async throws {
+  private func persistEntry(_ id: Int, feedID: Int, in writer: DataWriter) async throws {
+    _ = try await writer.persistEntries(
+      [try FeedbinFixtures.entry(id: id, feedId: feedID, title: "Story \(id)", published: Self.published(id))],
+      unreadIDs: [id])
+  }
+
+  @Test("The favicon warm gets only the feeds that no earlier result handed over")
+  func faviconWarmGetsOnlyNewFeeds() async throws {
     let pageSize = TimelineListModel.pageSize
     let count = 2 * pageSize + 30
     let (writer, reader) = try await DataWriterTestSupport.makeWriterAndReader()
@@ -131,46 +135,74 @@ struct TimelineListModelTests {
     await model.warmFavicons(into: faviconStore)
     #expect(model.unwarmedFeedIDs.isEmpty)
     #expect(faviconStore.image(for: 300) != nil)
-    let version = model.faviconWarmVersion
-
-    await model.refresh(version: 1)
-    await model.show(query(), refreshVersion: 1)
-    #expect(model.faviconWarmVersion == version)
-    #expect(model.unwarmedFeedIDs.isEmpty)
 
     await model.appendNextPage()
-    #expect(model.unwarmedFeedIDs == [100])
-    await model.warmFavicons(into: faviconStore)
-
+    #expect(model.unwarmedFeedIDs.isEmpty)
     await model.appendNextPage()
     #expect(ids(model).count == count)
-    #expect(model.unwarmedFeedIDs == [100, 200])
-    #expect(faviconStore.image(for: 200) == nil)
+    #expect(model.unwarmedFeedIDs == [200])
     await model.warmFavicons(into: faviconStore)
     #expect(faviconStore.image(for: 200) != nil)
+    let version = model.faviconWarmVersion
+
+    try await persistEntry(count + 1, feedID: 300, in: writer)
+    await model.refresh(version: 1)
+    #expect(ids(model).count == count + 1)
+    #expect(model.unwarmedFeedIDs.isEmpty)
+    #expect(model.faviconWarmVersion == version)
+
+    try await persistEntry(count + 2, feedID: 400, in: writer)
+    await model.refresh(version: 2)
+    #expect(ids(model).count == count + 2)
+    #expect(model.unwarmedFeedIDs == [400])
+    #expect(model.faviconWarmVersion == version + 1)
   }
 
-  /// The user leaves the list during the warm. The warm creates no image and
-  /// keeps its feeds, so the next warm loads them.
-  @Test("A cancelled favicon warm keeps its feeds for the next warm")
-  func cancelledFaviconWarmKeepsItsFeeds() async throws {
+  /// A second version change before the first warm starts would cancel that
+  /// warm.
+  @Test("Feeds that wait for a warm do not change the warm version")
+  func queuedFeedsKeepTheWarmVersion() async throws {
+    let count = TimelineListModel.pageSize + 30
     let (writer, reader) = try await DataWriterTestSupport.makeWriterAndReader()
     try await seedIconFeeds(writer)
-    _ = try await writer.persistEntries(
-      [try FeedbinFixtures.entry(id: 1, feedId: 200, title: "Story 1", published: Self.published(1))],
-      unreadIDs: [1])
+    // Page 1: feed 100. Page 2: feed 200.
+    let entries = try (1...count).map { id in
+      try FeedbinFixtures.entry(
+        id: id, feedId: id <= 30 ? 200 : 100, title: "Story \(id)", published: Self.published(id))
+    }
+    _ = try await writer.persistEntries(entries, unreadIDs: Set(1...count))
+    let model = TimelineListModel(reader: reader)
+
+    await model.show(query(), refreshVersion: 0)
+    let version = model.faviconWarmVersion
+    #expect(model.unwarmedFeedIDs == [100])
+
+    await model.appendNextPage()
+    #expect(model.unwarmedFeedIDs == [100, 200])
+    #expect(model.faviconWarmVersion == version)
+  }
+
+  /// The user leaves the list during the warm.
+  @Test("A cancelled favicon warm gives its feeds back")
+  func cancelledFaviconWarmGivesItsFeedsBack() async throws {
+    let (writer, reader) = try await DataWriterTestSupport.makeWriterAndReader()
+    try await seedIconFeeds(writer)
+    try await persistEntry(1, feedID: 200, in: writer)
     let model = TimelineListModel(reader: reader)
     let faviconStore = FaviconStore()
     await model.show(query(), refreshVersion: 0)
-    let version = model.faviconWarmVersion
 
-    let warm = Task { await model.warmFavicons(into: faviconStore) }
-    warm.cancel()
+    let warm = Task {
+      withUnsafeCurrentTask { $0?.cancel() }
+      await model.warmFavicons(into: faviconStore)
+    }
     await warm.value
     #expect(faviconStore.image(for: 200) == nil)
-    #expect(model.unwarmedFeedIDs == [200])
-    #expect(model.faviconWarmVersion != version)
+    #expect(model.unwarmedFeedIDs.isEmpty)
 
+    try await persistEntry(2, feedID: 200, in: writer)
+    await model.refresh(version: 1)
+    #expect(model.unwarmedFeedIDs == [200])
     await model.warmFavicons(into: faviconStore)
     #expect(faviconStore.image(for: 200) != nil)
   }
