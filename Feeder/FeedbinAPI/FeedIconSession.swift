@@ -15,6 +15,9 @@ nonisolated final class FeedIconSession: Sendable {
   static let resourceTimeout: TimeInterval = 15
 
   private static let logger = Logger(subsystem: "com.calmdonut.feeder", category: "FeedIconSession")
+  private static let redirectGuard = ArticleImageRedirectGuard { request in
+    request.url.map(FeedIconSession.allows) ?? false
+  }
   private let session: URLSession
 
   var configuration: URLSessionConfiguration { session.configuration }
@@ -43,8 +46,7 @@ nonisolated final class FeedIconSession: Sendable {
     session.finishTasksAndInvalidate()
   }
 
-  /// An icon URL must use https and carry no user and no password, so an icon
-  /// request never sends credentials to the icon host.
+  /// The icon URL rule of `STACK.md § 8` → Feed icons.
   static func allows(_ url: URL) -> Bool {
     guard url.scheme?.lowercased() == "https",
       let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
@@ -58,7 +60,7 @@ nonisolated final class FeedIconSession: Sendable {
   func iconData(from source: URL) async -> Data? {
     guard let url = ArticleResourcePolicy.imageURL(source.absoluteString), Self.allows(url) else { return nil }
     do {
-      let (data, response) = try await session.data(for: URLRequest(url: url), delegate: FeedIconRedirectGuard())
+      let (data, response) = try await session.data(for: URLRequest(url: url), delegate: Self.redirectGuard)
       guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode), !data.isEmpty
       else {
         Self.logger.debug("Feed icon not loaded: \(url.absoluteString, privacy: .private)")
@@ -71,22 +73,5 @@ nonisolated final class FeedIconSession: Sendable {
       )
       return nil
     }
-  }
-}
-
-/// Refuses a redirect to a URL that `FeedIconSession.allows(_:)` rejects. The
-/// load then ends with the redirect response, which is not a success.
-nonisolated final class FeedIconRedirectGuard: NSObject, URLSessionTaskDelegate, Sendable {
-  // The completion-handler requirement: the `async` form of this requirement
-  // crashes the Swift 6.4 compiler in its Objective-C thunk.
-  func urlSession(
-    _ session: URLSession,
-    task: URLSessionTask,
-    willPerformHTTPRedirection response: HTTPURLResponse,
-    newRequest request: URLRequest,
-    completionHandler: @escaping @Sendable (URLRequest?) -> Void
-  ) {
-    guard let url = request.url, FeedIconSession.allows(url) else { return completionHandler(nil) }
-    completionHandler(request)
   }
 }

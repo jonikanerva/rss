@@ -55,9 +55,16 @@ nonisolated final class ArticleImageSession: Sendable {
   }
 }
 
-/// Refuses a redirect to a URL that `ArticleResourcePolicy` does not allow. The
-/// load then ends with the redirect response, which is not a success.
+/// Refuses a redirect that `allowsTarget` rejects. The default is the image
+/// rule of `ArticleResourcePolicy`. The load then ends with the redirect
+/// response, which is not a success.
 nonisolated final class ArticleImageRedirectGuard: NSObject, URLSessionTaskDelegate, Sendable {
+  private let allowsTarget: @Sendable (URLRequest) -> Bool
+
+  init(allowsTarget: @escaping @Sendable (URLRequest) -> Bool = { ArticleImageRedirectGuard.allows($0) }) {
+    self.allowsTarget = allowsTarget
+  }
+
   // The completion-handler requirement: the `async` form of this requirement
   // crashes the Swift 6.4 compiler in its Objective-C thunk.
   func urlSession(
@@ -67,7 +74,7 @@ nonisolated final class ArticleImageRedirectGuard: NSObject, URLSessionTaskDeleg
     newRequest request: URLRequest,
     completionHandler: @escaping @Sendable (URLRequest?) -> Void
   ) {
-    completionHandler(Self.allows(request) ? request : nil)
+    completionHandler(allowsTarget(request) ? request : nil)
   }
 
   static func allows(_ request: URLRequest) -> Bool {
