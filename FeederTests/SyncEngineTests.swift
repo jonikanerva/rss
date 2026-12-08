@@ -110,30 +110,41 @@ struct SyncEngineTests {
 
   // MARK: - 3. Race guard: refetchHistory bows out while sync is in-flight
 
-  /// A cancelled sync still commits its read-state update. The update gets a
-  /// refresh signal, although the sync reports no changed entries.
-  @Test
-  func cancelledSyncSignalsItsCommittedReadStateFlips() async throws {
+  /// A cancelled sync still commits the read state that Feedbin returned. The
+  /// update gets a refresh signal, although the sync reports no changed
+  /// entries. A cancel during the unread-IDs request requests no page.
+  @Test(arguments: [true, false])
+  func cancelledSyncSignalsItsCommittedReadStateFlips(holdsUnreadIDs: Bool) async throws {
     let client = FakeFeedbinClient()
     await client.setSubscriptionsResponse([try FeedbinFixtures.subscription(id: 1, feedId: 100)])
-    await client.setEntryPagesResponse([FeedbinFixtures.entriesPage([])])
+    await client.setEntryPagesResponse([FeedbinFixtures.entriesPage([try FeedbinFixtures.entry(id: 3, feedId: 100)])])
     await client.setUnreadIDsResponse([1])
-    let pageGate = AsyncGate()
-    defer { pageGate.open() }
-    await client.holdEntryPages(until: pageGate)
+    let gate = AsyncGate()
+    defer { gate.open() }
+    if holdsUnreadIDs {
+      await client.holdUnreadIDs(until: gate)
+    } else {
+      await client.holdEntryPages(until: gate)
+    }
     let (engine, writer) = try await makeEngine(with: client)
     try await seedUnreadEntries([1, 2], in: writer)
     let sync = Task { await engine.sync() }
-    try await waitUntil("the sync reaches the entry pages") { await client.fetchEntryPagesCallCount == 1 }
+    try await waitUntil("the sync reaches the held request") {
+      if holdsUnreadIDs { return await client.unreadIDsCallCount == 1 }
+      return await client.fetchEntryPagesCallCount == 1
+    }
     let baseline = engine.lastPersistedPageVersion
 
     sync.cancel()
-    pageGate.open()
+    gate.open()
     await sync.value
 
     #expect(try await isRead(2, in: writer) == true)
     #expect(engine.lastSyncChangedEntryCount == 0)
     #expect(engine.lastPersistedPageVersion > baseline)
+    #expect(await client.fetchEntryPagesCallCount == (holdsUnreadIDs ? 0 : 1))
+    #expect(try await isRead(3, in: writer) == nil)
+    #expect(engine.entryCoverageCursor == nil)
   }
 
   @Test
@@ -763,8 +774,9 @@ struct SyncEngineTests {
 
     let next = try #require(engine.refreshReadState())
     #expect(next != cancelled)
-    // Give a routine that does not wait the time to send its pull.
-    try await Task.sleep(for: .milliseconds(50))
+    try await waitUntil("the new routine waits for the cancelled routine") {
+      await MainActor.run { engine.routinesWaitingForCancelledRoutine == 1 }
+    }
     #expect(await client.unreadIDsCallCount == 1)
     gate.open()
     _ = try await BoundedTask { await next.value }.value("the new routine ends")

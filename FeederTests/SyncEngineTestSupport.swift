@@ -47,6 +47,7 @@ actor FakeFeedbinClient: FeedbinClientProtocol {
 
   /// While set, `fetchUnreadEntryIDs()` waits until the gate opens.
   private var unreadIDsGate: AsyncGate?
+  private var subscriptionsGate: AsyncGate?
   /// While set, `verifyCredentials()` waits until the gate opens.
   private var verifyGate: AsyncGate?
   /// While set, `deleteUnreadEntries` logs the call and then waits until the
@@ -98,6 +99,7 @@ actor FakeFeedbinClient: FeedbinClientProtocol {
 
   func fetchSubscriptions() async throws -> [FeedbinSubscription] {
     fetchSubscriptionsCallCount += 1
+    if let subscriptionsGate { await subscriptionsGate.wait() }
     if let error = subscriptionsError { throw error }
     return subscriptionsResponse
   }
@@ -147,6 +149,8 @@ actor FakeFeedbinClient: FeedbinClientProtocol {
   }
 
   nonisolated func fetchAllEntryPages(since: Date?) -> AsyncThrowingStream<FeedbinEntriesPage, Error> {
+    // As in the live stream, a cancelled caller requests no page.
+    guard !Task.isCancelled else { return AsyncThrowingStream { $0.finish() } }
     // One snapshot of the configuration, taken in a single hop, so the stream's
     // task holds no actor across a page yield and never captures `self`
     // (`STACK.md § 7`).
@@ -178,6 +182,7 @@ actor FakeFeedbinClient: FeedbinClientProtocol {
   func setIconsError(_ value: Error?) { iconsError = value }
   func setUnreadIDsError(_ value: Error?) { unreadIDsError = value }
   func holdUnreadIDs(until gate: AsyncGate) { unreadIDsGate = gate }
+  func holdSubscriptions(until gate: AsyncGate) { subscriptionsGate = gate }
   func setVerifyResult(_ value: Result<Bool, any Error>) { verifyResult = value }
   func holdVerification(until gate: AsyncGate) { verifyGate = gate }
   func setDeleteUnreadEntriesError(_ value: Error?) { deleteUnreadEntriesError = value }

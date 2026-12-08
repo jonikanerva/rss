@@ -82,7 +82,8 @@ final class ClassificationEngine {
   private var classificationTask: Task<ClassificationBatchOutcome, Never>?
   private var classificationTaskID: UUID?
   private var isContinuousModeActive = false
-  /// While any hold is set, no entry point starts a task.
+  /// While any hold is set, no entry point starts a task, except
+  /// `runBackgroundDrain(writer:)` under the background hold alone.
   private var holds: Set<ClassificationHold>
   /// The end of the current wait of the continuous loop. A past instant means
   /// that no wait runs. Each new task clears it.
@@ -90,10 +91,12 @@ final class ClassificationEngine {
   private var loopWaitDeadline: ContinuousClock.Instant?
   @ObservationIgnored
   private var continuousWriter: DataWriter?
-  /// Set while a Sync or Reclassify All run owns the task. Its progress can
-  /// start late, so `isClassifying` alone does not show the run.
+  /// Set while a Sync, Reclassify All, or background drain owns the task. Its
+  /// progress can start late, so `isClassifying` alone does not show the run.
   @ObservationIgnored
   private var oneShotTaskID: UUID?
+  @ObservationIgnored
+  private var backgroundDrain: BackgroundDrain?
   /// Every reset must also replace the task: the task-ID guard in the reporter
   /// is what drops a late report from a replaced runner.
   @ObservationIgnored
@@ -162,22 +165,38 @@ final class ClassificationEngine {
   }
 
   private var endsLoopWaitOnActivation: Bool {
-    guard lastAbortProvider == .appleFM, let lastAbort else { return false }
-    return !lastAbort.offersSettings
+    guard let lastAbort else { return false }
+    return Self.activationEndsLoopWait(after: lastAbort, from: lastAbortProvider)
+  }
+
+  /// True for a self-healing Apple Foundation Models stop (`STACK.md → Cloud
+  /// classification`).
+  nonisolated static func activationEndsLoopWait(
+    after reason: ClassificationAbortReason, from provider: ClassificationProviderKind?
+  ) -> Bool {
+    provider == .appleFM && !reason.offersSettings
   }
 
   /// The iPhone app went to the background: stop every task, also a Sync or
-  /// Reclassify All run, and start none until `resumeInForeground(writer:)`.
-  /// Keeps the strikes and the banner. A cancelled drain records no skip.
-  func suspendInBackground() {
+  /// Reclassify All run. Until `resumeInForeground(writer:)`, only
+  /// `runBackgroundDrain(writer:)` starts a task. Keeps the strikes and the
+  /// banner. A cancelled drain records no skip. `keepingBackgroundDrain` keeps
+  /// a running background drain and only ends its hand-off to the loop.
+  func suspendInBackground(keepingBackgroundDrain: Bool = false) {
     holds.insert(.background)
+    if keepingBackgroundDrain, isBackgroundDrainRunning {
+      isContinuousModeActive = false
+      continuousWriter = nil
+      return
+    }
     stopContinuousClassification()
   }
 
   /// The iPhone scene became active. A nil `writer` (no signed-in account)
   /// only ends the background hold. A running loop keeps its state, as at a
-  /// Mac activation. A stopped loop first waits for the rest of the wait that
-  /// the background stop cancelled (`STACK.md § 9`).
+  /// Mac activation. A running background drain continues, and the loop
+  /// starts when it ends. A stopped loop first waits for the rest of the wait
+  /// that the background stop cancelled (`STACK.md § 9`).
   func resumeInForeground(writer: DataWriter?) {
     holds.remove(.background)
     guard let writer, canStartTask else { return }
@@ -185,11 +204,77 @@ final class ClassificationEngine {
       applicationDidBecomeActive()
       return
     }
+    if isBackgroundDrainRunning {
+      isContinuousModeActive = true
+      continuousWriter = writer
+      return
+    }
     let remaining = loopWaitDeadline.map { ContinuousClock.now.duration(to: $0) }
     let initialWait = endsLoopWaitOnActivation ? nil : remaining.flatMap { $0 > .zero ? $0 : nil }
     isContinuousModeActive = true
     continuousWriter = writer
     _ = replaceTask(writer: writer, operation: .continuous(nil, initialWait: initialWait))
+  }
+
+  private struct BackgroundDrain {
+    let id: UUID
+    let drain: Task<ClassificationBatchOutcome, Never>
+    /// Ends after the drain ends and its outcome is applied.
+    let completion: Task<Void, Never>
+    /// True after a stop that an activation ends. The drain then keeps no
+    /// loop wait.
+    var stopEndsOnActivation = false
+  }
+
+  private var isBackgroundDrainRunning: Bool {
+    guard let backgroundDrain else { return false }
+    return classificationTaskID == backgroundDrain.id
+  }
+
+  /// One drain for an iPhone background run (`STACK.md § 9`). A second call
+  /// joins the running drain. Cancelling the caller cancels the drain.
+  func runBackgroundDrain(writer: DataWriter) async {
+    guard let run = backgroundDrain ?? startBackgroundDrain(writer: writer) else { return }
+    await withTaskCancellationHandler {
+      await run.completion.value
+    } onCancel: {
+      run.drain.cancel()
+    }
+  }
+
+  private func startBackgroundDrain(writer: DataWriter) -> BackgroundDrain? {
+    guard holds.subtracting([.background]).isEmpty, !isContinuousModeActive, oneShotTaskID == nil else { return nil }
+    if let loopWaitDeadline, ContinuousClock.now < loopWaitDeadline { return nil }
+    let (id, drain) = replaceTask(writer: writer, operation: .background)
+    oneShotTaskID = id
+    let completion = Task {
+      let outcome = await drain.value
+      if oneShotTaskID == id { oneShotTaskID = nil }
+      let stopEndsOnActivation = backgroundDrain?.id == id && backgroundDrain?.stopEndsOnActivation == true
+      if backgroundDrain?.id == id { backgroundDrain = nil }
+      guard classificationTaskID == id else { return }
+      classificationTaskID = nil
+      finishBackgroundDrain(outcome, stopEndsOnActivation: stopEndsOnActivation)
+    }
+    let run = BackgroundDrain(id: id, drain: drain, completion: completion)
+    backgroundDrain = run
+    return run
+  }
+
+  /// A scene that became active during the drain starts the loop. Otherwise a
+  /// stop keeps its loop wait, as a stop of the loop does.
+  private func finishBackgroundDrain(_ outcome: ClassificationBatchOutcome, stopEndsOnActivation: Bool) {
+    if isContinuousModeActive, let writer = continuousWriter {
+      if case .cancelled = outcome {
+        _ = replaceTask(writer: writer, operation: .continuous(nil))
+      } else {
+        _ = replaceTask(writer: writer, operation: .continuous(stopEndsOnActivation ? nil : outcome))
+      }
+      return
+    }
+    guard case .aborted = outcome, !stopEndsOnActivation else { return }
+    var retryState = ClassificationRetryState()
+    loopWaitDeadline = retryState.delay(after: outcome).map { ContinuousClock.now.advanced(by: $0) }
   }
 
   /// Call synchronously after a committed provider, model, key, or category
@@ -233,6 +318,12 @@ final class ClassificationEngine {
   private enum Operation: Sendable {
     case continuous(ClassificationBatchOutcome?, initialWait: Duration? = nil)
     case once(reset: Bool)
+    case background
+
+    var isBackground: Bool {
+      if case .background = self { return true }
+      return false
+    }
   }
 
   private func replaceTask(
@@ -244,9 +335,19 @@ final class ClassificationEngine {
     classificationTaskID = id
     loopWaitDeadline = nil
     let providerKind = ClassificationProviderKind.current
+    let isBackground = operation.isBackground
     let reporter: @Sendable (ProgressSnapshot) async -> Void = { snapshot in
       await MainActor.run {
         guard self.classificationTaskID == id else { return }
+        // An activation ends the wait of this stop, so a background stop
+        // shows no banner and keeps no wait.
+        if isBackground, snapshot.ownsAbort, let reason = snapshot.abort,
+          Self.activationEndsLoopWait(after: reason, from: providerKind)
+        {
+          if self.backgroundDrain?.id == id { self.backgroundDrain?.stopEndsOnActivation = true }
+          self.apply(.terminal, provider: providerKind)
+          return
+        }
         self.apply(snapshot, provider: providerKind)
       }
     }
@@ -270,7 +371,8 @@ final class ClassificationEngine {
       entryFailures: entryFailures,
       reportEntryFailures: failureReporter,
       reportCommittedResults: { await MainActor.run { self.unreportedCommitVersion &+= 1 } },
-      reportLoopWait: waitReporter)
+      reportLoopWait: waitReporter,
+      isBackgroundDrain: isBackground)
     // The engine owns this off-main task and waits for its predecessor before any work.
     let task = Task.detached(priority: .utility) {
       _ = await previous?.value
@@ -283,6 +385,8 @@ final class ClassificationEngine {
         let cutoff = articleCutoffDate()
         if reset { return await runner.runResetAndOneBatch(cutoffDate: cutoff) }
         return await runner.runOneBatch(cutoffDate: cutoff)
+      case .background:
+        return await runner.runOneBatch(cutoffDate: articleCutoffDate())
       }
     }
     classificationTask = task
@@ -404,6 +508,9 @@ nonisolated struct ClassificationRunner: Sendable {
   var reportCommittedResults: @Sendable () async -> Void = {}
   /// Reports each wait of the loop before it starts.
   var reportLoopWait: @Sendable (Duration) async -> Void = { _ in }
+  /// A background drain gives an article that it cannot send, or whose
+  /// request fails, no fallback, no skip, and no strike.
+  var isBackgroundDrain = false
 
   /// `initialWait` delays the first batch: the rest of a wait that a stop
   /// cancelled.
@@ -474,6 +581,8 @@ nonisolated struct ClassificationRunner: Sendable {
       if !Task.isCancelled { await reportProgress(.outcome(nil)) }
       return .completed(0)
     }
+    // A cloud provider reads its key from the Keychain when it is built.
+    guard !Task.isCancelled else { return .cancelled }
     let provider = providerOverride ?? providerFactory()
     do {
       try await provider.validate(categories: categories)
@@ -493,9 +602,11 @@ nonisolated struct ClassificationRunner: Sendable {
     var failedIDs: [Int] = []
     var hasProviderSuccess = false
     var skippedFailure: (any Error)?
-    // A cancelled drain must leave `failures` unchanged.
+    // A cancelled drain and a background drain must leave `failures` unchanged.
     defer {
-      if !Task.isCancelled { failures.record(failedIDs: failedIDs, anotherEntrySucceeded: hasProviderSuccess) }
+      if !Task.isCancelled, !isBackgroundDrain {
+        failures.record(failedIDs: failedIDs, anotherEntrySucceeded: hasProviderSuccess)
+      }
     }
     var lastProgress = ContinuousClock.now
     await reportProgress(progressSnapshot(completed: 0, remaining: remaining, provider: provider.name))
@@ -509,6 +620,7 @@ nonisolated struct ClassificationRunner: Sendable {
         attemptedIDs.insert(input.entryID)
         let result: ClassificationResult
         if failures.requiresFallback(input.entryID) {
+          if isBackgroundDrain { continue }
           let strikes = failures.strikes(for: input.entryID)
           Self.logger.notice(
             "Entry \(input.entryID, privacy: .private) takes the uncategorized fallback after \(strikes, privacy: .public) counted drains with a transient failure from provider '\(provider.name, privacy: .public)'"
@@ -519,6 +631,7 @@ nonisolated struct ClassificationRunner: Sendable {
         } else {
           let language = detectLanguage("\(input.title) \(input.body.prefix(500))")
           if let supportedLanguages, !supportedLanguages.contains(language) {
+            if isBackgroundDrain { continue }
             result = ClassificationResult(entryID: input.entryID, categoryLabel: uncategorizedLabel)
           } else {
             do {
@@ -546,6 +659,12 @@ nonisolated struct ClassificationRunner: Sendable {
                 return await abort(error, completed: completed, reportedCompleted: reportedCompleted)
               }
               let label = (error as? any ClassificationFailure)?.publicLogLabel ?? String(describing: type(of: error))
+              if isBackgroundDrain {
+                Self.logger.notice(
+                  "Entry \(input.entryID, privacy: .private) stays pending after a per-entry failure in a background drain: \(label, privacy: .public)"
+                )
+                continue
+              }
               Self.logger.notice(
                 "Entry \(input.entryID, privacy: .private) takes the uncategorized fallback after a per-entry failure from provider '\(provider.name, privacy: .public)': \(label, privacy: .public)"
               )
@@ -612,7 +731,7 @@ nonisolated struct ClassificationRunner: Sendable {
 
   private func logBatchAbort(_ error: any Error, provider: String, completed: Int) {
     Self.logger.error(
-      "Classification provider '\(provider)' aborted the batch after \(completed) entries: \(String(describing: error), privacy: .private)"
+      "Classification provider '\(provider, privacy: .public)' aborted the batch after \(completed, privacy: .public) entries: \(String(describing: error), privacy: .private)"
     )
   }
 

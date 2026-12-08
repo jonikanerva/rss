@@ -25,12 +25,11 @@ nonisolated func foregroundSyncAction(
   }
 }
 
-/// The periodic sync of `SyncEngine` behind a seam. Each start clears
-/// credential residue from the shared URL cache, so a test passes its own
-/// control and never reaches that cache.
+/// The periodic sync of `SyncEngine` behind a seam. `start` takes whether
+/// the periodic sync adopts the sync of a running background run.
 struct PeriodicSyncControl {
   let isActive: @MainActor () -> Bool
-  let start: @MainActor () -> Void
+  let start: @MainActor (_ adoptingBackgroundSync: Bool) -> Void
   let stop: @MainActor () -> Void
 
   /// Each start reads the interval of the Sync Schedule setting, so a new
@@ -38,21 +37,19 @@ struct PeriodicSyncControl {
   static func live(_ syncEngine: SyncEngine) -> PeriodicSyncControl {
     PeriodicSyncControl(
       isActive: { syncEngine.isPeriodicSyncActive },
-      start: { syncEngine.startPeriodicSync(interval: SyncSchedule.interval()) },
+      start: { syncEngine.startPeriodicSync(interval: SyncSchedule.interval(), adoptingBackgroundSync: $0) },
       stop: { syncEngine.stopPeriodicSync() })
   }
 }
 
-/// Owns the Feedbin work and the classification of the iPhone scene
-/// (`STACK.md § 9`): the periodic sync, a sync that the user starts, the
-/// read-state routine, and the classification drain. All of it stops when the
-/// app goes to the background. An inactive scene keeps it. In the background,
-/// only the read-state routine of a background refresh runs.
+/// Owns the Feedbin work and the classification of the iPhone scene and of
+/// its background runs (`STACK.md § 9`).
 @MainActor
 @Observable
 final class ForegroundSession {
   /// Bumps at each start of the periodic sync. The view runs the session
-  /// start work, the retention purge, once for each bump.
+  /// start work, the retention purge, once for each bump. A background run
+  /// reads it to find a scene sync that started after the run started.
   private(set) var sessionStartCount = 0
 
   @ObservationIgnored
@@ -73,9 +70,12 @@ final class ForegroundSession {
   /// The newest read-state routine that this session started.
   @ObservationIgnored
   private var readStateRoutine: Task<Void, Never>?
-  /// The newest background refresh request submit.
   @ObservationIgnored
-  private var backgroundRefreshSubmit: Task<Void, Never>?
+  private var backgroundWork = BackgroundWork.idle
+  /// The newest submit or cancel of the background refresh request. Each one
+  /// starts after the one before it ends, so the scheduler gets them in order.
+  @ObservationIgnored
+  private var scheduleChange: Task<Void, Never>?
 
   init(
     syncEngine: SyncEngine, classificationEngine: ClassificationEngine, periodicSync: PeriodicSyncControl? = nil,
@@ -124,7 +124,7 @@ final class ForegroundSession {
       isPeriodicSyncActive: periodicSync.isActive())
     switch action {
     case .start:
-      periodicSync.start()
+      periodicSync.start(backgroundWork.task != nil)
       sessionStartCount += 1
     case .stop:
       periodicSync.stop()
@@ -142,7 +142,9 @@ final class ForegroundSession {
     userSyncID = nil
     readStateRoutine?.cancel()
     readStateRoutine = nil
-    classificationEngine.suspendInBackground()
+    let isRunWaiting = backgroundWork.waitingRuns > 0
+    if !isRunWaiting { cancelBackgroundWork() }
+    classificationEngine.suspendInBackground(keepingBackgroundDrain: isRunWaiting)
     applyForegroundSync()
     if syncEngine.account.isSignedIn { scheduleBackgroundRefresh() }
   }
@@ -180,28 +182,100 @@ final class ForegroundSession {
 
   // MARK: - Background refresh
 
-  /// Replaces the pending background refresh request. The submit runs in the
-  /// returned task, so the caller decides whether to wait for it.
+  /// Replaces the pending background refresh request. The returned task ends
+  /// when the submit ends.
   @discardableResult
   func scheduleBackgroundRefresh() -> Task<Void, Never> {
-    let submit = backgroundRefreshSchedule.submit()
-    backgroundRefreshSubmit = submit
-    return submit
+    changeSchedule(backgroundRefreshSchedule.submit)
   }
 
-  /// The read-state routine of a background refresh. It starts no sync and no
-  /// classification. The session owns the routine, so an activation joins it
-  /// and the background step cancels it. An expiration cancels it only in the
-  /// background or with no scene phase, and returns at once; a push that
-  /// started still ends in its own task.
-  func runBackgroundReadState() async -> BackgroundRefreshOutcome {
+  /// Removes the pending background refresh request.
+  @discardableResult
+  func cancelBackgroundRefresh() -> Task<Void, Never> {
+    changeSchedule(backgroundRefreshSchedule.cancel)
+  }
+
+  private func changeSchedule(_ change: @escaping @MainActor @Sendable () async -> Void) -> Task<Void, Never> {
+    let previous = scheduleChange
+    let next = Task {
+      await previous?.value
+      await change()
+    }
+    scheduleChange = next
+    return next
+  }
+
+  /// The sync, and then the classification drain, of a background run. A
+  /// second run joins the running work. A run starts no work when a scene is
+  /// active, or started its periodic sync after `sessionStartsBeforeRun`. An
+  /// expiration cancels the work only when no other run waits and no scene is
+  /// active or inactive, and returns at once.
+  func runBackgroundWork(sessionStartsBeforeRun: Int) async -> BackgroundRefreshOutcome {
     // A launch in the background can have no scene phase, so nothing set the
-    // hold that keeps classification stopped.
-    if scenePhase == nil { classificationEngine.suspendInBackground() }
+    // hold that keeps the classification loop stopped.
+    if scenePhase == nil { classificationEngine.suspendInBackground(keepingBackgroundDrain: true) }
     guard !Task.isCancelled else { return .expired }
-    guard let routine = startReadStateRoutine() else { return .notStarted }
-    if await routine.valueUnlessCancelled() != nil { return .routineEnded }
-    if scenePhase == nil || scenePhase == .background { routine.cancel() }
+    if case .idle = backgroundWork {
+      guard scenePhase != .active, sessionStartCount == sessionStartsBeforeRun else { return .sceneOwnsWork }
+      startBackgroundWork()
+    }
+    guard let id = backgroundWork.id, let work = backgroundWork.task else { return .workEnded }
+    backgroundWork.changeWaitingRuns(by: 1, of: id)
+    let ended = await work.valueUnlessCancelled() != nil
+    backgroundWork.changeWaitingRuns(by: -1, of: id)
+    if ended { return .workEnded }
+    if backgroundWork.waitingRuns == 0, scenePhase == nil || scenePhase == .background { cancelBackgroundWork() }
     return .expired
+  }
+
+  private func startBackgroundWork() {
+    let id = UUID()
+    let work = Task {
+      await syncEngine.syncInBackgroundRun()
+      if !Task.isCancelled, syncEngine.account.isSignedIn, let writer = syncEngine.writer {
+        await classificationEngine.runBackgroundDrain(writer: writer)
+      }
+      if backgroundWork.id == id { backgroundWork = .idle }
+    }
+    backgroundWork = .running(id: id, work: work, waitingRuns: 0)
+  }
+
+  private func cancelBackgroundWork() {
+    backgroundWork.task?.cancel()
+    backgroundWork = .idle
+  }
+
+  #if DEBUG
+    /// The background runs that wait for the work. For tests only.
+    var waitingBackgroundRuns: Int { backgroundWork.waitingRuns }
+
+    /// Returns when the newest submit or cancel has ended. For tests only.
+    func waitForScheduleChanges() async { await scheduleChange?.value }
+  #endif
+}
+
+/// The work of the background runs, and the count of runs that wait for it.
+private enum BackgroundWork {
+  case idle
+  case running(id: UUID, work: Task<Void, Never>, waitingRuns: Int)
+
+  var id: UUID? {
+    guard case .running(let id, _, _) = self else { return nil }
+    return id
+  }
+
+  var task: Task<Void, Never>? {
+    guard case .running(_, let work, _) = self else { return nil }
+    return work
+  }
+
+  var waitingRuns: Int {
+    guard case .running(_, _, let waitingRuns) = self else { return 0 }
+    return waitingRuns
+  }
+
+  mutating func changeWaitingRuns(by change: Int, of workID: UUID) {
+    guard case .running(let id, let work, let waitingRuns) = self, id == workID else { return }
+    self = .running(id: id, work: work, waitingRuns: max(0, waitingRuns + change))
   }
 }
