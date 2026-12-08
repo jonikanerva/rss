@@ -150,8 +150,8 @@ struct CategoryEditScreen: View {
 
 /// The confirmation for the removal of a category that holds articles. The
 /// user picks the category that takes the articles. A sheet with a picker,
-/// not a dialog: the taxonomy can hold up to 255 targets, and a dialog holds
-/// at most three buttons.
+/// not a dialog: Feeder limits a confirmation dialog to three buttons, and the
+/// taxonomy can hold more targets.
 struct CategoryReassignScreen: View {
   let sourceDisplayName: String
   let articleCount: Int
@@ -384,12 +384,22 @@ private struct ReassignPreviewHost: View {
   editPreview { _ in FolderEditScreen(folder: nil) }
 }
 
-#Preview("Folder - Edit") {
+@MainActor
+private func folderEditPreview() -> some View {
   editPreview { context in
     let folder = Folder(label: "technology", displayName: "Technology", sortOrder: 0)
     context.insert(folder)
     return FolderEditScreen(folder: folder)
   }
+}
+
+#Preview("Folder - Edit") {
+  folderEditPreview()
+}
+
+#Preview("Folder - Edit, Largest Text") {
+  folderEditPreview()
+    .dynamicTypeSize(.accessibility5)
 }
 
 #Preview("Folder - Create Failed, Dark") {

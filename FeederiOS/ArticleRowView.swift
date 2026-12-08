@@ -6,7 +6,8 @@ import UIKit
 /// favicon image of `FaviconStore`, with no store access. It has no fixed height: it grows
 /// with Dynamic Type. The favicon box scales with the title style up to a
 /// limit, so it stays beside the first title line and leaves the title its
-/// width at the accessibility sizes.
+/// width at the accessibility sizes. At those sizes the time goes below the
+/// title, and the title and the domain have no line limit.
 struct ArticleRowView: View {
   let row: EntryRowDTO
   let faviconImage: PlatformImage?
@@ -14,6 +15,8 @@ struct ArticleRowView: View {
   private var pendingReadIDs
   @Environment(\.pendingUnreadIDs)
   private var pendingUnreadIDs
+  @Environment(\.dynamicTypeSize)
+  private var dynamicTypeSize
   @ScaledMetric(relativeTo: .headline)
   private var faviconSize: CGFloat = 24
   @ScaledMetric(relativeTo: .headline)
@@ -39,22 +42,21 @@ struct ArticleRowView: View {
       .accessibilityHidden(true)
 
       VStack(alignment: .leading, spacing: ArticleRowLayout.lineSpacing) {
-        HStack(alignment: .firstTextBaseline, spacing: ArticleRowLayout.titleTimeSpacing) {
-          Text(row.title ?? "Untitled")
-            .font(.headline)
-            .fontWeight(isRead ? .regular : .semibold)
-            .foregroundStyle(isRead ? .tertiary : .primary)
-            .lineLimit(3)
-          Spacer(minLength: 0)
-          Text(row.formattedPublishedTime)
-            .font(.footnote)
-            .foregroundStyle(.tertiary)
+        if dynamicTypeSize.isAccessibilitySize {
+          title
+          time
+        } else {
+          HStack(alignment: .firstTextBaseline, spacing: ArticleRowLayout.titleTimeSpacing) {
+            title
+            Spacer(minLength: 0)
+            time
+          }
         }
-        if let domain = row.displayDomain, !domain.isEmpty {
-          Text(domain.lowercased())
+        if let domain {
+          Text(domain)
             .font(.footnote)
             .foregroundStyle(.secondary)
-            .lineLimit(1)
+            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
             .truncationMode(.middle)
         }
         if !row.excerpt.isEmpty {
@@ -67,7 +69,34 @@ struct ArticleRowView: View {
     }
     .padding(.vertical, ArticleRowLayout.verticalPadding)
     .accessibilityElement(children: .combine)
-    .accessibilityLabel(isRead ? (row.title ?? "Untitled") : "Unread, \(row.title ?? "Untitled")")
+    .accessibilityLabel(accessibilityLabel)
+  }
+
+  private var title: some View {
+    Text(row.title ?? "Untitled")
+      .font(.headline)
+      .fontWeight(isRead ? .regular : .semibold)
+      .foregroundStyle(isRead ? .tertiary : .primary)
+      .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 3)
+  }
+
+  private var time: some View {
+    Text(row.formattedPublishedTime)
+      .font(.footnote)
+      .foregroundStyle(.tertiary)
+  }
+
+  private var domain: String? {
+    guard let domain = row.displayDomain, !domain.isEmpty else { return nil }
+    return domain.lowercased()
+  }
+
+  /// The label replaces the combined text of the row, so it names every
+  /// visible field except the excerpt.
+  private var accessibilityLabel: String {
+    let fields = [row.title ?? "Untitled", domain, row.formattedPublishedTime].compactMap { $0 }
+    let label = fields.joined(separator: ", ")
+    return isRead ? label : "Unread, \(label)"
   }
 }
 
