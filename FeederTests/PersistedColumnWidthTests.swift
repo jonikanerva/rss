@@ -14,18 +14,17 @@ import Testing
 /// per-type state on it; a host wide enough that every column fits; a one-point
 /// tolerance for Retina half points; a negative control that asserts "below the
 /// ideal" rather than a platform constant; and a check that the hosted split
-/// view added no autosave key to the test host's defaults, which a later run
-/// would otherwise restore from. The check detects rather than deletes, because
-/// the test host shares its defaults domain with the installed app.
+/// view has no autosave name, so AppKit saves no frames that a later run would
+/// restore. The check reads the split view, not `UserDefaults.standard`,
+/// because the test host shares its defaults domain with the installed app.
 @Suite("Persisted column width order", .serialized)
 @MainActor
 struct PersistedColumnWidthTests {
   private static let sidebarIdeal: CGFloat = 300
   private static let contentIdeal: CGFloat = 500
   private static let tolerance: CGFloat = 1
-  private static let autosaveKeyPrefix = "NSSplitView Subview Frames"
-  /// How long after the stable layout the autosave-key check can still catch
-  /// a write by the split-view bridge. The `STACK.md § 3` sleep limit caps it.
+  /// How long the layout stays quiet after it is stable, before the frames
+  /// are read. The `STACK.md § 3` sleep limit caps it.
   private static let quietWindow: Duration = .milliseconds(100)
   /// Upper bound for the split view to appear with a stable layout.
   private static let layoutDeadline: Duration = .seconds(2)
@@ -107,7 +106,6 @@ struct PersistedColumnWidthTests {
   /// widths from the `NSSplitView`. The arranged subviews' frames run from
   /// x = 0: the content width is its `maxX` minus the sidebar's `maxX`.
   private static func hostAndMeasure(_ root: some View) async throws -> ColumnWidths {
-    let autosaveKeysBefore = autosaveKeys()
     let hosting = NSHostingView(rootView: root)
     hosting.frame = NSRect(x: -6000, y: -6000, width: 1400, height: 800)
     let window = NSWindow(contentRect: hosting.frame, styleMask: [.titled], backing: .buffered, defer: false)
@@ -121,8 +119,7 @@ struct PersistedColumnWidthTests {
     let split = try #require(findSplitViews(in: hosting).first, "no NSSplitView under the hosting view")
     let frames = split.arrangedSubviews.map(\.frame)
     try #require(frames.count == 3, "expected three arranged subviews, got \(frames.count)")
-    let added = autosaveKeys().subtracting(autosaveKeysBefore)
-    #expect(added.isEmpty, "the hosted split view wrote autosave keys into the test host's defaults: \(added)")
+    #expect(split.autosaveName?.isEmpty ?? true, "the hosted split view saves its frames: \(split.autosaveName ?? "")")
     return ColumnWidths(sidebar: frames[0].width, content: frames[1].maxX - frames[0].maxX)
   }
 
@@ -140,12 +137,6 @@ struct PersistedColumnWidthTests {
       try await Task.sleep(for: .milliseconds(10))
     }
     return []
-  }
-
-  /// The split-view bridge writes its autosave frames to `UserDefaults.standard`
-  /// and takes no injected store, so the check reads the test host's defaults.
-  private static func autosaveKeys() -> Set<String> {
-    Set(UserDefaults.standard.dictionaryRepresentation().keys.filter { $0.hasPrefix(autosaveKeyPrefix) })
   }
 
   private static func findSplitViews(in view: NSView) -> [NSSplitView] {

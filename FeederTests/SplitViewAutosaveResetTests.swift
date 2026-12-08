@@ -5,7 +5,9 @@ import Testing
 
 /// Pins `SplitViewAutosaveReset`: only keys with the `NSSplitView Subview
 /// Frames` prefix are removed; window-frame keys and Feeder's own width
-/// keys stay; the count is exact.
+/// keys stay; the count is exact. The unit-test host removes no key. Every
+/// call passes an isolated suite and an explicit environment, so no test, and
+/// no mutant of one, touches `UserDefaults.standard`.
 @Suite("Split view autosave reset")
 struct SplitViewAutosaveResetTests {
   private let isolatedDefaults: IsolatedDefaults
@@ -22,7 +24,7 @@ struct SplitViewAutosaveResetTests {
     defaults.set("100 100 1400 800 0 0 1728 1079", forKey: "NSWindow Frame Feeder")
     defaults.set(586.0, forKey: ColumnWidthSetting.Column.content.userDefaultsKey)
 
-    #expect(SplitViewAutosaveReset.removeStaleFrames(in: defaults) == 1)
+    #expect(SplitViewAutosaveReset.removeStaleFrames(in: defaults, environment: [:]) == 1)
     #expect(defaults.object(forKey: frameKey) == nil)
     #expect(defaults.string(forKey: "NSWindow Frame Feeder") == "100 100 1400 800 0 0 1728 1079")
     #expect(defaults.double(forKey: ColumnWidthSetting.Column.content.userDefaultsKey) == 586)
@@ -31,7 +33,7 @@ struct SplitViewAutosaveResetTests {
   @Test("an empty suite reports 0")
   func emptySuiteReportsZero() throws {
     let defaults = isolatedDefaults.defaults
-    #expect(SplitViewAutosaveReset.removeStaleFrames(in: defaults) == 0)
+    #expect(SplitViewAutosaveReset.removeStaleFrames(in: defaults, environment: [:]) == 0)
   }
 
   @Test("every prefixed key goes, whatever its suffix")
@@ -40,10 +42,36 @@ struct SplitViewAutosaveResetTests {
     defaults.set(["a"], forKey: "NSSplitView Subview Frames A")
     defaults.set(["b"], forKey: "NSSplitView Subview Frames B-2-AppWindow-2, SidebarNavigationSplitView")
     defaults.set(["c"], forKey: "Other NSSplitView Subview Frames")
-    #expect(SplitViewAutosaveReset.removeStaleFrames(in: defaults) == 2)
+    #expect(SplitViewAutosaveReset.removeStaleFrames(in: defaults, environment: [:]) == 2)
     #expect(defaults.object(forKey: "NSSplitView Subview Frames A") == nil)
     #expect(defaults.object(forKey: "NSSplitView Subview Frames B-2-AppWindow-2, SidebarNavigationSplitView") == nil)
     #expect(defaults.object(forKey: "Other NSSplitView Subview Frames") != nil, "prefix match only")
-    #expect(SplitViewAutosaveReset.removeStaleFrames(in: defaults) == 0, "second call finds nothing")
+    #expect(SplitViewAutosaveReset.removeStaleFrames(in: defaults, environment: [:]) == 0, "second call finds nothing")
+  }
+
+  @Test("the unit-test host removes no key and reports 0")
+  func unitTestHostKeepsKeys() throws {
+    let defaults = isolatedDefaults.defaults
+    let frameKey = "NSSplitView Subview Frames A"
+    defaults.set(["a"], forKey: frameKey)
+    let environment = ["FEEDER_HEADLESS": "1", "XCTestBundlePath": "/x/FeederTests.xctest"]
+    #expect(SplitViewAutosaveReset.removeStaleFrames(in: defaults, environment: environment) == 0)
+    #expect(defaults.object(forKey: frameKey) != nil)
+  }
+
+  @Test(
+    "a headless launch with no test bundle, as in the UI checks, still removes the key",
+    arguments: [["FEEDER_HEADLESS": "1"], ["XCTestBundlePath": "/x/FeederTests.xctest"]])
+  func otherLaunchesRemoveKeys(environment: [String: String]) throws {
+    let defaults = isolatedDefaults.defaults
+    defaults.set(["a"], forKey: "NSSplitView Subview Frames A")
+    #expect(SplitViewAutosaveReset.removeStaleFrames(in: defaults, environment: environment) == 1)
+  }
+
+  /// Fails when Xcode stops setting the key that marks the unit-test host,
+  /// before the reset can remove keys from the installed app's domain again.
+  @Test("this headless test host counts as the unit-test host", .enabled(if: HeadlessMode.isEnabled))
+  func liveHostIsUnitTestHost() {
+    #expect(SplitViewAutosaveReset.isUnitTestHost(ProcessInfo.processInfo.environment))
   }
 }
