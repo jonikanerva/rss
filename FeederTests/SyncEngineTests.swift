@@ -763,8 +763,9 @@ struct SyncEngineTests {
 
     let next = try #require(engine.refreshReadState())
     #expect(next != cancelled)
-    // Give a routine that does not wait the time to send its pull.
-    try await Task.sleep(for: .milliseconds(50))
+    try await waitUntil("the new routine waits for the cancelled routine") {
+      await MainActor.run { engine.routinesWaitingForCancelledRoutine == 1 }
+    }
     #expect(await client.unreadIDsCallCount == 1)
     gate.open()
     _ = try await BoundedTask { await next.value }.value("the new routine ends")

@@ -360,6 +360,11 @@ final class SyncEngine {
   private var readStateRefresh: Task<Void, Never>?
   @ObservationIgnored
   private var readStateRefreshID: UUID?
+  #if DEBUG
+    /// The routines that wait for the end of a cancelled routine. For tests only.
+    @ObservationIgnored
+    private(set) var routinesWaitingForCancelledRoutine = 0
+  #endif
   /// The IDs whose intent changed while a push request runs, or `nil` while no
   /// request runs. A push does not retire such an ID.
   @ObservationIgnored
@@ -1009,12 +1014,22 @@ final class SyncEngine {
         }
       }
       // A cancel during the apply does not stop the apply. A sync and an
-      // account switch wait only for the newest routine, so it ends last.
-      await cancelled?.value
+      // account switch wait only for the newest routine, so the newest
+      // routine must end last.
+      await waitForCancelledRoutine(cancelled)
       await runReadStateRefresh(using: client, writer: writer)
     }
     readStateRefresh = run
     return run
+  }
+
+  private func waitForCancelledRoutine(_ routine: Task<Void, Never>?) async {
+    guard let routine else { return }
+    #if DEBUG
+      routinesWaitingForCancelledRoutine += 1
+      defer { routinesWaitingForCancelledRoutine -= 1 }
+    #endif
+    await routine.value
   }
 
   private func runReadStateRefresh(using client: any FeedbinClientProtocol, writer: DataWriter) async {
@@ -1110,6 +1125,18 @@ final class SyncEngine {
   /// `.unreadable` phase the call first reads the Keychain again, which can
   /// show the access dialog.
   func sync() async {
+    await sync(isBackgroundRun: false)
+  }
+
+  /// The sync of an iPhone background run (`STACK.md § 9`). Its success starts
+  /// the feed icon pass and the extracted-content fetch only while the
+  /// periodic sync runs, so no pass outlives the run in the background. Its
+  /// failure keeps the earlier `lastError`: only a sync of the scene sets it.
+  func syncInBackgroundRun() async {
+    await sync(isBackgroundRun: true)
+  }
+
+  private func sync(isBackgroundRun: Bool) async {
     if account == .unreadable { await retryAccount() }
     guard accountSave == nil, let client, let writer, !isSyncing else { return }
 
@@ -1117,7 +1144,7 @@ final class SyncEngine {
     let run = Task {
       // Two applies of different pulls must not interleave.
       await readStateRefresh?.value
-      await runSync(using: client, writer: writer)
+      await runSync(using: client, writer: writer, isBackgroundRun: isBackgroundRun)
     }
     syncRun = run
     await withTaskCancellationHandler {
@@ -1128,7 +1155,9 @@ final class SyncEngine {
     if syncRun == run { syncRun = nil }
   }
 
-  private func runSync(using client: any FeedbinClientProtocol, writer: DataWriter) async {
+  private func runSync(
+    using client: any FeedbinClientProtocol, writer: DataWriter, isBackgroundRun: Bool
+  ) async {
     let errorBeforeSync = lastError
     lastError = nil
     fetchedCount = 0
@@ -1158,8 +1187,10 @@ final class SyncEngine {
       lastSyncChangedEntryCount = changed
       isSyncing = false
 
-      startFeedIconFetch()
-      startExtractedContentFetch()
+      if !isBackgroundRun || isPeriodicSyncActive {
+        startFeedIconFetch()
+        startExtractedContentFetch()
+      }
 
       logger.info("Primary sync complete")
     } catch let error where error is CancellationError || Task.isCancelled {
@@ -1173,7 +1204,7 @@ final class SyncEngine {
       lastSyncChangedEntryCount = 0
       isSyncing = false
     } catch {
-      lastError = categorizeSyncError(error)
+      lastError = isBackgroundRun ? errorBeforeSync : categorizeSyncError(error)
 
       logger.error("Sync failed: \(error.localizedDescription)")
       lastSyncChangedEntryCount = 0

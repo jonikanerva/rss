@@ -45,9 +45,9 @@ struct PeriodicSyncControl {
 
 /// Owns the Feedbin work and the classification of the iPhone scene
 /// (`STACK.md § 9`): the periodic sync, a sync that the user starts, the
-/// read-state routine, and the classification drain. All of it stops when the
-/// app goes to the background. An inactive scene keeps it. In the background,
-/// only the read-state routine of a background refresh runs.
+/// read-state routine, the classification loop, and the sync and drain of a
+/// background run. The scene work stops when the app goes to the background.
+/// An inactive scene keeps it.
 @MainActor
 @Observable
 final class ForegroundSession {
@@ -73,9 +73,8 @@ final class ForegroundSession {
   /// The newest read-state routine that this session started.
   @ObservationIgnored
   private var readStateRoutine: Task<Void, Never>?
-  /// The newest background refresh request submit.
   @ObservationIgnored
-  private var backgroundRefreshSubmit: Task<Void, Never>?
+  private var backgroundWork = BackgroundWork.idle
 
   init(
     syncEngine: SyncEngine, classificationEngine: ClassificationEngine, periodicSync: PeriodicSyncControl? = nil,
@@ -135,14 +134,17 @@ final class ForegroundSession {
 
   /// iOS suspends the app soon after this step. The read and unread intents
   /// are already queued, so the next activation or background refresh pushes
-  /// them.
+  /// them. The work of a background run continues while that run waits for
+  /// it.
   private func enterBackground() {
     userSync?.cancel()
     userSync = nil
     userSyncID = nil
     readStateRoutine?.cancel()
     readStateRoutine = nil
-    classificationEngine.suspendInBackground()
+    let isRunWaiting = backgroundWork.waitingRuns > 0
+    if !isRunWaiting { cancelBackgroundWork() }
+    classificationEngine.suspendInBackground(keepingBackgroundDrain: isRunWaiting)
     applyForegroundSync()
     if syncEngine.account.isSignedIn { scheduleBackgroundRefresh() }
   }
@@ -184,24 +186,79 @@ final class ForegroundSession {
   /// returned task, so the caller decides whether to wait for it.
   @discardableResult
   func scheduleBackgroundRefresh() -> Task<Void, Never> {
-    let submit = backgroundRefreshSchedule.submit()
-    backgroundRefreshSubmit = submit
-    return submit
+    backgroundRefreshSchedule.submit()
   }
 
-  /// The read-state routine of a background refresh. It starts no sync and no
-  /// classification. The session owns the routine, so an activation joins it
-  /// and the background step cancels it. An expiration cancels it only in the
-  /// background or with no scene phase, and returns at once; a push that
-  /// started still ends in its own task.
-  func runBackgroundReadState() async -> BackgroundRefreshOutcome {
+  /// Removes the pending background refresh request.
+  func cancelBackgroundRefresh() -> Task<Void, Never> {
+    backgroundRefreshSchedule.cancel()
+  }
+
+  /// The sync, and then the classification drain, of a background run. A
+  /// second run joins the work that runs. An activation keeps the work, so it
+  /// starts no second sync or drain. An expiration cancels the work only when
+  /// no other run waits and the scene is in the background or has no phase,
+  /// and returns at once.
+  func runBackgroundWork() async -> BackgroundRefreshOutcome {
     // A launch in the background can have no scene phase, so nothing set the
-    // hold that keeps classification stopped.
-    if scenePhase == nil { classificationEngine.suspendInBackground() }
+    // hold that keeps the classification loop stopped.
+    if scenePhase == nil { classificationEngine.suspendInBackground(keepingBackgroundDrain: true) }
     guard !Task.isCancelled else { return .expired }
-    guard let routine = startReadStateRoutine() else { return .notStarted }
-    if await routine.valueUnlessCancelled() != nil { return .routineEnded }
-    if scenePhase == nil || scenePhase == .background { routine.cancel() }
+    if case .idle = backgroundWork { startBackgroundWork() }
+    guard let id = backgroundWork.id, let work = backgroundWork.task else { return .workEnded }
+    backgroundWork.changeWaitingRuns(by: 1, of: id)
+    let ended = await work.valueUnlessCancelled() != nil
+    backgroundWork.changeWaitingRuns(by: -1, of: id)
+    if ended { return .workEnded }
+    if backgroundWork.waitingRuns == 0, scenePhase == nil || scenePhase == .background { cancelBackgroundWork() }
     return .expired
+  }
+
+  private func startBackgroundWork() {
+    let id = UUID()
+    let work = Task {
+      await syncEngine.syncInBackgroundRun()
+      if !Task.isCancelled, syncEngine.account.isSignedIn, let writer = syncEngine.writer {
+        await classificationEngine.runBackgroundDrain(writer: writer)
+      }
+      if backgroundWork.id == id { backgroundWork = .idle }
+    }
+    backgroundWork = .running(id: id, work: work, waitingRuns: 0)
+  }
+
+  private func cancelBackgroundWork() {
+    backgroundWork.task?.cancel()
+    backgroundWork = .idle
+  }
+
+  #if DEBUG
+    /// The background runs that wait for the work. For tests only.
+    var waitingBackgroundRuns: Int { backgroundWork.waitingRuns }
+  #endif
+}
+
+/// The work of the background runs, and the count of runs that wait for it.
+private enum BackgroundWork {
+  case idle
+  case running(id: UUID, work: Task<Void, Never>, waitingRuns: Int)
+
+  var id: UUID? {
+    guard case .running(let id, _, _) = self else { return nil }
+    return id
+  }
+
+  var task: Task<Void, Never>? {
+    guard case .running(_, let work, _) = self else { return nil }
+    return work
+  }
+
+  var waitingRuns: Int {
+    guard case .running(_, _, let waitingRuns) = self else { return 0 }
+    return waitingRuns
+  }
+
+  mutating func changeWaitingRuns(by change: Int, of workID: UUID) {
+    guard case .running(let id, let work, let waitingRuns) = self, id == workID else { return }
+    self = .running(id: id, work: work, waitingRuns: max(0, waitingRuns + change))
   }
 }

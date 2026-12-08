@@ -4,37 +4,45 @@ import OSLog
 
 nonisolated private let logger = Logger(subsystem: "com.calmdonut.feeder", category: "BackgroundRefresh")
 
-/// Submits the request for the next background refresh. A test and a headless
-/// launch pass `.none`, so they never reach `BGTaskScheduler`.
+/// Submits and cancels the request for the next background refresh. A test
+/// and a headless launch pass `.none`, so they never reach `BGTaskScheduler`.
 struct BackgroundRefreshSchedule {
   /// Starts one submit and returns its task at once.
   let submit: @MainActor () -> Task<Void, Never>
+  /// Starts one cancel of the pending request and returns its task at once.
+  let cancel: @MainActor () -> Task<Void, Never>
 
-  static let none = BackgroundRefreshSchedule { Task {} }
+  static let none = BackgroundRefreshSchedule(submit: { Task {} }, cancel: { Task {} })
 
-  /// A new request replaces the pending one. iOS decides when the task runs;
-  /// the request only sets the earliest start. The SDK forbids the submit on
+  /// A new request replaces the pending one. The SDK forbids the submit on
   /// the main thread, so `submitRequest` must stay `@concurrent`.
   static func live(
-    now: @escaping @MainActor () -> Date = { Date() },
-    submitRequest: @escaping @concurrent @Sendable (Date) async -> Void = submitToScheduler
+    submitRequest: @escaping @concurrent @Sendable () async -> Void = submitToScheduler,
+    cancelRequest: @escaping @concurrent @Sendable () async -> Void = cancelInScheduler
   ) -> BackgroundRefreshSchedule {
-    BackgroundRefreshSchedule {
-      let earliestBeginDate = now().addingTimeInterval(BackgroundRefresh.earliestStartDelay)
-      return Task { await submitRequest(earliestBeginDate) }
-    }
+    BackgroundRefreshSchedule(submit: { Task { await submitRequest() } }, cancel: { Task { await cancelRequest() } })
+  }
+
+  /// No earliest start: iOS alone decides when the task runs.
+  nonisolated static func makeRequest() -> BGAppRefreshTaskRequest {
+    let request = BGAppRefreshTaskRequest(identifier: BackgroundRefresh.taskIdentifier)
+    request.earliestBeginDate = nil
+    return request
   }
 
   /// A failed submit is logged.
   @concurrent
-  nonisolated static func submitToScheduler(earliestBeginDate: Date) async {
-    let request = BGAppRefreshTaskRequest(identifier: BackgroundRefresh.taskIdentifier)
-    request.earliestBeginDate = earliestBeginDate
+  nonisolated static func submitToScheduler() async {
     do {
-      try await BGTaskScheduler.shared.submitTaskRequest(request)
+      try await BGTaskScheduler.shared.submitTaskRequest(makeRequest())
     } catch {
-      logger.error("Background refresh: submit failed: \(String(describing: error), privacy: .public)")
+      logger.error("Background refresh: submit failed: \(String(describing: error), privacy: .private)")
     }
+  }
+
+  @concurrent
+  nonisolated static func cancelInScheduler() async {
+    BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: BackgroundRefresh.taskIdentifier)
   }
 }
 
@@ -44,26 +52,22 @@ enum BackgroundRefreshOutcome: Equatable {
   case protectedDataUnavailable
   /// The store did not open, or its bootstrap failed.
   case storeUnavailable
-  /// No account, or a failed Keychain read.
+  /// No account, a failed Keychain read, or the `.awaitingStart` phase.
   case notSignedIn
-  /// The engine started no routine, for example while a sync or an account
-  /// save runs.
-  case notStarted
-  /// The routine ran to its end. A failed request inside it is logged by the
-  /// engine and keeps its intents queued.
-  case routineEnded
-  /// The task expired before the routine ended.
+  /// The sync and the drain ran to their end. A failure inside them is
+  /// logged, and a pending article stays pending.
+  case workEnded
+  /// The task expired before the work ended.
   case expired
 }
 
-/// The app refresh task of the iPhone (`STACK.md § 9`): the read-state routine
-/// only. SwiftUI registers the task, completes it when `run()` returns, and
-/// cancels `run()` when the time expires.
+/// The app refresh task of the iPhone (`STACK.md § 9`): one sync, and then
+/// one classification drain. SwiftUI registers the task, completes it when
+/// `run()` returns, and cancels `run()` when the time expires.
 @MainActor
 final class BackgroundRefresh {
   /// Must match `BGTaskSchedulerPermittedIdentifiers` in `FeederiOS/Info.plist`.
   nonisolated static let taskIdentifier = "com.calmdonut.feeder.ios.refresh"
-  static let earliestStartDelay: TimeInterval = 15 * 60
 
   private let launch: StoreLaunch
   private let syncEngine: SyncEngine
@@ -75,28 +79,30 @@ final class BackgroundRefresh {
     self.session = session
   }
 
-  /// A run submits the next request unless the account read finds no
-  /// signed-in account, as the background step of the scene does. No step
-  /// after the protected data check runs while the device has not been
-  /// unlocked since the restart.
+  /// The submit of the next request starts first, so a long step or an
+  /// expiration does not lose it. A run that finds no signed-in account then
+  /// cancels the request, as the background step of the scene submits none.
+  /// While the device has not been unlocked since the restart, the submit is
+  /// the only step.
   func run() async -> BackgroundRefreshOutcome {
+    let submit = session.scheduleBackgroundRefresh()
     let outcome: BackgroundRefreshOutcome
-    var submit: Task<Void, Never>?
-    if let stop = await stopBeforeRoutine() {
-      if stop != .notSignedIn { submit = session.scheduleBackgroundRefresh() }
+    if let stop = await stopBeforeWork() {
       outcome = stop
     } else {
-      submit = session.scheduleBackgroundRefresh()
-      outcome = await session.runBackgroundReadState()
+      outcome = await session.runBackgroundWork()
     }
     // iOS can suspend the app when `run()` returns, so wait for the submit.
-    _ = await submit?.valueUnlessCancelled()
-    logger.info("Background refresh: \(String(describing: outcome), privacy: .public)")
+    let isSubmitted = await submit.valueUnlessCancelled() != nil
+    if outcome == .notSignedIn, isSubmitted {
+      _ = await session.cancelBackgroundRefresh().valueUnlessCancelled()
+    }
+    logger.notice("Background refresh: \(String(describing: outcome), privacy: .public)")
     return outcome
   }
 
   /// Nil when the store is ready and the account is signed in.
-  private func stopBeforeRoutine() async -> BackgroundRefreshOutcome? {
+  private func stopBeforeWork() async -> BackgroundRefreshOutcome? {
     guard launch.openStoreIfAvailable() else { return .protectedDataUnavailable }
     // The scene shares the bootstrap, so an expiration ends only this wait.
     let bootstrap = Task { await launch.bootstrap() != nil }

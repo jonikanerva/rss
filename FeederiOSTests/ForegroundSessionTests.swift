@@ -246,10 +246,11 @@ struct ForegroundSessionTests {
   ) -> ForegroundSession {
     ForegroundSession(
       syncEngine: engine, classificationEngine: classification, periodicSync: periodicSync.control,
-      backgroundRefreshSchedule: BackgroundRefreshSchedule {
-        submits.mark()
-        return Task {}
-      })
+      backgroundRefreshSchedule: BackgroundRefreshSchedule(
+        submit: {
+          submits.mark()
+          return Task {}
+        }, cancel: { Task {} }))
   }
 
   /// The classification engine starts with the setup hold, as at a production

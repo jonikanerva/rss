@@ -198,6 +198,175 @@ struct ClassificationBackgroundTests {
     engine.stopContinuousClassification()
   }
 
+  // MARK: - Background drain
+
+  /// Pending articles with their own titles, newest first, so the drain sends
+  /// them in this order and a provider failure can target one article.
+  private func fixture(titles: [String]) async throws -> DataWriter {
+    let writer = try await DataWriterTestSupport.makeWriter()
+    try await writer.addCategory(label: "tech", displayName: "Tech", description: "Technology", sortOrder: 0)
+    try await writer.addCategory(label: uncategorizedLabel, displayName: "Uncategorized", description: "Fallback", sortOrder: 1)
+    try await writer.syncFeeds([FeedbinFixtures.subscription()])
+    let formatter = ISO8601DateFormatter()
+    let newest = Date()
+    let entries = try titles.enumerated().map { index, title in
+      try FeedbinFixtures.entry(
+        id: 1001 + index, title: title, content: "<p>Some article text</p>",
+        published: formatter.string(from: newest.addingTimeInterval(-60 * Double(index))))
+    }
+    _ = try await writer.persistEntries(entries, unreadIDs: Set(entries.map(\.id)))
+    return writer
+  }
+
+  private func makeBackgroundEngine(_ provider: FakeClassificationProvider, clock: ClassificationSleepRecorder)
+    -> ClassificationEngine
+  {
+    let engine = ClassificationEngine(providerFactoryOverride: { provider }, sleep: { try await clock.sleep($0) })
+    engine.suspendInBackground()
+    return engine
+  }
+
+  /// The drain classifies under the background hold, and the hold still
+  /// blocks the loop after it.
+  @Test
+  func backgroundDrainClassifiesUnderTheHold() async throws {
+    let writer = try await fixture()
+    let provider = FakeClassificationProvider()
+    let engine = makeBackgroundEngine(provider, clock: ClassificationSleepRecorder())
+
+    await engine.runBackgroundDrain(writer: writer)
+
+    for id in 1001...1002 { #expect(try await writer.fetchEntrySnapshot(feedbinEntryID: id)?.primaryCategory == "tech") }
+    #expect(engine.currentClassificationTaskID == nil)
+    engine.startContinuousClassification(writer: writer)
+    #expect(!engine.isContinuousLoopActive)
+  }
+
+  /// A per-entry failure and a skippable failure keep their articles pending:
+  /// no fallback, no skip, and no strike.
+  @Test
+  func backgroundDrainKeepsFailedArticlesPending() async throws {
+    let writer = try await fixture(titles: ["Declined", "Slow", "Fine"])
+    let provider = FakeClassificationProvider()
+    await provider.configureFailure(FakeClassificationFailure(batchAbort: nil), forTitle: "Declined")
+    await provider.configureFailure(VercelClassificationError.network(.timedOut), forTitle: "Slow")
+    let engine = makeBackgroundEngine(provider, clock: ClassificationSleepRecorder())
+
+    await engine.runBackgroundDrain(writer: writer)
+
+    #expect(await provider.callCount == 3)
+    try await expectPending(writer, ids: 1001...1002)
+    #expect(try await writer.fetchEntrySnapshot(feedbinEntryID: 1003)?.primaryCategory == "tech")
+    #expect(engine.currentEntryFailures == TransientEntryFailures())
+  }
+
+  @Test
+  func cancelledBackgroundDrainKeepsArticlesPending() async throws {
+    let writer = try await fixture(titles: ["Slow", "Held"])
+    let provider = FakeClassificationProvider()
+    await provider.configureFailure(VercelClassificationError.network(.timedOut), forTitle: "Slow")
+    await provider.configureHold(true)
+    let engine = makeBackgroundEngine(provider, clock: ClassificationSleepRecorder())
+    let run = Task { await engine.runBackgroundDrain(writer: writer) }
+    await provider.waitForCalls(2)
+
+    run.cancel()
+    await run.value
+    await provider.configureHold(false)
+
+    #expect(engine.currentClassificationTaskID == nil)
+    #expect(engine.currentEntryFailures == TransientEntryFailures())
+    try await expectPending(writer, ids: 1001...1002)
+  }
+
+  /// An activation would end the wait of an unavailable Apple Foundation
+  /// Models, so the background stop shows no banner and keeps no wait.
+  @Test
+  func selfHealingBackgroundStopShowsNoBannerAndKeepsNoWait() async throws {
+    let writer = try await fixture()
+    let provider = FakeClassificationProvider()
+    await provider.configureAvailability(false)
+    let clock = ClassificationSleepRecorder()
+    let engine = makeBackgroundEngine(provider, clock: clock)
+
+    await engine.runBackgroundDrain(writer: writer)
+    #expect(engine.lastAbort == nil)
+    try await expectPending(writer, ids: 1001...1002)
+
+    await provider.configureAvailability(true)
+    engine.resumeInForeground(writer: writer)
+    await clock.waitForDelays(1)
+    #expect(await clock.delays == [.seconds(2)])
+    for id in 1001...1002 { #expect(try await writer.fetchEntrySnapshot(feedbinEntryID: id)?.primaryCategory == "tech") }
+    engine.stopContinuousClassification()
+  }
+
+  /// A blocked stop shows its banner and keeps its wait: the next background
+  /// drain starts nothing.
+  @Test
+  func blockedBackgroundStopKeepsItsWait() async throws {
+    let writer = try await fixture()
+    let provider = FakeClassificationProvider()
+    await provider.configureValidation(.needsKey)
+    let engine = makeBackgroundEngine(provider, clock: ClassificationSleepRecorder())
+
+    await engine.runBackgroundDrain(writer: writer)
+    #expect(engine.lastAbort == .needsKey)
+    await provider.configureValidation(nil)
+    await engine.runBackgroundDrain(writer: writer)
+
+    #expect(engine.currentClassificationTaskID == nil)
+    #expect(await provider.callCount == 0)
+    try await expectPending(writer, ids: 1001...1002)
+  }
+
+  /// An activation during the drain keeps it, and the loop starts after it.
+  @Test
+  func activationAdoptsTheBackgroundDrain() async throws {
+    let writer = try await fixture()
+    let provider = FakeClassificationProvider()
+    await provider.configureHold(true)
+    let clock = ClassificationSleepRecorder()
+    let engine = makeBackgroundEngine(provider, clock: clock)
+    let run = Task { await engine.runBackgroundDrain(writer: writer) }
+    await provider.waitForCalls(1)
+    let drainID = engine.currentClassificationTaskID
+
+    engine.resumeInForeground(writer: writer)
+    #expect(engine.currentClassificationTaskID == drainID)
+    await provider.configureHold(false)
+    await run.value
+    await clock.waitForDelays(1)
+
+    #expect(await provider.callCount == 2)
+    #expect(engine.isContinuousLoopActive)
+    #expect(engine.currentClassificationTaskID != drainID)
+    for id in 1001...1002 { #expect(try await writer.fetchEntrySnapshot(feedbinEntryID: id)?.primaryCategory == "tech") }
+    engine.stopContinuousClassification()
+  }
+
+  /// The background step of a scene keeps the drain that a background run
+  /// owns. A plain background stop cancels it.
+  @Test
+  func backgroundStepKeepsOnlyARequestedDrain() async throws {
+    let writer = try await fixture()
+    let provider = FakeClassificationProvider()
+    await provider.configureHold(true)
+    let engine = makeBackgroundEngine(provider, clock: ClassificationSleepRecorder())
+    let run = Task { await engine.runBackgroundDrain(writer: writer) }
+    await provider.waitForCalls(1)
+    let drainID = engine.currentClassificationTaskID
+
+    engine.suspendInBackground(keepingBackgroundDrain: true)
+    #expect(engine.currentClassificationTaskID == drainID)
+    engine.suspendInBackground()
+    await run.value
+    await provider.configureHold(false)
+
+    #expect(engine.currentClassificationTaskID == nil)
+    try await expectPending(writer, ids: 1001...1002)
+  }
+
   // MARK: - No provider fallback
 
   /// Apple Foundation Models is selected and unavailable, and a Vercel key is

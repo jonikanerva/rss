@@ -1,4 +1,5 @@
 import Foundation
+import FoundationModels
 import Testing
 
 @testable import Feeder
@@ -49,6 +50,37 @@ struct TransientEntrySkipTests {
   }
 
   // MARK: - Runner
+
+  /// The model reports no support for the language of the articles. A
+  /// background drain gives neither article the fallback.
+  @Test
+  func backgroundDrainKeepsAStruckArticleAndAnUnsupportedLanguagePending() async throws {
+    let writer = try await makeWriter()
+    let ids = try await persist(writer, ["Struck", "English"], firstID: 1001)
+    let generated = CommitSignalCounter()
+    let provider = AppleFMClassificationProvider(
+      availability: { .available }, languageCodes: { ["fi"] },
+      measureInstructions: { _ in .init(tokenCount: 1, contextSize: 4096) },
+      generate: { _, _, _, _ in
+        await generated.increment()
+        return .generative(category: "tech", confidence: 1)
+      })
+    var failures = TransientEntryFailures()
+    for _ in 1...3 { failures.record(failedIDs: [ids[0]], anotherEntrySucceeded: true) }
+    try #require(failures.requiresFallback(ids[0]))
+    var runner = makeRunner(writer, provider: provider)
+    runner.isBackgroundDrain = true
+
+    let outcome = await runner.runOneBatch(cutoffDate: .distantPast, failures: &failures)
+
+    guard case .completed(0) = outcome else {
+      Issue.record("Expected a drain with no committed result, got \(outcome)")
+      return
+    }
+    for id in ids { try await expectPending(writer, id: id) }
+    #expect(await generated.count == 0)
+    #expect(failures.strikes(for: ids[0]) == 3)
+  }
 
   @Test
   func stuckArticleIsSkippedAndTheDrainContinues() async throws {
