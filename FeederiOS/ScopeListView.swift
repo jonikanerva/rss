@@ -215,7 +215,7 @@ struct ScopeListView: View {
     .listStyle(.insetGrouped)
     .navigationLinkIndicatorVisibility(.hidden)
     .navigationTitle("Feeder")
-    .refreshable { await session.refreshReadState() }
+    .refreshable { await session.requestSync().value }
     .toolbar {
       ToolbarItem(placement: .primaryAction) {
         Button("Settings", systemImage: "gearshape", action: onShowSettings)

@@ -186,7 +186,7 @@ struct SyncFailureSection: View {
 
   var body: some View {
     if case .failed(let error) = SyncStatusDisplay.of(syncEngine) {
-      SyncFailureRows(error: error, onTryAgain: session.requestSync, onSignInAgain: onSignInAgain)
+      SyncFailureRows(error: error, onTryAgain: { session.requestSync() }, onSignInAgain: onSignInAgain)
     }
   }
 }

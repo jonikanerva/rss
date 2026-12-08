@@ -62,7 +62,7 @@ final class ForegroundSession {
   private let backgroundRefreshSchedule: BackgroundRefreshSchedule
   @ObservationIgnored
   private var scenePhase: ScenePhase?
-  /// The sync of Try Again or of a new sign-in.
+  /// The task of pull to refresh, Try Again, or a new sign-in (`requestSync()`).
   @ObservationIgnored
   private var userSync: Task<Void, Never>?
   @ObservationIgnored
@@ -151,33 +151,35 @@ final class ForegroundSession {
 
   // MARK: - User actions
 
-  /// Try Again and a new sign-in start one sync. A second request while that
-  /// sync runs does nothing.
-  func requestSync() {
-    guard userSync == nil else { return }
+  /// Pull to refresh, Try Again, and a new sign-in ask for one sync, which
+  /// also pushes and pulls the read state. A request while a sync runs joins
+  /// it: the sync of an earlier request, else the periodic sync or the
+  /// adopted sync of a background run. The returned task ends with the sync
+  /// that serves the request.
+  @discardableResult
+  func requestSync() -> Task<Void, Never> {
+    if let running = userSync ?? syncEngine.runningSync { return running }
     let id = UUID()
-    userSyncID = id
-    userSync = Task {
-      await syncEngine.sync()
+    let sync = Task {
+      // Another task owner, such as a periodic tick, can claim the engine
+      // before this task starts.
+      if let running = syncEngine.runningSync {
+        await running.value
+      } else {
+        await syncEngine.sync()
+      }
       if userSyncID == id {
         userSync = nil
         userSyncID = nil
       }
     }
+    userSync = sync
+    userSyncID = id
+    return sync
   }
 
-  /// Pull to refresh runs the read-state routine and returns when it ends. It
-  /// returns at once when the engine runs no routine, for example during a
-  /// sync, which pushes and pulls the read state itself.
-  func refreshReadState() async {
-    await startReadStateRoutine()?.value
-  }
-
-  @discardableResult
-  private func startReadStateRoutine() -> Task<Void, Never>? {
-    let routine = syncEngine.refreshReadState()
-    if let routine { readStateRoutine = routine }
-    return routine
+  private func startReadStateRoutine() {
+    if let routine = syncEngine.refreshReadState() { readStateRoutine = routine }
   }
 
   // MARK: - Background refresh
@@ -251,6 +253,10 @@ final class ForegroundSession {
 
     /// Returns when the newest submit or cancel has ended. For tests only.
     func waitForScheduleChanges() async { await scheduleChange?.value }
+
+    /// Returns when the newest read-state routine of this session has ended.
+    /// For tests only.
+    func waitForReadStateRoutine() async { await readStateRoutine?.value }
   #endif
 }
 

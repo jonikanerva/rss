@@ -1102,6 +1102,11 @@ final class SyncEngine {
   /// True from `startPeriodicSync(interval:)` until `stopPeriodicSync()`.
   var isPeriodicSyncActive: Bool { periodicSyncTask != nil }
 
+  /// The body of the running `sync()` or `syncInBackgroundRun()`, for a
+  /// caller that waits for it instead of starting a sync. A cancel of the
+  /// waiting caller does not stop it.
+  var runningSync: Task<Void, Never>? { syncRun }
+
   /// Start periodic background sync using structured concurrency.
   /// Without a client, for example in `.awaitingStart`, it does nothing, so
   /// `isPeriodicSyncActive` stays false. With `adoptingBackgroundSync`, the

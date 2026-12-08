@@ -734,6 +734,35 @@ struct BackgroundRefreshTests {
     app.session.sceneChanged(to: .background)
   }
 
+  /// The pull gets the task of the adopted sync, and it returns while the
+  /// article of the loop waits in the provider: it waits for the sync and not
+  /// for the classification.
+  @Test("Pull to refresh during the adopted sync of a run joins it and does not wait for the classification")
+  func pullJoinsTheAdoptedSyncOfARun() async throws {
+    let app = try await makeApp()
+    try await app.seedPendingEntries()
+    await app.provider.configureHold(true)
+    let pagesGate = AsyncGate()
+    defer { pagesGate.open() }
+    await app.client.holdEntryPages(until: pagesGate)
+
+    let run = BoundedTask { await app.refresh.run() }
+    try await waitUntil("the page fetch starts") { await app.client.fetchEntryPagesCallCount == 1 }
+    app.session.sceneChanged(to: .active)
+    try await waitUntil("the loop sends an article") { await app.provider.callCount == 1 }
+    let pulled = app.session.requestSync()
+    #expect(pulled == app.engine.runningSync)
+    pagesGate.open()
+    try #require(try await BoundedTask { await pulled.value }.value("the pull ends") != nil)
+
+    #expect(app.engine.lastSyncDate != nil)
+    #expect(await app.provider.callCount == 1)
+    #expect(await app.client.fetchSubscriptionsCallCount == 1)
+    #expect(try await run.value("the refresh ends") == .workEnded)
+    await app.provider.configureHold(false)
+    app.session.sceneChanged(to: .background)
+  }
+
   enum SceneSync: CaseIterable, Sendable {
     /// The scene is active and synced before the run starts.
     case activeBeforeTheRun
