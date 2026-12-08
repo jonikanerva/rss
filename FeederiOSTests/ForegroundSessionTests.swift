@@ -14,7 +14,7 @@ private final class RecordingPeriodicSync {
   var control: PeriodicSyncControl {
     PeriodicSyncControl(
       isActive: { self.isActive },
-      start: {
+      start: { _ in
         self.isActive = true
         self.startCount += 1
       },
@@ -246,11 +246,7 @@ struct ForegroundSessionTests {
   ) -> ForegroundSession {
     ForegroundSession(
       syncEngine: engine, classificationEngine: classification, periodicSync: periodicSync.control,
-      backgroundRefreshSchedule: BackgroundRefreshSchedule(
-        submit: {
-          submits.mark()
-          return Task {}
-        }, cancel: { Task {} }))
+      backgroundRefreshSchedule: BackgroundRefreshSchedule(submit: { submits.mark() }, cancel: {}))
   }
 
   /// The classification engine starts with the setup hold, as at a production
@@ -295,6 +291,7 @@ struct ForegroundSessionTests {
     #expect(session.sessionStartCount == 0)
     #expect(classification.currentClassificationTaskID == nil)
     session.sceneChanged(to: .background)
+    await session.waitForScheduleChanges()
     #expect(submits.marks == 0)
     session.sceneChanged(to: .active)
     #expect(flow.step == .categories)
@@ -313,6 +310,7 @@ struct ForegroundSessionTests {
     #expect(session.sessionStartCount == 1)
     #expect(classification.currentClassificationTaskID != nil)
     session.sceneChanged(to: .background)
+    await session.waitForScheduleChanges()
     #expect(submits.marks == 1)
   }
 
@@ -342,6 +340,7 @@ struct ForegroundSessionTests {
     #expect(periodicSync.startCount == 0)
     #expect(session.sessionStartCount == 0)
     #expect(classification.currentClassificationTaskID == nil)
+    await session.waitForScheduleChanges()
     #expect(submits.marks == 0)
     #expect(await client.unreadIDsCallCount == 0)
   }

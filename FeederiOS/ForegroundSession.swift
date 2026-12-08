@@ -25,12 +25,11 @@ nonisolated func foregroundSyncAction(
   }
 }
 
-/// The periodic sync of `SyncEngine` behind a seam. Each start clears
-/// credential residue from the shared URL cache, so a test passes its own
-/// control and never reaches that cache.
+/// The periodic sync of `SyncEngine` behind a seam. `start` takes whether
+/// the periodic sync adopts the sync of a running background run.
 struct PeriodicSyncControl {
   let isActive: @MainActor () -> Bool
-  let start: @MainActor () -> Void
+  let start: @MainActor (_ adoptingBackgroundSync: Bool) -> Void
   let stop: @MainActor () -> Void
 
   /// Each start reads the interval of the Sync Schedule setting, so a new
@@ -38,16 +37,13 @@ struct PeriodicSyncControl {
   static func live(_ syncEngine: SyncEngine) -> PeriodicSyncControl {
     PeriodicSyncControl(
       isActive: { syncEngine.isPeriodicSyncActive },
-      start: { syncEngine.startPeriodicSync(interval: SyncSchedule.interval()) },
+      start: { syncEngine.startPeriodicSync(interval: SyncSchedule.interval(), adoptingBackgroundSync: $0) },
       stop: { syncEngine.stopPeriodicSync() })
   }
 }
 
-/// Owns the Feedbin work and the classification of the iPhone scene
-/// (`STACK.md § 9`): the periodic sync, a sync that the user starts, the
-/// read-state routine, the classification loop, and the sync and drain of a
-/// background run. The scene work stops when the app goes to the background.
-/// An inactive scene keeps it.
+/// Owns the Feedbin work and the classification of the iPhone scene and of
+/// its background runs (`STACK.md § 9`).
 @MainActor
 @Observable
 final class ForegroundSession {
@@ -75,6 +71,10 @@ final class ForegroundSession {
   private var readStateRoutine: Task<Void, Never>?
   @ObservationIgnored
   private var backgroundWork = BackgroundWork.idle
+  /// The newest submit or cancel of the background refresh request. Each one
+  /// starts after the one before it ends, so the scheduler gets them in order.
+  @ObservationIgnored
+  private var scheduleChange: Task<Void, Never>?
 
   init(
     syncEngine: SyncEngine, classificationEngine: ClassificationEngine, periodicSync: PeriodicSyncControl? = nil,
@@ -123,7 +123,7 @@ final class ForegroundSession {
       isPeriodicSyncActive: periodicSync.isActive())
     switch action {
     case .start:
-      periodicSync.start()
+      periodicSync.start(backgroundWork.task != nil)
       sessionStartCount += 1
     case .stop:
       periodicSync.stop()
@@ -134,8 +134,7 @@ final class ForegroundSession {
 
   /// iOS suspends the app soon after this step. The read and unread intents
   /// are already queued, so the next activation or background refresh pushes
-  /// them. The work of a background run continues while that run waits for
-  /// it.
+  /// them.
   private func enterBackground() {
     userSync?.cancel()
     userSync = nil
@@ -182,23 +181,33 @@ final class ForegroundSession {
 
   // MARK: - Background refresh
 
-  /// Replaces the pending background refresh request. The submit runs in the
-  /// returned task, so the caller decides whether to wait for it.
+  /// Replaces the pending background refresh request. The returned task ends
+  /// when the scheduler has the request.
   @discardableResult
   func scheduleBackgroundRefresh() -> Task<Void, Never> {
-    backgroundRefreshSchedule.submit()
+    changeSchedule(backgroundRefreshSchedule.submit)
   }
 
   /// Removes the pending background refresh request.
+  @discardableResult
   func cancelBackgroundRefresh() -> Task<Void, Never> {
-    backgroundRefreshSchedule.cancel()
+    changeSchedule(backgroundRefreshSchedule.cancel)
+  }
+
+  private func changeSchedule(_ change: @escaping @MainActor @Sendable () async -> Void) -> Task<Void, Never> {
+    let previous = scheduleChange
+    let next = Task {
+      await previous?.value
+      await change()
+    }
+    scheduleChange = next
+    return next
   }
 
   /// The sync, and then the classification drain, of a background run. A
-  /// second run joins the work that runs. An activation keeps the work, so it
-  /// starts no second sync or drain. An expiration cancels the work only when
-  /// no other run waits and the scene is in the background or has no phase,
-  /// and returns at once.
+  /// second run joins the running work. An expiration cancels the work only
+  /// when no other run waits and no scene is active or inactive, and returns
+  /// at once.
   func runBackgroundWork() async -> BackgroundRefreshOutcome {
     // A launch in the background can have no scene phase, so nothing set the
     // hold that keeps the classification loop stopped.
@@ -234,6 +243,9 @@ final class ForegroundSession {
   #if DEBUG
     /// The background runs that wait for the work. For tests only.
     var waitingBackgroundRuns: Int { backgroundWork.waitingRuns }
+
+    /// Returns when the newest submit or cancel has ended. For tests only.
+    func waitForScheduleChanges() async { await scheduleChange?.value }
   #endif
 }
 

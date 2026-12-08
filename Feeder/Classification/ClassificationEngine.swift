@@ -82,9 +82,8 @@ final class ClassificationEngine {
   private var classificationTask: Task<ClassificationBatchOutcome, Never>?
   private var classificationTaskID: UUID?
   private var isContinuousModeActive = false
-  /// While any hold is set, no entry point starts a task. Only the
-  /// background drain of an iPhone background run starts under the
-  /// background hold alone.
+  /// While any hold is set, no entry point starts a task, except
+  /// `runBackgroundDrain(writer:)` under the background hold alone.
   private var holds: Set<ClassificationHold>
   /// The end of the current wait of the continuous loop. A past instant means
   /// that no wait runs. Each new task clears it.
@@ -96,8 +95,6 @@ final class ClassificationEngine {
   /// progress can start late, so `isClassifying` alone does not show the run.
   @ObservationIgnored
   private var oneShotTaskID: UUID?
-  /// The drain of an iPhone background run (`STACK.md § 9`), from its start
-  /// until its end.
   @ObservationIgnored
   private var backgroundDrain: BackgroundDrain?
   /// Every reset must also replace the task: the task-ID guard in the reporter
@@ -235,9 +232,7 @@ final class ClassificationEngine {
   }
 
   /// One drain for an iPhone background run (`STACK.md § 9`). A second call
-  /// joins the drain that runs. Only the background hold may be set. Nothing
-  /// starts while the loop runs, or while the loop wait of an earlier stop
-  /// runs. Cancelling the caller cancels the drain.
+  /// joins the running drain. Cancelling the caller cancels the drain.
   func runBackgroundDrain(writer: DataWriter) async {
     guard let run = backgroundDrain ?? startBackgroundDrain(writer: writer) else { return }
     await withTaskCancellationHandler {
@@ -513,9 +508,8 @@ nonisolated struct ClassificationRunner: Sendable {
   var reportCommittedResults: @Sendable () async -> Void = {}
   /// Reports each wait of the loop before it starts.
   var reportLoopWait: @Sendable (Duration) async -> Void = { _ in }
-  /// A background drain (`STACK.md § 9`) keeps a failed article pending: no
-  /// fallback, no skip, and no strike. Only the content check of
-  /// `shouldSkipClassification` assigns the fallback.
+  /// A background drain gives an article that it cannot send, or whose
+  /// request fails, no fallback, no skip, and no strike.
   var isBackgroundDrain = false
 
   /// `initialWait` delays the first batch: the rest of a wait that a stop
@@ -577,7 +571,6 @@ nonisolated struct ClassificationRunner: Sendable {
     cutoffDate: Date, chunkSize: Int = 50, providerOverride: (any ClassificationProvider)? = nil,
     failures: inout TransientEntryFailures
   ) async -> ClassificationBatchOutcome {
-    guard !Task.isCancelled else { return .cancelled }
     guard let categories = try? await writer.fetchCategoryDefinitions(), !categories.isEmpty else {
       return .completed(0)
     }
@@ -587,6 +580,8 @@ nonisolated struct ClassificationRunner: Sendable {
       if !Task.isCancelled { await reportProgress(.outcome(nil)) }
       return .completed(0)
     }
+    // A cloud provider reads its key from the Keychain when it is built.
+    guard !Task.isCancelled else { return .cancelled }
     let provider = providerOverride ?? providerFactory()
     do {
       try await provider.validate(categories: categories)
@@ -735,7 +730,7 @@ nonisolated struct ClassificationRunner: Sendable {
 
   private func logBatchAbort(_ error: any Error, provider: String, completed: Int) {
     Self.logger.error(
-      "Classification provider '\(provider)' aborted the batch after \(completed) entries: \(String(describing: error), privacy: .private)"
+      "Classification provider '\(provider, privacy: .public)' aborted the batch after \(completed, privacy: .public) entries: \(String(describing: error), privacy: .private)"
     )
   }
 

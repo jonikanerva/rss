@@ -775,6 +775,62 @@ struct SyncEngineTests {
     #expect(try await isRead(2, in: writer) == false)
   }
 
+  /// A routine that is cancelled during its push sends no pull. A routine that
+  /// is cancelled while it waits for that routine sends no push and no pull.
+  @Test
+  func cancelledRoutineStartsNoLaterRequest() async throws {
+    let client = FakeFeedbinClient()
+    await client.setUnreadIDsResponse([])
+    let gate = AsyncGate()
+    defer { gate.open() }
+    await client.holdDeleteUnreadEntries(until: gate)
+    let (engine, writer) = try await makeEngine(with: client)
+    try await seedUnreadEntries([1, 2], in: writer)
+    engine.queueReadIDs([1])
+    let cancelled = try #require(engine.refreshReadState())
+    try await waitUntil("the push reaches the client") { await client.deleteUnreadEntriesCallLog.count == 1 }
+    cancelled.cancel()
+    engine.queueReadIDs([2])
+    let waiting = try #require(engine.refreshReadState())
+    try await waitUntil("the new routine waits for the cancelled routine") {
+      await MainActor.run { engine.routinesWaitingForCancelledRoutine == 1 }
+    }
+
+    waiting.cancel()
+    gate.open()
+    _ = try await BoundedTask { await waiting.value }.value("the waiting routine ends")
+
+    #expect(await client.deleteUnreadEntriesCallLog == [[1]])
+    #expect(await client.unreadIDsCallCount == 0)
+    #expect(queuedReadIDs == [2])
+  }
+
+  /// A sync that is cancelled while it waits for the read-state routine sends
+  /// no request.
+  @Test
+  func syncCancelledWhileItWaitsForTheRoutineSendsNoRequest() async throws {
+    let client = FakeFeedbinClient()
+    await client.setUnreadIDsResponse([])
+    let gate = AsyncGate()
+    defer { gate.open() }
+    await client.holdUnreadIDs(until: gate)
+    let (engine, _) = try await makeEngine(with: client)
+    let routine = try #require(engine.refreshReadState())
+    try await waitUntil("the pull reaches the client") { await client.unreadIDsCallCount == 1 }
+    let sync = Task { await engine.sync() }
+    try await waitUntil("the sync waits for the routine") { await MainActor.run { engine.isSyncing } }
+
+    sync.cancel()
+    gate.open()
+    await routine.value
+    _ = try await BoundedTask { await sync.value }.value("the sync ends")
+
+    #expect(await client.fetchSubscriptionsCallCount == 0)
+    #expect(await client.unreadIDsCallCount == 1)
+    #expect(engine.lastError == nil)
+    #expect(!engine.isSyncing)
+  }
+
   /// The headless launch has no signed-in account and an inert client that
   /// pulls an empty unread list. The routine does not start, so the seeded
   /// entries stay unread.

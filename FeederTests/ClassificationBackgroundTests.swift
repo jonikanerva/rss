@@ -279,18 +279,32 @@ struct ClassificationBackgroundTests {
     try await expectPending(writer, ids: 1001...1002)
   }
 
-  /// An activation would end the wait of an unavailable Apple Foundation
-  /// Models, so the background stop shows no banner and keeps no wait.
-  @Test
-  func selfHealingBackgroundStopShowsNoBannerAndKeepsNoWait() async throws {
+  enum SelfHealingStop: CaseIterable, Sendable {
+    case unavailable, rateLimited
+
+    func configure(_ provider: FakeClassificationProvider) async {
+      switch self {
+      case .unavailable: await provider.configureAvailability(false)
+      case .rateLimited: await provider.configureErrors(FakeClassificationFailure(batchAbort: .rateLimited), count: 1)
+      }
+    }
+  }
+
+  /// An activation would end the wait of an unavailable or rate-limited Apple
+  /// Foundation Models, so the background stop shows no banner and keeps no
+  /// wait. The articles stay pending with no strike.
+  @Test(arguments: SelfHealingStop.allCases)
+  func selfHealingBackgroundStopShowsNoBannerAndKeepsNoWait(_ stop: SelfHealingStop) async throws {
+    try #require(ClassificationProviderKind.current == .appleFM)
     let writer = try await fixture()
     let provider = FakeClassificationProvider()
-    await provider.configureAvailability(false)
+    await stop.configure(provider)
     let clock = ClassificationSleepRecorder()
     let engine = makeBackgroundEngine(provider, clock: clock)
 
     await engine.runBackgroundDrain(writer: writer)
     #expect(engine.lastAbort == nil)
+    #expect(engine.currentEntryFailures == TransientEntryFailures())
     try await expectPending(writer, ids: 1001...1002)
 
     await provider.configureAvailability(true)

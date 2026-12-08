@@ -7,12 +7,12 @@ nonisolated private let logger = Logger(subsystem: "com.calmdonut.feeder", categ
 /// Submits and cancels the request for the next background refresh. A test
 /// and a headless launch pass `.none`, so they never reach `BGTaskScheduler`.
 struct BackgroundRefreshSchedule {
-  /// Starts one submit and returns its task at once.
-  let submit: @MainActor () -> Task<Void, Never>
-  /// Starts one cancel of the pending request and returns its task at once.
-  let cancel: @MainActor () -> Task<Void, Never>
+  /// Returns when the scheduler has the request.
+  let submit: @MainActor @Sendable () async -> Void
+  /// Returns when the scheduler has no pending request.
+  let cancel: @MainActor @Sendable () async -> Void
 
-  static let none = BackgroundRefreshSchedule(submit: { Task {} }, cancel: { Task {} })
+  static let none = BackgroundRefreshSchedule(submit: {}, cancel: {})
 
   /// A new request replaces the pending one. The SDK forbids the submit on
   /// the main thread, so `submitRequest` must stay `@concurrent`.
@@ -20,7 +20,7 @@ struct BackgroundRefreshSchedule {
     submitRequest: @escaping @concurrent @Sendable () async -> Void = submitToScheduler,
     cancelRequest: @escaping @concurrent @Sendable () async -> Void = cancelInScheduler
   ) -> BackgroundRefreshSchedule {
-    BackgroundRefreshSchedule(submit: { Task { await submitRequest() } }, cancel: { Task { await cancelRequest() } })
+    BackgroundRefreshSchedule(submit: { await submitRequest() }, cancel: { await cancelRequest() })
   }
 
   /// No earliest start: iOS alone decides when the task runs.
@@ -61,9 +61,8 @@ enum BackgroundRefreshOutcome: Equatable {
   case expired
 }
 
-/// The app refresh task of the iPhone (`STACK.md § 9`): one sync, and then
-/// one classification drain. SwiftUI registers the task, completes it when
-/// `run()` returns, and cancels `run()` when the time expires.
+/// The app refresh task of the iPhone (`STACK.md § 9`). SwiftUI completes
+/// the task when `run()` returns and cancels `run()` when the time expires.
 @MainActor
 final class BackgroundRefresh {
   /// Must match `BGTaskSchedulerPermittedIdentifiers` in `FeederiOS/Info.plist`.
@@ -79,38 +78,29 @@ final class BackgroundRefresh {
     self.session = session
   }
 
-  /// The submit of the next request starts first, so a long step or an
-  /// expiration does not lose it. A run that finds no signed-in account then
-  /// cancels the request, as the background step of the scene submits none.
-  /// While the device has not been unlocked since the restart, the submit is
-  /// the only step.
   func run() async -> BackgroundRefreshOutcome {
-    let submit = session.scheduleBackgroundRefresh()
-    let outcome: BackgroundRefreshOutcome
-    if let stop = await stopBeforeWork() {
-      outcome = stop
-    } else {
-      outcome = await session.runBackgroundWork()
-    }
-    // iOS can suspend the app when `run()` returns, so wait for the submit.
-    let isSubmitted = await submit.valueUnlessCancelled() != nil
-    if outcome == .notSignedIn, isSubmitted {
-      _ = await session.cancelBackgroundRefresh().valueUnlessCancelled()
-    }
+    let outcome = await runSteps()
     logger.notice("Background refresh: \(String(describing: outcome), privacy: .public)")
     return outcome
   }
 
-  /// Nil when the store is ready and the account is signed in.
-  private func stopBeforeWork() async -> BackgroundRefreshOutcome? {
+  /// iOS can suspend the app at any step after an expiration, so the next
+  /// request reaches the scheduler before the first step that can wait long.
+  private func runSteps() async -> BackgroundRefreshOutcome {
+    await session.scheduleBackgroundRefresh().value
+    guard !Task.isCancelled else { return .expired }
     guard launch.openStoreIfAvailable() else { return .protectedDataUnavailable }
     // The scene shares the bootstrap, so an expiration ends only this wait.
     let bootstrap = Task { await launch.bootstrap() != nil }
     guard let isReady = await bootstrap.valueUnlessCancelled() else { return .expired }
     guard isReady else { return .storeUnavailable }
-    // An expiration does not end the Keychain read (`STACK.md § 9`).
     await syncEngine.loadAccountAtLaunch()
-    return syncEngine.account.isSignedIn ? nil : .notSignedIn
+    guard syncEngine.account.isSignedIn else {
+      // The background step of the scene submits no request for this account.
+      await session.cancelBackgroundRefresh().value
+      return .notSignedIn
+    }
+    return await session.runBackgroundWork()
   }
 }
 

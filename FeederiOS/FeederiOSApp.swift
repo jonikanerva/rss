@@ -2,8 +2,7 @@ import SwiftData
 import SwiftUI
 
 /// The iPhone app. It opens its own store, signs in to Feedbin on this device,
-/// syncs and classifies in the foreground and in the background refresh task,
-/// and shows the articles.
+/// syncs and classifies, and shows the articles (`STACK.md § 9`).
 @main
 struct FeederiOSApp: App {
   let storeConfiguration: ModelConfiguration

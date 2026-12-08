@@ -8,26 +8,25 @@ import Testing
 @testable import Feeder
 
 /// Counts the submits and cancels of the background refresh request, so no
-/// test reaches `BGTaskScheduler`. A count changes in the step that starts the
-/// call.
+/// test reaches `BGTaskScheduler`.
 @MainActor
 private final class RecordingSchedule {
+  /// Each submit that started, also a submit that the gate holds.
+  private(set) var submitStarts = 0
+  /// Each submit that the scheduler has.
   private(set) var submitCount = 0
   private(set) var cancelCount = 0
-  /// Holds each submit task until the test opens the gate.
+  /// Holds each submit until the test opens the gate.
   var gate: AsyncGate?
 
   var schedule: BackgroundRefreshSchedule {
     BackgroundRefreshSchedule(
       submit: {
+        self.submitStarts += 1
+        await self.gate?.wait()
         self.submitCount += 1
-        let gate = self.gate
-        return Task { await gate?.wait() }
       },
-      cancel: {
-        self.cancelCount += 1
-        return Task {}
-      })
+      cancel: { self.cancelCount += 1 })
   }
 }
 
@@ -57,24 +56,6 @@ private final class DeviceLock {
 
   var probe: ProtectedDataProbe {
     ProtectedDataProbe { self.isProtectedDataAvailable }
-  }
-}
-
-/// Records the periodic-sync starts of a session, so no test starts the real
-/// periodic sync.
-@MainActor
-private final class PeriodicSyncStarts {
-  private(set) var isActive = false
-  private(set) var startCount = 0
-
-  var control: PeriodicSyncControl {
-    PeriodicSyncControl(
-      isActive: { self.isActive },
-      start: {
-        self.isActive = true
-        self.startCount += 1
-      },
-      stop: { self.isActive = false })
   }
 }
 
@@ -186,16 +167,17 @@ struct BackgroundRefreshTests {
   private static let credentials = FeedbinCredentials(username: "reader@example.com", password: "secret")
   nonisolated private static let timeout = VercelClassificationError.network(.timedOut)
 
-  /// One app: the engines, the session, and the launch over one in-memory
-  /// writer. The engine starts in `.checking`, as at a launch. Every wait of
-  /// the classification loop blocks until the test ends.
+  /// One app: the engines, the session with the live periodic sync, and the
+  /// launch over one in-memory writer. The engine starts in `.checking`, as at
+  /// a launch. Every wait of the classification loop blocks until the test
+  /// ends. A test that starts the periodic sync stops it with the background
+  /// step.
   @MainActor
   private struct Harness {
     let client = FakeFeedbinClient()
     let credentialStore: RecordingFeedbinCredentialStore
     let lock: DeviceLock
     let schedule = RecordingSchedule()
-    let periodicSync = PeriodicSyncStarts()
     let provider = FakeClassificationProvider()
     let classificationClock = ClassificationSleepRecorder()
     let writer: DataWriter
@@ -217,14 +199,13 @@ struct BackgroundRefreshTests {
       let timer = ManualSleep()
       let engine = SyncEngine(
         defaults: defaults, credentialStore: credentialStore, makeClient: { _ in client },
-        sleep: { try await timer.sleep($0) })
+        sleep: { try await timer.sleep($0) }, removeCredentialResidue: {})
       self.engine = engine
       let clock = classificationClock
       let provider = provider
       classification = ClassificationEngine(providerFactoryOverride: { provider }, sleep: { try await clock.sleep($0) })
       session = ForegroundSession(
-        syncEngine: engine, classificationEngine: classification, periodicSync: periodicSync.control,
-        backgroundRefreshSchedule: schedule.schedule)
+        syncEngine: engine, classificationEngine: classification, backgroundRefreshSchedule: schedule.schedule)
       launch = StoreLaunch(
         configuration: AppLaunch.makeStoreConfiguration(isStoredInMemoryOnly: true),
         protectedData: lock.probe,
@@ -275,7 +256,7 @@ struct BackgroundRefreshTests {
       #expect(await client.fetchSubscriptionsCallCount == 0)
       #expect(await client.unreadIDsCallCount == 0)
       #expect(await client.deleteUnreadEntriesCallLog.isEmpty)
-      #expect(periodicSync.startCount == 0)
+      #expect(!engine.isPeriodicSyncActive)
       #expect(classification.currentClassificationTaskID == nil)
       #expect(await provider.callCount == 0)
     }
@@ -358,13 +339,15 @@ struct BackgroundRefreshTests {
     try await app.expectPending(1...2)
   }
 
-  /// The submit starts before the Keychain read, so an expiration during the
-  /// read does not lose the next request.
-  @Test("An expiration during the Keychain read keeps the request and sends no Feedbin request")
-  func expirationDuringTheKeychainReadKeepsTheRequest() async throws {
+  /// The scheduler has the request before the Keychain read. After the read,
+  /// a run with no signed-in account still removes the request.
+  @Test(
+    "An expiration during the Keychain read sends no Feedbin request and keeps the request only for a signed-in account",
+    arguments: [true, false])
+  func expirationDuringTheKeychainRead(isSignedIn: Bool) async throws {
     let loadGate = AsyncGate()
-    let app = try await makeApp(loadGate: loadGate)
-    app.engine.queueReadIDs([1])
+    let app = try await makeApp(credentials: .success(isSignedIn ? Self.credentials : nil), loadGate: loadGate)
+    if isSignedIn { app.engine.queueReadIDs([1]) }
 
     let run = BoundedTask { await app.refresh.run() }
     try await waitUntil("the account read starts") { await app.credentialStore.calls == [.load] }
@@ -372,10 +355,30 @@ struct BackgroundRefreshTests {
     run.cancel()
     loadGate.open()
 
-    #expect(try await run.value("the refresh ends") == .expired)
-    #expect(app.schedule.cancelCount == 0)
-    #expect(queuedReadIDs() == [1])
+    #expect(try await run.value("the refresh ends") == (isSignedIn ? .expired : .notSignedIn))
+    #expect(app.schedule.cancelCount == (isSignedIn ? 0 : 1))
+    if isSignedIn { #expect(queuedReadIDs() == [1]) }
     await app.expectNoWork()
+  }
+
+  /// The run waits until the scheduler has the next request before the first
+  /// step that can wait long.
+  @Test("The run submits the next request before it opens the store or reads the Keychain")
+  func submitEndsBeforeTheStoreOpens() async throws {
+    let submitGate = AsyncGate()
+    defer { submitGate.open() }
+    let app = try await makeApp()
+    app.schedule.gate = submitGate
+
+    let run = BoundedTask { await app.refresh.run() }
+    try await waitUntil("the submit starts") { await app.schedule.submitStarts == 1 }
+    #expect(app.launch.storePhase == nil)
+    #expect(await app.credentialStore.calls.isEmpty)
+    submitGate.open()
+
+    #expect(try await run.value("the refresh ends") == .workEnded)
+    #expect(app.schedule.submitCount == 1)
+    #expect(await app.credentialStore.calls == [.load])
   }
 
   /// The bootstrap stays held while the refresh returns, so the refresh does
@@ -395,21 +398,28 @@ struct BackgroundRefreshTests {
     #expect(await app.credentialStore.calls.isEmpty)
   }
 
-  /// The refresh waits for the held submit until the expiration, and then
-  /// returns while the submit is still held.
-  @Test("An expiration during the submit ends the refresh at once")
-  func expirationDuringTheSubmitEndsTheRefresh() async throws {
+  /// The run returns only after the scheduler has the request, so iOS cannot
+  /// suspend the app before it.
+  @Test("An expiration during the submit ends the refresh after the submit, before the store opens")
+  func expirationDuringTheSubmitEndsBeforeTheStoreOpens() async throws {
     let submitGate = AsyncGate()
     defer { submitGate.open() }
-    let app = try await makeApp(isProtectedDataAvailable: false)
+    let app = try await makeApp()
     app.schedule.gate = submitGate
 
-    let run = BoundedTask { await app.refresh.run() }
-    try await waitUntil("the submit starts") { await app.schedule.submitCount == 1 }
-    #expect(!run.isFinished)
+    let run = BoundedTask {
+      let outcome = await app.refresh.run()
+      return (outcome, app.schedule.submitCount)
+    }
+    try await waitUntil("the submit starts") { await app.schedule.submitStarts == 1 }
     run.cancel()
+    submitGate.open()
 
-    #expect(try await run.value("the refresh ends while the submit waits") == .protectedDataUnavailable)
+    let (outcome, submitsAtReturn) = try #require(try await run.value("the refresh ends"))
+    #expect(outcome == .expired)
+    #expect(submitsAtReturn == 1)
+    #expect(app.launch.storePhase == nil)
+    #expect(await app.credentialStore.calls.isEmpty)
   }
 
   /// Feeder sets no cadence of its own: the request has no earliest start.
@@ -420,10 +430,8 @@ struct BackgroundRefreshTests {
       submitRequest: { await calls.recordSubmit(onMainThread: isOnMainThread()) },
       cancelRequest: { await calls.recordCancel(onMainThread: isOnMainThread()) })
 
-    let submit = schedule.submit()
-    _ = try await BoundedTask { await submit.value }.value("the submit ends")
-    let cancel = schedule.cancel()
-    _ = try await BoundedTask { await cancel.value }.value("the cancel ends")
+    _ = try await BoundedTask { await schedule.submit() }.value("the submit ends")
+    _ = try await BoundedTask { await schedule.cancel() }.value("the cancel ends")
 
     #expect(await calls.submitsOnMainThread == [false])
     #expect(await calls.cancelsOnMainThread == [false])
@@ -459,7 +467,7 @@ struct BackgroundRefreshTests {
     for id in 1...3 { #expect(try await app.category(of: id) == "tech") }
     #expect(await app.client.extractedContentCallLog.isEmpty)
     #expect(!app.engine.hasScheduledSyncWork)
-    #expect(app.periodicSync.startCount == 0)
+    #expect(!app.engine.isPeriodicSyncActive)
     #expect(app.classification.currentClassificationTaskID == nil)
     // The hold of a launch without a scene phase stays.
     app.classification.startContinuousClassification(writer: app.writer)
@@ -554,6 +562,66 @@ struct BackgroundRefreshTests {
     try await app.expectPending(1...2)
   }
 
+  enum SyncStep: CaseIterable, Sendable {
+    case subscriptions, readPush, unreadIDs, entryPages
+
+    func hold(_ client: FakeFeedbinClient, until gate: AsyncGate) async {
+      switch self {
+      case .subscriptions: await client.holdSubscriptions(until: gate)
+      case .readPush: await client.holdDeleteUnreadEntries(until: gate)
+      case .unreadIDs: await client.holdUnreadIDs(until: gate)
+      case .entryPages: await client.holdEntryPages(until: gate)
+      }
+    }
+
+    func hasStarted(_ client: FakeFeedbinClient) async -> Bool {
+      switch self {
+      case .subscriptions: await client.fetchSubscriptionsCallCount == 1
+      case .readPush: await client.deleteUnreadEntriesCallLog.count == 1
+      case .unreadIDs: await client.unreadIDsCallCount == 1
+      case .entryPages: await client.fetchEntryPagesCallCount == 1
+      }
+    }
+
+    /// Whether the sync reached `other` before an expiration at this step.
+    func ran(_ other: SyncStep) -> Bool {
+      (Self.allCases.firstIndex(of: other) ?? 0) <= (Self.allCases.firstIndex(of: self) ?? 0)
+    }
+  }
+
+  /// Feed 200 and entry 3 each show a later step. A push that started ends in
+  /// its own task.
+  @Test("An expiration during a sync step starts no later step", arguments: SyncStep.allCases)
+  func expirationStartsNoLaterSyncStep(_ step: SyncStep) async throws {
+    let app = try await makeApp()
+    try await app.seedPendingEntries()
+    await app.client.setSubscriptionsResponse([
+      try FeedbinFixtures.subscription(id: 1, feedId: 100), try FeedbinFixtures.subscription(id: 2, feedId: 200),
+    ])
+    await app.client.setEntryPagesResponse([FeedbinFixtures.entriesPage([try Harness.entry(id: 3, title: "Third")])])
+    app.engine.queueReadIDs([1])
+    let gate = AsyncGate()
+    defer { gate.open() }
+    await step.hold(app.client, until: gate)
+
+    let run = BoundedTask { await app.refresh.run() }
+    try await waitUntil("the step starts") { await step.hasStarted(app.client) }
+    run.cancel()
+    #expect(try await run.value("the refresh ends") == .expired)
+    gate.open()
+    try await waitUntil("the sync stops") { await !app.engine.isSyncing }
+
+    #expect(try await app.writer.feedCount() == (step.ran(.readPush) ? 2 : 1))
+    #expect(await app.client.deleteUnreadEntriesCallLog == (step.ran(.readPush) ? [[1]] : []))
+    #expect(queuedReadIDs() == (step.ran(.readPush) ? [] : [1]))
+    #expect(await app.client.unreadIDsCallCount == (step.ran(.unreadIDs) ? 1 : 0))
+    #expect(await app.client.fetchEntryPagesCallCount == (step.ran(.entryPages) ? 1 : 0))
+    #expect(try await app.writer.fetchEntrySnapshot(feedbinEntryID: 3) == nil)
+    #expect(app.engine.entryCoverageCursor == nil)
+    #expect(app.engine.lastError == nil)
+    #expect(await app.provider.callCount == 0)
+  }
+
   /// "Slow" fails with a skippable failure, and "Held" waits in the provider.
   @Test(
     "An expiration in the background or with no scene phase cancels the drain, and the articles stay pending with no strike",
@@ -615,12 +683,14 @@ struct BackgroundRefreshTests {
 
     #expect(try await run.value("the refresh ends") == .workEnded)
     for id in 1...2 { #expect(try await app.category(of: id) == "tech") }
+    await app.session.waitForScheduleChanges()
     #expect(app.schedule.submitCount == 2)
   }
 
-  /// The active scene adopts the drain, and the loop starts when the drain
-  /// ends. An expiration in the active scene keeps the work.
-  @Test("A scene that becomes active during the drain starts no second drain")
+  /// The active scene adopts the sync and the drain of the run, and the loop
+  /// starts when the drain ends. The adopted sync starts the feed icon pass of
+  /// a scene sync. An expiration in the active scene keeps the work.
+  @Test("A scene that becomes active during the drain starts no second sync and no second drain")
   func activeSceneAdoptsTheDrain() async throws {
     let app = try await makeApp()
     try await app.seedPendingEntries()
@@ -631,6 +701,10 @@ struct BackgroundRefreshTests {
     let drainID = app.classification.currentClassificationTaskID
     app.session.sceneChanged(to: .active)
     #expect(app.classification.currentClassificationTaskID == drainID)
+    try await waitUntil("the adopted sync requests the icons") {
+      await app.client.entryPagesCallCountAtIconsRequest == [1]
+    }
+    #expect(app.engine.isPeriodicSyncActive)
     run.cancel()
     #expect(try await run.value("the refresh ends") == .expired)
     await app.provider.configureHold(false)
@@ -644,9 +718,9 @@ struct BackgroundRefreshTests {
   }
 
   /// The loop of the active scene sends an article while the sync of the run
-  /// waits. The sync then ends while the loop batch runs, and the run starts
-  /// no drain, so the loop task stays.
-  @Test("A scene that becomes active during the sync starts the loop, and the run starts no drain")
+  /// waits. The sync then ends while the loop batch runs, as the first sync of
+  /// the scene, and the run starts no drain, so the loop task stays.
+  @Test("A scene that becomes active during the sync adopts it and starts the loop, and the run starts no drain")
   func activeSceneDuringTheSyncOwnsTheDrain() async throws {
     let app = try await makeApp()
     try await app.seedPendingEntries()
@@ -658,14 +732,15 @@ struct BackgroundRefreshTests {
     let run = BoundedTask { await app.refresh.run() }
     try await waitUntil("the page fetch starts") { await app.client.fetchEntryPagesCallCount == 1 }
     app.session.sceneChanged(to: .active)
-    // The single-flight of `SyncEngine.sync()` ends a second sync at once.
-    await app.engine.sync()
     try await waitUntil("the loop sends an article") { await app.provider.callCount == 1 }
     let loopID = app.classification.currentClassificationTaskID
     pagesGate.open()
 
     #expect(try await run.value("the refresh ends") == .workEnded)
     #expect(app.classification.currentClassificationTaskID == loopID)
+    try await waitUntil("the adopted sync requests the icons") {
+      await app.client.entryPagesCallCountAtIconsRequest == [1]
+    }
     await app.provider.configureHold(false)
     try await waitUntil("the loop waits after its batch") { await app.classificationClock.delays.count == 1 }
     #expect(await app.provider.callCount == 2)
@@ -674,18 +749,67 @@ struct BackgroundRefreshTests {
     app.session.sceneChanged(to: .background)
   }
 
-  /// The schedule counts a submit in the step that starts it, so each count
-  /// is final when the background step returns.
   @Test("The background step submits a request only for a signed-in account")
   func backgroundStepSchedulesForASignedInAccount() async throws {
     let signedOut = try await makeApp(credentials: .success(nil))
     await signedOut.engine.loadAccountAtLaunch()
     signedOut.session.sceneChanged(to: .background)
-    #expect(signedOut.schedule.submitCount == 0)
+    await signedOut.session.waitForScheduleChanges()
+    #expect(signedOut.schedule.submitStarts == 0)
 
     let signedIn = try await makeApp()
     await signedIn.engine.loadAccountAtLaunch()
     signedIn.session.sceneChanged(to: .background)
+    await signedIn.session.waitForScheduleChanges()
     #expect(signedIn.schedule.submitCount == 1)
+  }
+
+  enum SyncFailure: CaseIterable, Sendable {
+    case unauthorized, offline
+
+    var error: any Error {
+      switch self {
+      case .unauthorized: FeedbinError.unauthorized
+      case .offline: URLError(.notConnectedToInternet)
+      }
+    }
+  }
+
+  enum Activation: CaseIterable, Sendable {
+    case duringTheSync, afterTheSync
+  }
+
+  /// The user sees the error of a failed sync of a run when a scene is active
+  /// at the failure, or when a scene adopts the run after it. One sync runs.
+  @Test(
+    "A failed sync of a run shows its error in a scene that is active at the failure or adopts the run",
+    arguments: SyncFailure.allCases, Activation.allCases)
+  func failedSyncShowsInAnActiveScene(_ failure: SyncFailure, _ activation: Activation) async throws {
+    let app = try await makeApp()
+    try await app.seedPendingEntries()
+    await app.client.setSubscriptionsError(failure.error)
+    await app.provider.configureHold(true)
+    let subscriptionsGate = AsyncGate()
+    defer { subscriptionsGate.open() }
+    if activation == .duringTheSync { await app.client.holdSubscriptions(until: subscriptionsGate) }
+
+    let run = BoundedTask { await app.refresh.run() }
+    switch activation {
+    case .duringTheSync:
+      try await waitUntil("the sync starts") { await app.client.fetchSubscriptionsCallCount == 1 }
+      app.session.sceneChanged(to: .active)
+      subscriptionsGate.open()
+    case .afterTheSync:
+      try await waitUntil("the drain starts") { await app.provider.callCount == 1 }
+      #expect(app.engine.lastError == nil)
+      app.session.sceneChanged(to: .active)
+    }
+
+    try await waitUntil("the error shows") { await app.engine.lastError != nil }
+    #expect(app.engine.lastError == categorizeSyncError(failure.error))
+    await app.provider.configureHold(false)
+    #expect(try await run.value("the refresh ends") == .workEnded)
+    #expect(await app.client.fetchSubscriptionsCallCount == 1)
+    app.session.sceneChanged(to: .background)
   }
 }
