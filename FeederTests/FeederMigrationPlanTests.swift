@@ -179,8 +179,13 @@ struct FeederMigrationPlanTests {
       migrationPlan: FeederMigrationPlan.self,
       configurations: ModelConfiguration(schema: schema, url: storeURL)
     )
-    let context = ModelContext(reopened)
+    try expectUserDataSurvives(in: ModelContext(reopened))
+  }
 
+  /// Check that every row and every kept display field of the populated
+  /// fixture stores is in the migrated store that `context` reads.
+  @MainActor
+  static func expectUserDataSurvives(in context: ModelContext) throws {
     let folders = try context.fetch(FetchDescriptor<Folder>())
     let categories = try context.fetch(FetchDescriptor<Feeder.Category>())
     let feeds = try context.fetch(FetchDescriptor<Feed>())
@@ -219,7 +224,7 @@ struct FeederMigrationPlanTests {
   /// Write a V2 store with the same rows as `writePopulatedV1Store`, with
   /// `formattedDate` set, so the V2→V3 stage has a value to drop.
   @MainActor
-  private static func writePopulatedV2Store(at storeURL: URL) throws {
+  static func writePopulatedV2Store(at storeURL: URL) throws {
     let schema = Schema(versionedSchema: FeederSchemaV2.self)
     let container = try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, url: storeURL))
     let context = ModelContext(container)
@@ -262,7 +267,7 @@ struct FeederMigrationPlanTests {
   /// so the container goes out of scope before the reopened test
   /// container touches the same URL.
   @MainActor
-  private static func writePopulatedV1Store(at storeURL: URL) throws {
+  static func writePopulatedV1Store(at storeURL: URL) throws {
     let schema = Schema(versionedSchema: FeederSchemaV1.self)
     let config = ModelConfiguration(schema: schema, url: storeURL)
     // V1 store opens against V1 schema with no migration plan — this is
@@ -312,7 +317,7 @@ struct FeederMigrationPlanTests {
   /// A unique folder inside the per-process temp dir, so parallel test
   /// invocations cannot collide and one removal deletes the store with its
   /// WAL and SHM files.
-  private static func makeTemporaryFolder() throws -> URL {
+  static func makeTemporaryFolder() throws -> URL {
     let folder = FileManager.default.temporaryDirectory
       .appending(path: "FeederMigration-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
