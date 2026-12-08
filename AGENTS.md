@@ -84,8 +84,9 @@ A review PASS covers the reviewed version only. Before the hand-off, confirm
 that the current PR head, current base, required checks, and required
 independent review still match. Reverify the affected integrated result after
 changes. List each triggered owner-run check as pending or with its result.
-Feeder has no remote CI (`STACK.md § 14`). Do not create a CI pipeline or
-change repository settings.
+Feeder has one remote CI, the Xcode Cloud pilot in `STACK.md § 3`. Its check
+is not a required check. Do not create another CI pipeline or change
+repository settings.
 
 The owner merges and releases (Owner reservations). Follow the release and
 recovery procedures in `STACK.md § 16`.
