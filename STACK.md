@@ -554,14 +554,13 @@ Name owners by responsibility, not mechanical suffix. Model phases as tagged uni
 
 Strictest async-safety mode (§ 1), no new warnings. Isolate critical-path state explicitly. Shared mutable non-UI state lives behind a thread-safe primitive; services expose async methods or streams. Prefer structured concurrency; use detached work only when it must outlive its caller, with a why comment. **Cancellation is mandatory** — work stops when its surface goes away.
 
-**Stop rule.** A unit of work is one request to an external system, one batch, one read of a secret, or the start of one provider.
+**Stop rule.** A unit of work is one request to an external system, one read of a secret, or the start of one provider. When units nest, for example the requests of a classification batch, the unit is the innermost one. The task owner of a task is the one object that holds the task and can cancel it. The rule governs the units of the cancelled operation itself. Work that a section of this file gives its own task owner, for example the read push (§ 9), is not a unit of the cancelled operation: it follows the cancel of its own task owner, and the hand-off to it is not a unit.
 
-- After a cancel, an operation starts no new unit of work.
-- A unit in flight ends. Data that an external system already returned commits, unless the section of that operation states otherwise.
+- After a cancel, an operation starts no new unit of work. It checks the cancel of its task at the start of each unit, also before each request inside a batch. A guard at each suspension point is not required and is a smell. One exception: the operation still makes the calls to the system task scheduler that § 9 requires when a run ends, such as the submit or the cancel of the next background refresh request.
+- A unit in flight ends. It completes its normal store write of the results that it accepted, under the validation and atomicity rules of the operation. That write is part of the unit. The unit writes nothing when validation rejects the response, when the unit has no store write, such as a read of a secret, or when the section of that operation states a discard condition.
 - A cancelled operation does not move a cursor or another progress marker past the data that it committed. It records no failure for a unit that it did not finish: no skip, no strike, and no fallback category.
-- An operation checks for a cancel once, at the start of each unit. A guard at each suspension point is not required and is a smell.
-- Each long-running task has one owner. When two owners can want the same work, for example a scene and a background run, one rule decides which owner runs it, and the other owner joins the work or does nothing. The owner evaluates this rule synchronously at the start of the work.
-- An issue or a PR that adds a long-running task, a cancel path, or an owner states, before the code: the phases as one tagged union, the owner of each task, and the units of work of the stop rule.
+- Each long-running task has one task owner. Before shared work starts, one synchronous decision selects the task owner that runs it, for example a scene or a background run. Other callers join the work or do nothing.
+- An issue or a PR that adds a long-running task, a cancel path, or a task owner states, before the code: the phases as one tagged union, the task owner of each task, and the units of work of the stop rule.
 
 Types crossing concurrency boundaries are thread-safe; never pass mutable reference graphs across them. The critical path never blocks on async work. Escape hatches are a last resort, each needing an inline justification naming the underlying-API constraint; § 7 lists the banned ones.
 
