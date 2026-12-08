@@ -93,8 +93,7 @@ struct ArticleWebView: NSViewRepresentable {
   func makeNSView(context: Context) -> WKWebView {
     let config = ArticleWebConfiguration.make()
     let webView = BareKeyForwardingWebView(frame: .zero, configuration: config)
-    // A force click would show the link destination inside the app
-    // (`STACK.md § 8 → Article resources`).
+    // The link preview stays off: `STACK.md § 8 → Article resources`.
     webView.allowsLinkPreview = false
     webView.bareKeyActions = bareKeyActions
     webView.navigationDelegate = context.coordinator
