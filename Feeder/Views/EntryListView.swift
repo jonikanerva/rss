@@ -6,7 +6,7 @@ import os.signpost
 /// Flags an article-list fetch failure (a store error thrown by the reader).
 /// One error line per failure; the category / folder label is user-derived
 /// taxonomy, so it is interpolated `.private` (`STACK.md § 8`).
-private let logger = Logger(subsystem: "com.feeder.app", category: "EntryListView")
+private let logger = Logger(subsystem: "com.calmdonut.feeder", category: "EntryListView")
 
 // MARK: - Visible Entries Preference Key
 

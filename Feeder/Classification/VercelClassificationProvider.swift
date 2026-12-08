@@ -2,7 +2,7 @@ import Foundation
 import OSLog
 
 nonisolated struct VercelClassificationProvider: ClassificationProvider {
-  private static let logger = Logger(subsystem: "com.feeder.app", category: "Vercel")
+  private static let logger = Logger(subsystem: "com.calmdonut.feeder", category: "Vercel")
   let name = "Vercel AI Gateway"
   static let maximumRequestBytes = 24_000
   private static let requestTimeout: TimeInterval = 30

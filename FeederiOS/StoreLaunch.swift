@@ -3,7 +3,7 @@ import OSLog
 import SwiftData
 import UIKit
 
-private let logger = Logger(subsystem: "com.feeder.app", category: "App")
+private let logger = Logger(subsystem: "com.calmdonut.feeder", category: "App")
 
 /// Tells whether the files that Feeder reads at launch are readable. The store,
 /// the `UserDefaults` queues, and the Feedbin account item become readable at

@@ -2,7 +2,7 @@ import Foundation
 import OSLog
 import SwiftData
 
-private let logger = Logger(subsystem: "com.feeder.app", category: "App")
+private let logger = Logger(subsystem: "com.calmdonut.feeder", category: "App")
 
 /// The phase of the bootstrap that runs once for each store open.
 enum BootstrapPhase {

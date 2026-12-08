@@ -3,7 +3,7 @@ import Foundation
 /// The `UserDefaults` domain of this launch (`STACK.md § 3` → hygiene). Read
 /// every app setting and sync key through `current`.
 nonisolated enum AppDefaults {
-  static let isolatedSuiteDomain = "donut.Feeder.accountless"
+  static let isolatedSuiteDomain = "com.calmdonut.feeder.accountless"
 
   /// `nil` for a launch with the Feedbin account. Keep it a `static let`: the
   /// suite empty must run once, before any owner reads a value.

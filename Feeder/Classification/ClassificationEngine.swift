@@ -391,7 +391,7 @@ final class ClassificationEngine {
 }
 
 nonisolated struct ClassificationRunner: Sendable {
-  private static let logger = Logger(subsystem: "com.feeder.app", category: "Classification")
+  private static let logger = Logger(subsystem: "com.calmdonut.feeder", category: "Classification")
   let writer: DataWriter
   let providerFactory: @Sendable () -> any ClassificationProvider
   let reportProgress: @Sendable (ProgressSnapshot) async -> Void

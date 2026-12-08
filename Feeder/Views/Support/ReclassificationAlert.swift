@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import os
 
-private let logger = Logger(subsystem: "com.feeder.app", category: "ReclassificationAlert")
+private let logger = Logger(subsystem: "com.calmdonut.feeder", category: "ReclassificationAlert")
 
 extension View {
   /// Shows the reclassification confirmation as an `NSAlert` sheet on the window

@@ -3,7 +3,7 @@ import OSLog
 import SwiftData
 import os.signpost
 
-private let logger = Logger(subsystem: "com.feeder.app", category: "SyncEngine")
+private let logger = Logger(subsystem: "com.calmdonut.feeder", category: "SyncEngine")
 
 // MARK: - UserDefaults keys
 

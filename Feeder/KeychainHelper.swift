@@ -30,8 +30,8 @@ nonisolated enum KeychainAccessibility: Equatable, Sendable {
 /// Every call can wait for the Keychain access dialog: never call it on the
 /// main actor. `delete` treats a missing item as success.
 nonisolated enum KeychainHelper {
-  private static let service = "com.feeder.app"
-  private static let logger = Logger(subsystem: "com.feeder.app", category: "Keychain")
+  private static let service = "com.calmdonut.feeder"
+  private static let logger = Logger(subsystem: "com.calmdonut.feeder", category: "Keychain")
 
   // MARK: - Account keys
 

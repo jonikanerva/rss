@@ -1,7 +1,7 @@
 import OSLog
 import SwiftUI
 
-private let logger = Logger(subsystem: "com.feeder.app", category: "TaxonomyOperation")
+private let logger = Logger(subsystem: "com.calmdonut.feeder", category: "TaxonomyOperation")
 
 /// Alert copy for a taxonomy write that did not complete. Category and folder
 /// labels are public taxonomy strings, so a typed error text is safe to show

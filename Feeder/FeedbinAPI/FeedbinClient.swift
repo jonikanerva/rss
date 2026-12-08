@@ -53,7 +53,7 @@ nonisolated func mapHTTPStatus(_ statusCode: Int) -> FeedbinError? {
 actor FeedbinClient {
   typealias Send = @Sendable (URLRequest) async throws -> (Data, URLResponse)
 
-  private static let logger = Logger(subsystem: "com.feeder.app", category: "FeedbinClient")
+  private static let logger = Logger(subsystem: "com.calmdonut.feeder", category: "FeedbinClient")
   // swift-format-ignore: NeverForceUnwrap
   private let baseURL = URL(string: "https://api.feedbin.com/v2/")!
   private let session: URLSession
