@@ -289,6 +289,10 @@ final class SyncEngine {
   /// to the terminal `lastSyncChangedEntryCount` signal, never a replacement.
   private(set) var lastPersistedPageVersion: Int = 0
 
+  /// Bumped after each committed write of downloaded feed icons. An article
+  /// list that drew a row without its icon loads the icon again on a bump.
+  private(set) var feedIconVersion: Int = 0
+
   /// Cutoff date for the read predicates. Updated when keep-days changes.
   private(set) var queryCutoffDate: Date = articleCutoffDate()
 
@@ -373,6 +377,9 @@ final class SyncEngine {
   private var backfillTask: Task<Void, Never>?
   private var extractedContentTask: Task<Void, Never>?
   private var extractedContentTaskID: UUID?
+  private var feedIconTask: Task<Void, Never>?
+  private var feedIconTaskID: UUID?
+  private let downloadFeedIcon: @Sendable (URL) async -> Data?
   @ObservationIgnored
   private var extractedContentRetry = ExtractedContentRetrySchedule()
   private var lastProgressUpdate: ContinuousClock.Instant = .now
@@ -441,6 +448,7 @@ final class SyncEngine {
     now: @escaping @MainActor () -> Date = { Date() },
     readPushDelay: Duration = .seconds(5),
     sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+    downloadFeedIcon: @escaping @Sendable (URL) async -> Data? = { await FeedIconSession.shared.iconData(from: $0) },
     deletePreviousAccountData: @escaping @Sendable (DataWriter) async throws -> AccountDataDeletion = SyncEngine
       .deleteAccountData
   ) {
@@ -449,6 +457,7 @@ final class SyncEngine {
     self.now = now
     self.readPushDelay = readPushDelay
     self.sleep = sleep
+    self.downloadFeedIcon = downloadFeedIcon
     self.credentialStore = credentialStore
     self.account = account
     self.makeClient = makeClient
@@ -631,7 +640,9 @@ final class SyncEngine {
     await backfillTask?.value
     await readStateRefresh?.value
     extractedContentTask?.cancel()
+    feedIconTask?.cancel()
     await extractedContentTask?.value
+    await feedIconTask?.value
     await readPush?.value
     accountGeneration &+= 1
     for window in accountSwitchResetsByWindow.values { window.beforeDelete() }
@@ -1081,11 +1092,15 @@ final class SyncEngine {
     extractedContentTask?.cancel()
     extractedContentTask = nil
     extractedContentTaskID = nil
+    feedIconTask?.cancel()
+    feedIconTask = nil
+    feedIconTaskID = nil
   }
 
-  /// Pull subscriptions and icons, then fetch the entries that the coverage
-  /// cursor does not cover (`EntryCoverageCursor`). Without a cursor the fetch
-  /// covers the full keep-days window. In the
+  /// Pull subscriptions, then fetch the entries that the coverage cursor does
+  /// not cover (`EntryCoverageCursor`). Without a cursor the fetch covers the
+  /// full keep-days window. A successful sync then starts the feed icon pass
+  /// and the extracted-content fetch, which do not delay the entries. In the
   /// `.unreadable` phase the call first reads the Keychain again, which can
   /// show the access dialog.
   func sync() async {
@@ -1119,19 +1134,6 @@ final class SyncEngine {
       logger.info("Fetched \(subscriptions.count) subscriptions")
       try await writer.syncFeeds(subscriptions)
 
-      // Only download an icon whose URL changed or whose data is missing.
-      let icons = try await client.fetchIcons()
-      let needed = try await writer.iconURLsNeedingFetch(icons)
-      var iconData: [String: Data] = [:]
-      for urlString in needed {
-        if let url = URL(string: urlString),
-          let (data, _) = try? await URLSession.shared.data(from: url)
-        {
-          iconData[urlString] = data
-        }
-      }
-      try await writer.syncIcons(icons, prefetchedData: iconData)
-
       // Push queued local read-state changes first, so the `unreadIDs` set
       // fetched below reflects them.
       await runReadPush()
@@ -1150,6 +1152,7 @@ final class SyncEngine {
       lastSyncChangedEntryCount = changed
       isSyncing = false
 
+      startFeedIconFetch()
       startExtractedContentFetch()
 
       logger.info("Primary sync complete")
@@ -1222,6 +1225,97 @@ final class SyncEngine {
     }
 
     return EntryFetchResult(changedCount: totalNew + readStateFlips, newestCreatedAt: newestCreatedAt)
+  }
+
+  // MARK: - Background: Feed icons
+
+  /// The most feed icon downloads that run at the same time.
+  static let feedIconDownloadLimit = 6
+  /// The downloaded icons of one write. Each write commits, so a cancelled
+  /// pass keeps the icons of its earlier writes.
+  static let feedIconWriteBatchSize = 20
+
+  private func startFeedIconFetch() {
+    guard feedIconTask == nil, let client, let writer else { return }
+    let id = UUID()
+    feedIconTaskID = id
+    feedIconTask = Task(priority: .utility) {
+      defer { finishFeedIconFetch(id) }
+      await syncFeedIcons(using: client, writer: writer)
+    }
+  }
+
+  private func finishFeedIconFetch(_ id: UUID) {
+    guard feedIconTaskID == id else { return }
+    feedIconTask = nil
+    feedIconTaskID = nil
+  }
+
+  /// Download the icons whose URL changed or whose data is missing. A failure
+  /// is logged and never fails the sync: the next pass retries each icon that
+  /// this pass did not write.
+  private func syncFeedIcons(using client: any FeedbinClientProtocol, writer: DataWriter) async {
+    do {
+      let icons = try await client.fetchIcons()
+      let needed = try await writer.iconURLsNeedingFetch(icons)
+      guard !needed.isEmpty else { return }
+      logger.info("Downloading \(needed.count, privacy: .public) feed icons")
+      let stored = try await downloadFeedIcons(needed.sorted(), of: icons, writer: writer)
+      logger.info("Stored \(stored, privacy: .public) of \(needed.count, privacy: .public) feed icons")
+    } catch {
+      // A cancelled request can throw `URLError.cancelled`.
+      if Task.isCancelled {
+        logger.info("Feed icon pass cancelled")
+      } else {
+        logger.error("Feed icon pass failed: \(error.localizedDescription)")
+      }
+    }
+  }
+
+  /// Runs at most `feedIconDownloadLimit` downloads at a time and writes the
+  /// icons in batches. After a cancellation it starts no download, and it
+  /// still writes the icons that arrived. Returns the count of written icons.
+  private func downloadFeedIcons(
+    _ urls: [String], of icons: [FeedbinIcon], writer: DataWriter
+  ) async throws -> Int {
+    let download = downloadFeedIcon
+    var stored = 0
+    var batch: [String: Data] = [:]
+    try await withThrowingTaskGroup(of: (String, Data?).self) { group in
+      var waiting = urls[...]
+      for _ in 0..<Self.feedIconDownloadLimit {
+        guard let url = waiting.popFirst() else { break }
+        group.addTask { (url, await Self.downloadIcon(url, with: download)) }
+      }
+      while let (url, data) = try await group.next() {
+        if let data { batch[url] = data }
+        if batch.count >= Self.feedIconWriteBatchSize {
+          stored += try await writeFeedIcons(batch, of: icons, writer: writer)
+          batch = [:]
+        }
+        if !Task.isCancelled, let next = waiting.popFirst() {
+          group.addTask { (next, await Self.downloadIcon(next, with: download)) }
+        }
+      }
+    }
+    if !batch.isEmpty { stored += try await writeFeedIcons(batch, of: icons, writer: writer) }
+    return stored
+  }
+
+  private nonisolated static func downloadIcon(
+    _ urlString: String, with download: @Sendable (URL) async -> Data?
+  ) async -> Data? {
+    guard let url = URL(string: urlString) else { return nil }
+    return await download(url)
+  }
+
+  private func writeFeedIcons(_ data: [String: Data], of icons: [FeedbinIcon], writer: DataWriter) async throws -> Int {
+    // Pass only the downloaded icons: `syncIcons` stores the URL of each icon
+    // that it gets. A feed that keeps its old icon data under a new stored URL
+    // is never downloaded again.
+    try await writer.syncIcons(icons.filter { data[$0.url] != nil }, prefetchedData: data)
+    feedIconVersion &+= 1
+    return data.count
   }
 
   // MARK: - Background: Extracted content fetching
@@ -1386,10 +1480,10 @@ final class SyncEngine {
     self.totalToFetch = totalToFetch
   }
 
-  /// True while the engine holds a periodic sync, backfill, or content-fetch
-  /// task. For tests only: production code must not branch on it.
+  /// True while the engine holds a periodic sync, backfill, content-fetch, or
+  /// feed icon task. For tests only: production code must not branch on it.
   var hasScheduledSyncWork: Bool {
-    periodicSyncTask != nil || backfillTask != nil || extractedContentTask != nil
+    periodicSyncTask != nil || backfillTask != nil || extractedContentTask != nil || feedIconTask != nil
   }
 
   /// True while the engine holds a client for `completeSetup()`. For tests
@@ -1399,5 +1493,10 @@ final class SyncEngine {
   /// Waits for the newest backfill task. For tests only.
   func waitForBackfill() async {
     await backfillTask?.value
+  }
+
+  /// Waits for the running feed icon pass. For tests only.
+  func waitForFeedIcons() async {
+    await feedIconTask?.value
   }
 }
