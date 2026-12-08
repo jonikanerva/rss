@@ -38,11 +38,11 @@ nonisolated enum SplitViewAutosaveReset {
     return keys.count
   }
 
-  /// True for a headless launch that hosts a unit-test bundle. That host
-  /// shares the defaults domain of the installed app, so it must not remove
-  /// keys there. The UI checks launch a headless app with no injected test
-  /// bundle, and their window-reopen check needs the removal.
+  /// True for a launch that hosts a unit-test bundle, with or without
+  /// `FEEDER_HEADLESS`. That host shares the defaults domain of the installed
+  /// app, so it must not remove keys there. The app that the UI checks launch
+  /// has no `XCTestBundlePath`, and their window-reopen check needs the removal.
   static func isUnitTestHost(_ environment: [String: String]) -> Bool {
-    HeadlessMode.isEnabled(in: environment) && environment["XCTestBundlePath"] != nil
+    environment["XCTestBundlePath"] != nil
   }
 }

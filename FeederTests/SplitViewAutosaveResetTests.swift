@@ -49,28 +49,36 @@ struct SplitViewAutosaveResetTests {
     #expect(SplitViewAutosaveReset.removeStaleFrames(in: defaults, environment: [:]) == 0, "second call finds nothing")
   }
 
-  @Test("the unit-test host removes no key and reports 0")
-  func unitTestHostKeepsKeys() throws {
+  @Test(
+    "the unit-test host removes no key and reports 0, with or without FEEDER_HEADLESS",
+    arguments: [
+      ["XCTestBundlePath": "/x/FeederTests.xctest"],
+      ["FEEDER_HEADLESS": "1", "XCTestBundlePath": "/x/FeederTests.xctest"],
+    ])
+  func unitTestHostKeepsKeys(environment: [String: String]) throws {
     let defaults = isolatedDefaults.defaults
     let frameKey = "NSSplitView Subview Frames A"
     defaults.set(["a"], forKey: frameKey)
-    let environment = ["FEEDER_HEADLESS": "1", "XCTestBundlePath": "/x/FeederTests.xctest"]
     #expect(SplitViewAutosaveReset.removeStaleFrames(in: defaults, environment: environment) == 0)
     #expect(defaults.object(forKey: frameKey) != nil)
   }
 
+  /// The first argument is the environment that `makeHeadlessApp()` in
+  /// `FeederUITests` gives the app; the second is a normal launch.
   @Test(
-    "a headless launch with no test bundle, as in the UI checks, still removes the key",
-    arguments: [["FEEDER_HEADLESS": "1"], ["XCTestBundlePath": "/x/FeederTests.xctest"]])
+    "the UI-check launch and a normal launch remove the key",
+    arguments: [["FEEDER_HEADLESS": "1"], [:]])
   func otherLaunchesRemoveKeys(environment: [String: String]) throws {
     let defaults = isolatedDefaults.defaults
     defaults.set(["a"], forKey: "NSSplitView Subview Frames A")
     #expect(SplitViewAutosaveReset.removeStaleFrames(in: defaults, environment: environment) == 1)
   }
 
-  /// Fails when Xcode stops setting the key that marks the unit-test host,
-  /// before the reset can remove keys from the installed app's domain again.
-  @Test("this headless test host counts as the unit-test host", .enabled(if: HeadlessMode.isEnabled))
+  /// Runs in every hosted unit-test launch, also a plain Xcode test run of the
+  /// `Feeder` scheme. Fails when Xcode stops setting the key that marks the
+  /// unit-test host, before the reset can remove keys from the installed app's
+  /// domain again.
+  @Test("this test host counts as the unit-test host")
   func liveHostIsUnitTestHost() {
     #expect(SplitViewAutosaveReset.isUnitTestHost(ProcessInfo.processInfo.environment))
   }
