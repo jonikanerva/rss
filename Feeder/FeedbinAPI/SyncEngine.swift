@@ -345,6 +345,10 @@ final class SyncEngine {
   private var onSetupComplete: @MainActor () -> Void = {}
   private(set) var writer: DataWriter?
   private var periodicSyncTask: Task<Void, Never>?
+  /// How the newest sync of a background run ended while no periodic sync
+  /// ran, until a scene adopts it or another sync starts.
+  @ObservationIgnored
+  private var unadoptedBackgroundSync: Result<Void, SyncError>?
   /// The running `sync()` body. An account switch cancels it and waits for it.
   private var syncRun: Task<Void, Never>?
   /// The newest read push. Each push waits for the push before it. An account
@@ -360,6 +364,11 @@ final class SyncEngine {
   private var readStateRefresh: Task<Void, Never>?
   @ObservationIgnored
   private var readStateRefreshID: UUID?
+  #if DEBUG
+    /// The routines that wait for the end of a cancelled routine. For tests only.
+    @ObservationIgnored
+    private(set) var routinesWaitingForCancelledRoutine = 0
+  #endif
   /// The IDs whose intent changed while a push request runs, or `nil` while no
   /// request runs. A push does not retire such an ID.
   @ObservationIgnored
@@ -387,6 +396,9 @@ final class SyncEngine {
   private var feedIconWriteGeneration = 0
   /// `nil` in production: each icon pass then owns a `FeedIconSession`.
   private let downloadFeedIcon: (@Sendable (URL) async -> Data?)?
+  /// Each start of the periodic sync runs it. A test passes its own step,
+  /// so it never reaches the shared URL cache.
+  private let removeCredentialResidue: @Sendable () async -> Void
   @ObservationIgnored
   private var extractedContentRetry = ExtractedContentRetrySchedule()
   private var lastProgressUpdate: ContinuousClock.Instant = .now
@@ -456,6 +468,7 @@ final class SyncEngine {
     readPushDelay: Duration = .seconds(5),
     sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
     downloadFeedIcon: (@Sendable (URL) async -> Data?)? = nil,
+    removeCredentialResidue: @escaping @Sendable () async -> Void = { await CredentialResidue.removeFromSharedCache() },
     deletePreviousAccountData: @escaping @Sendable (DataWriter) async throws -> AccountDataDeletion = SyncEngine
       .deleteAccountData
   ) {
@@ -465,6 +478,7 @@ final class SyncEngine {
     self.readPushDelay = readPushDelay
     self.sleep = sleep
     self.downloadFeedIcon = downloadFeedIcon
+    self.removeCredentialResidue = removeCredentialResidue
     self.credentialStore = credentialStore
     self.account = account
     self.makeClient = makeClient
@@ -668,6 +682,7 @@ final class SyncEngine {
     previousAccountWindowReadIDs = Set(pendingReadsByWindow.values.joined())
     extractedContentRetry = ExtractedContentRetrySchedule()
     lastError = nil
+    unadoptedBackgroundSync = nil
     lastSyncChangedEntryCount = 0
     lastPersistedPageVersion &+= 1
     for window in accountSwitchResetsByWindow.values { window.afterDelete() }
@@ -818,7 +833,9 @@ final class SyncEngine {
     do {
       ids = try await writer.fetchUnreadEntryIDs(in: scope, cutoffDate: queryCutoffDate, search: search)
     } catch {
-      logger.error("Mark all read: failed to fetch \(scope.logDescription): \(error.localizedDescription)")
+      logger.error(
+        "Mark all read: failed to fetch \(scope.logDescription, privacy: .private): \(error.localizedDescription, privacy: .private)"
+      )
       return .failed(queuedIDs: [])
     }
     guard !ids.isEmpty, generation == accountGeneration else { return .nothingToMark }
@@ -829,11 +846,13 @@ final class SyncEngine {
     queueReadIDs(ids)
     do {
       try await writer.markEntriesRead(feedbinEntryIDs: ids)
-      logger.info("Marked \(ids.count, privacy: .public) entries as read in \(scope.logDescription)")
+      logger.info("Marked \(ids.count, privacy: .public) entries as read in \(scope.logDescription, privacy: .private)")
       return .written
     } catch {
       // The IDs stay queued: the next sync or launch writes them as read.
-      logger.error("Mark all read: failed to write \(scope.logDescription): \(error.localizedDescription)")
+      logger.error(
+        "Mark all read: failed to write \(scope.logDescription, privacy: .private): \(error.localizedDescription, privacy: .private)"
+      )
       return .failed(queuedIDs: ids)
     }
   }
@@ -876,7 +895,7 @@ final class SyncEngine {
       try await writer.markEntriesRead(feedbinEntryIDs: ids)
       try await writer.markEntriesUnread(feedbinEntryIDs: unreadIDs)
     } catch {
-      logger.error("Launch: failed to apply queued read state: \(error.localizedDescription)")
+      logger.error("Launch: failed to apply queued read state: \(error.localizedDescription, privacy: .private)")
       return
     }
     defaults.removeObject(forKey: unflushedReadIDsUserDefaultsKey)
@@ -967,10 +986,10 @@ final class SyncEngine {
     do {
       applied = try await request()
     } catch let partial as PartialReadStatePush {
-      logger.error("Partly failed to push \(state, privacy: .public) state: \(partial.localizedDescription)")
+      logger.error("Partly failed to push \(state, privacy: .public) state: \(partial.localizedDescription, privacy: .private)")
       applied = partial.appliedIDs
     } catch {
-      logger.error("Failed to push \(state, privacy: .public) state: \(error.localizedDescription)")
+      logger.error("Failed to push \(state, privacy: .public) state: \(error.localizedDescription, privacy: .private)")
       return []
     }
     return retiredIDs(sent: sent, applied: applied)
@@ -1009,12 +1028,22 @@ final class SyncEngine {
         }
       }
       // A cancel during the apply does not stop the apply. A sync and an
-      // account switch wait only for the newest routine, so it ends last.
-      await cancelled?.value
+      // account switch wait only for the newest routine, so the newest
+      // routine must end last.
+      await waitForCancelledRoutine(cancelled)
       await runReadStateRefresh(using: client, writer: writer)
     }
     readStateRefresh = run
     return run
+  }
+
+  private func waitForCancelledRoutine(_ routine: Task<Void, Never>?) async {
+    guard let routine else { return }
+    #if DEBUG
+      routinesWaitingForCancelledRoutine += 1
+      defer { routinesWaitingForCancelledRoutine -= 1 }
+    #endif
+    await routine.value
   }
 
   private func runReadStateRefresh(using client: any FeedbinClientProtocol, writer: DataWriter) async {
@@ -1028,7 +1057,7 @@ final class SyncEngine {
     do {
       unreadIDs = Set(try await client.fetchUnreadEntryIDs())
     } catch {
-      logger.error("Read-state refresh: failed to fetch unread IDs: \(error.localizedDescription)")
+      logger.error("Read-state refresh: failed to fetch unread IDs: \(error.localizedDescription, privacy: .private)")
       return
     }
     guard !Task.isCancelled, generation == accountGeneration else { return }
@@ -1036,7 +1065,7 @@ final class SyncEngine {
       let flips = try await applyPulledReadState(unreadIDs: unreadIDs, writer: writer)
       logger.info("Read-state refresh: \(flips, privacy: .public) read-state flips")
     } catch {
-      logger.error("Read-state refresh: failed to apply: \(error.localizedDescription)")
+      logger.error("Read-state refresh: failed to apply: \(error.localizedDescription, privacy: .private)")
     }
   }
 
@@ -1075,14 +1104,19 @@ final class SyncEngine {
 
   /// Start periodic background sync using structured concurrency.
   /// Without a client, for example in `.awaitingStart`, it does nothing, so
-  /// `isPeriodicSyncActive` stays false.
-  func startPeriodicSync(interval: TimeInterval = 300) {
+  /// `isPeriodicSyncActive` stays false. With `adoptingBackgroundSync`, the
+  /// sync of a running background run counts as the first sync (`STACK.md § 9`).
+  func startPeriodicSync(interval: TimeInterval = 300, adoptingBackgroundSync: Bool = false) {
     guard client != nil else { return }
     stopPeriodicSync()
     periodicSyncTask = Task {
-      await CredentialResidue.removeFromSharedCache()
+      await removeCredentialResidue()
       if Task.isCancelled { return }
-      await sync()
+      if adoptingBackgroundSync {
+        adoptBackgroundSync()
+      } else {
+        await sync()
+      }
       while !Task.isCancelled {
         try? await Task.sleep(for: .seconds(interval))
         if Task.isCancelled { break }
@@ -1110,6 +1144,30 @@ final class SyncEngine {
   /// `.unreadable` phase the call first reads the Keychain again, which can
   /// show the access dialog.
   func sync() async {
+    await sync(isBackgroundRun: false)
+  }
+
+  /// The sync of an iPhone background run (`STACK.md § 9`).
+  func syncInBackgroundRun() async {
+    await sync(isBackgroundRun: true)
+  }
+
+  /// Ends an unadopted background sync as a sync of the scene: a success
+  /// starts the passes, and a failure sets `lastError`.
+  private func adoptBackgroundSync() {
+    guard let ended = unadoptedBackgroundSync else { return }
+    unadoptedBackgroundSync = nil
+    switch ended {
+    case .success:
+      startFeedIconFetch()
+      startExtractedContentFetch()
+    case .failure(let error):
+      lastError = error
+    }
+  }
+
+  private func sync(isBackgroundRun: Bool) async {
+    unadoptedBackgroundSync = nil
     if account == .unreadable { await retryAccount() }
     guard accountSave == nil, let client, let writer, !isSyncing else { return }
 
@@ -1117,7 +1175,7 @@ final class SyncEngine {
     let run = Task {
       // Two applies of different pulls must not interleave.
       await readStateRefresh?.value
-      await runSync(using: client, writer: writer)
+      await runSync(using: client, writer: writer, isBackgroundRun: isBackgroundRun)
     }
     syncRun = run
     await withTaskCancellationHandler {
@@ -1128,7 +1186,9 @@ final class SyncEngine {
     if syncRun == run { syncRun = nil }
   }
 
-  private func runSync(using client: any FeedbinClientProtocol, writer: DataWriter) async {
+  private func runSync(
+    using client: any FeedbinClientProtocol, writer: DataWriter, isBackgroundRun: Bool
+  ) async {
     let errorBeforeSync = lastError
     lastError = nil
     fetchedCount = 0
@@ -1137,7 +1197,7 @@ final class SyncEngine {
 
     do {
       let subscriptions = try await client.fetchSubscriptions()
-      logger.info("Fetched \(subscriptions.count) subscriptions")
+      logger.info("Fetched \(subscriptions.count, privacy: .public) subscriptions")
       try await writer.syncFeeds(subscriptions)
 
       // Push queued local read-state changes first, so the `unreadIDs` set
@@ -1158,8 +1218,12 @@ final class SyncEngine {
       lastSyncChangedEntryCount = changed
       isSyncing = false
 
-      startFeedIconFetch()
-      startExtractedContentFetch()
+      if isAdopted(isBackgroundRun) {
+        startFeedIconFetch()
+        startExtractedContentFetch()
+      } else {
+        unadoptedBackgroundSync = .success(())
+      }
 
       logger.info("Primary sync complete")
     } catch let error where error is CancellationError || Task.isCancelled {
@@ -1173,12 +1237,24 @@ final class SyncEngine {
       lastSyncChangedEntryCount = 0
       isSyncing = false
     } catch {
-      lastError = categorizeSyncError(error)
+      let failure = categorizeSyncError(error)
+      if isAdopted(isBackgroundRun) {
+        lastError = failure
+      } else {
+        lastError = errorBeforeSync
+        unadoptedBackgroundSync = .failure(failure)
+      }
 
-      logger.error("Sync failed: \(error.localizedDescription)")
+      logger.error("Sync failed: \(error.localizedDescription, privacy: .private)")
       lastSyncChangedEntryCount = 0
       isSyncing = false
     }
+  }
+
+  /// A sync of a background run that ends while the periodic sync runs ends
+  /// as a sync of the scene.
+  private func isAdopted(_ isBackgroundRun: Bool) -> Bool {
+    !isBackgroundRun || isPeriodicSyncActive
   }
 
   // MARK: - Entry fetch
@@ -1220,14 +1296,14 @@ final class SyncEngine {
         fetchedCount = totalFetched
         lastProgressUpdate = now
       }
-      logger.info("Fetched page: \(page.entries.count) entries (\(totalFetched) total)")
+      logger.info("Fetched page: \(page.entries.count, privacy: .public) entries (\(totalFetched, privacy: .public) total)")
     }
     fetchedCount = totalFetched
 
     let readStateFlips = try await applyPulledReadState(unreadIDs: unreadIDSet, writer: writer)
 
     if totalNew > 0 || readStateFlips > 0 {
-      logger.info("Entry fetch: \(totalNew) new + \(readStateFlips) read-state flips")
+      logger.info("Entry fetch: \(totalNew, privacy: .public) new + \(readStateFlips, privacy: .public) read-state flips")
     }
 
     return EntryFetchResult(changedCount: totalNew + readStateFlips, newestCreatedAt: newestCreatedAt)
@@ -1360,7 +1436,7 @@ final class SyncEngine {
       do {
         try await fetchDueExtractedContent(using: client, writer: writer)
       } catch {
-        logger.error("Extracted content fetch failed: \(error.localizedDescription)")
+        logger.error("Extracted content fetch failed: \(error.localizedDescription, privacy: .private)")
       }
     }
   }
@@ -1440,9 +1516,9 @@ final class SyncEngine {
 
       do {
         changed = try await fetchEntriesSince(queryCutoffDate, using: client, writer: writer).changedCount
-        logger.info("Backfill complete (\(changed) changed entries)")
+        logger.info("Backfill complete (\(changed, privacy: .public) changed entries)")
       } catch {
-        logger.error("Backfill failed: \(error.localizedDescription)")
+        logger.error("Backfill failed: \(error.localizedDescription, privacy: .private)")
         changed = 0
       }
 
@@ -1479,7 +1555,7 @@ final class SyncEngine {
     do {
       outcome = try await writer.purgeEntriesOlderThan(days, now: now(), keeping: kept)
     } catch {
-      logger.error("Purge failed: \(error.localizedDescription)")
+      logger.error("Purge failed: \(error.localizedDescription, privacy: .private)")
       return []
     }
     guard outcome.purgedCount > 0 else { return [] }

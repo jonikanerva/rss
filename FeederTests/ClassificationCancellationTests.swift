@@ -180,6 +180,31 @@ struct ClassificationCancellationTests {
     for id in 1001...1003 { try await expectPending(writer, id: id) }
   }
 
+  /// A cancel before the provider setup ends the batch: a cloud provider reads
+  /// no key and sends no request.
+  @Test
+  func cancelledBatchBuildsNoProvider() async throws {
+    let writer = try await fixture()
+    let provider = FakeClassificationProvider()
+    let built = AtomicFlag()
+    let runner = ClassificationRunner(
+      writer: writer,
+      providerFactory: {
+        built.set()
+        return provider
+      }, reportProgress: { _ in })
+
+    let outcome = await Task {
+      withUnsafeCurrentTask { $0?.cancel() }
+      return await runner.runOneBatch(cutoffDate: .distantPast)
+    }.value
+
+    #expect(outcome.isCancelled)
+    #expect(!built.isSet)
+    #expect(await provider.callCount == 0)
+    for id in 1001...1003 { try await expectPending(writer, id: id) }
+  }
+
   // MARK: - Missing keys
 
   @Test
