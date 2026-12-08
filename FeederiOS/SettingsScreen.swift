@@ -73,7 +73,7 @@ struct AccountSettingsPane: View {
   private var syncEngine
   @Environment(\.modelContext)
   private var modelContext
-  /// Used only for its count. The taxonomy holds at most 255 categories.
+  /// Used only for its count.
   @Query
   private var categories: [Category]
   /// A sync is the only change of the count while the pane shows, so the
