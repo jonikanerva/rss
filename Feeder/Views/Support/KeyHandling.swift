@@ -107,3 +107,5 @@ struct BareKeyHandler: ViewModifier {
       }
   }
 }
+
+// Probe for the UI Checks start rule. Not for merge.
