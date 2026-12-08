@@ -176,6 +176,34 @@ struct ForegroundSessionTests {
     #expect(try await periodic.value("the periodic sync ends") != nil)
   }
 
+  /// The main actor runs the tick before the task of the pull, so the tick
+  /// claims the engine after the decision of the pull.
+  @Test("A pull whose task starts after a periodic tick claims the engine waits for the sync of the tick")
+  func pullWaitsForASyncThatClaimsTheEngineFirst() async throws {
+    let client = FakeFeedbinClient()
+    let gate = AsyncGate()
+    defer { gate.open() }
+    await client.setEntryPagesResponse([FeedbinFixtures.entriesPage([])])
+    await client.holdEntryPages(until: gate)
+    let (engine, _) = try await makeEngine(client: client)
+    let session = makeSession(engine, periodicSync: RecordingPeriodicSync().control)
+
+    let tick = BoundedTask { await engine.sync() }
+    let pulled = session.requestSync()
+    #expect(engine.runningSync == nil)
+    let pull = BoundedTask { await pulled.value }
+    try await waitUntil("the sync of the tick waits for its first page") {
+      await client.fetchEntryPagesCallCount == 1
+    }
+
+    #expect(!pull.isFinished)
+    gate.open()
+    try #require(try await pull.value("the pull ends") != nil)
+    #expect(engine.lastSyncDate != nil)
+    #expect(await client.fetchSubscriptionsCallCount == 1)
+    #expect(try await tick.value("the tick ends") != nil)
+  }
+
   /// The sync of Try Again has not reached the engine when the pull comes,
   /// so only the session knows that it runs.
   @Test("Pull to refresh right after Try Again joins its sync")
