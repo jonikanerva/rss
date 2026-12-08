@@ -1,0 +1,13 @@
+{
+  "id" : "7426d57b-0f22-4da6-819c-60f264aeb572",
+  "targets" : [
+    {
+      "id" : "3918cc35-69de-4537-856e-39831661949a",
+      "name" : "Feeder"
+    },
+    {
+      "id" : "a795611f-6bc0-4db6-8c54-afcf10a7a46f",
+      "name" : "FeederiOS"
+    }
+  ]
+}
