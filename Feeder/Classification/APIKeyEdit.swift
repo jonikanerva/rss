@@ -56,3 +56,5 @@ extension ClassificationSettingsModel {
     hasStoredKey ? "Edit" : "Add Key"
   }
 }
+
+// Probe for the UI Checks start rule. Not for merge.
