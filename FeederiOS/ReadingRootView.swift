@@ -27,6 +27,9 @@ struct ReadingRootView: View {
   private var badgeCounts: SidebarBadgeCounts = .empty
   @State
   private var path: [ReadingRoute] = []
+  /// One favicon cache for every article list of the stack.
+  @State
+  private var faviconStore = FaviconStore()
   /// One filter for the scope list and every article list. It stays when the
   /// user goes back, and it is not stored. `body` passes only `$filter`: it
   /// must not read the value or wrap it in a `Binding(get:set:)`, so that a
@@ -90,6 +93,7 @@ struct ReadingRootView: View {
       AccountSwitchWindowReset(timeline: timeline, selectedEntryID: articleBinding, selectedEntry: .constant(nil))
     )
     .modifier(TimelineSignalRouterModifier(timeline: timeline))
+    .background(FaviconRefreshRouter(faviconStore: faviconStore, reader: store.reader))
     .modifier(
       CategoryFolderChangeTrigger(
         categoryFolderLabels: allCategories.map(\.folderLabel), onChange: { timeline.categoryFoldersChanged() })
@@ -137,7 +141,7 @@ struct ReadingRootView: View {
         accountDataVersion: timeline.accountDataVersion, refreshVersion: timeline.listVersion,
         pinnedFeedbinEntryID: selectedRow?.feedbinEntryID, filter: $filter,
         scopeUnreadCount: timeline.hasUnreadSnapshot ? badgeCounts.unreadCount(of: selection) : nil,
-        reader: store.reader, onToggleRead: toggleRowRead, onMarkAllRead: { markAllReadTarget = $0 },
+        reader: store.reader, faviconStore: faviconStore, onToggleRead: toggleRowRead, onMarkAllRead: { markAllReadTarget = $0 },
         onRenderedUnreadChange: { timeline.visibleEntriesChanged(renderedUnreadIDs: $0) },
         onSignInAgain: { isSignInPresented = true })
     case .article(let row):

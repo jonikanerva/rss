@@ -33,6 +33,9 @@ final class TimelineListModel {
   /// The unread rows of the window, one side of the read-overlay prune of
   /// `TimelineState`.
   private(set) var renderedUnreadIDs: Set<Int> = []
+  /// The feeds of every loaded row, so the favicons of an appended page warm
+  /// too.
+  private(set) var feedIDs: Set<Int> = []
   /// The row whose appearance asks for the next page. `nil` when no page is
   /// left.
   private(set) var appendTriggerID: PersistentIdentifier?
@@ -85,6 +88,7 @@ final class TimelineListModel {
     sections = []
     allEntryIDs = []
     renderedUnreadIDs = []
+    feedIDs = []
     hasMore = false
     appendTriggerID = nil
     consumedRefreshVersion = refreshVersion
@@ -174,7 +178,7 @@ final class TimelineListModel {
       appendPageApplies(fetchStart: cursor, current: entryListCursor(of: sections))
     else { return }
     let current = EntryListFetchResult(
-      sections: sections, allEntryIDs: allEntryIDs, distinctFeedIDs: [],
+      sections: sections, allEntryIDs: allEntryIDs, distinctFeedIDs: feedIDs,
       renderedUnreadFeedbinEntryIDs: renderedUnreadIDs, hasMore: hasMore)
     apply(current.appending(page))
   }
@@ -201,6 +205,7 @@ final class TimelineListModel {
     if result.renderedUnreadFeedbinEntryIDs != renderedUnreadIDs {
       renderedUnreadIDs = result.renderedUnreadFeedbinEntryIDs
     }
+    if result.distinctFeedIDs != feedIDs { feedIDs = result.distinctFeedIDs }
     hasMore = result.hasMore
     let triggerID = appendTriggerIndex(fetchedCount: result.allEntryIDs.count, margin: Self.appendTriggerMargin)
       .flatMap { result.hasMore ? result.allEntryIDs[$0] : nil }

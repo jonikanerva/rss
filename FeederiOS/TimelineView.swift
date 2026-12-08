@@ -39,6 +39,9 @@ struct TimelineView: View {
   /// The unread rows of the loaded window changed.
   let onRenderedUnreadChange: (Set<Int>) -> Void
   let onSignInAgain: () -> Void
+  /// Owned by the reading stack, so the decoded favicons outlive a pop.
+  let faviconStore: FaviconStore
+  private let reader: DataReader
 
   @Environment(SyncEngine.self)
   private var syncEngine
@@ -50,7 +53,7 @@ struct TimelineView: View {
   init(
     selection: SidebarSelection, title: String, cutoffDate: Date, accountDataVersion: Int, refreshVersion: Int,
     pinnedFeedbinEntryID: Int?, filter: Binding<ArticleFilter>, scopeUnreadCount: Int?, reader: DataReader,
-    onToggleRead: @escaping (EntryRowDTO) -> Void, onMarkAllRead: @escaping (SidebarSelection) -> Void,
+    faviconStore: FaviconStore, onToggleRead: @escaping (EntryRowDTO) -> Void, onMarkAllRead: @escaping (SidebarSelection) -> Void,
     onRenderedUnreadChange: @escaping (Set<Int>) -> Void, onSignInAgain: @escaping () -> Void
   ) {
     self.selection = selection
@@ -65,6 +68,8 @@ struct TimelineView: View {
     self.onMarkAllRead = onMarkAllRead
     self.onRenderedUnreadChange = onRenderedUnreadChange
     self.onSignInAgain = onSignInAgain
+    self.faviconStore = faviconStore
+    self.reader = reader
     _model = State(initialValue: TimelineListModel(reader: reader))
   }
 
@@ -92,6 +97,11 @@ struct TimelineView: View {
         model.pinnedFeedbinEntryID = pinnedFeedbinEntryID
         await model.refresh(version: refreshVersion)
       }
+      .task(id: model.feedIDs) {
+        await faviconStore.ensureLoaded(feedIDs: model.feedIDs) { ids in
+          try await reader.fetchFaviconData(feedbinFeedIDs: ids)
+        }
+      }
       .onChange(of: model.renderedUnreadIDs, initial: true) { _, ids in
         onRenderedUnreadChange(ids)
       }
@@ -105,10 +115,12 @@ struct TimelineView: View {
         ForEach(model.sections) { section in
           Section(section.label) {
             ForEach(section.rows) { row in
-              ArticleRowLink(row: row, onToggleRead: onToggleRead)
-                .onAppear {
-                  if row.persistentID == model.appendTriggerID { model.requestAppend() }
-                }
+              ArticleRowLink(
+                row: row, faviconImage: faviconStore.image(for: row.feedFeedbinID), onToggleRead: onToggleRead
+              )
+              .onAppear {
+                if row.persistentID == model.appendTriggerID { model.requestAppend() }
+              }
             }
           }
         }
@@ -224,7 +236,7 @@ private struct TimelinePreviewHost: View {
         TimelineView(
           selection: .allArticles, title: "All Articles", cutoffDate: .distantPast, accountDataVersion: 0,
           refreshVersion: 0, pinnedFeedbinEntryID: nil, filter: $selectedFilter, scopeUnreadCount: hasSnapshot ? (seed ? 3 : 0) : nil,
-          reader: reader,
+          reader: reader, faviconStore: FaviconStore(),
           onToggleRead: { _ in }, onMarkAllRead: { _ in }, onRenderedUnreadChange: { _ in }, onSignInAgain: {})
       } else {
         ProgressView()

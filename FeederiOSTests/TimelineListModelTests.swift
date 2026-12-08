@@ -87,6 +87,35 @@ struct TimelineListModelTests {
     #expect(model.appendTriggerID == nil)
   }
 
+  /// The list warms the favicons of these feeds. An appended page whose feeds
+  /// left the set would show the feed initial for good.
+  @Test("The feed IDs cover every loaded page")
+  func feedIDsCoverAppendedPages() async throws {
+    let olderCount = 30
+    let count = TimelineListModel.pageSize + olderCount
+    let (writer, reader) = try await DataWriterTestSupport.makeWriterAndReader()
+    try await writer.syncFeeds([
+      FeedbinFixtures.subscription(id: 1, feedId: 100),
+      FeedbinFixtures.subscription(id: 2, feedId: 200, feedUrl: "https://example.org/feed.xml"),
+    ])
+    let entries = try (1...count).map {
+      try FeedbinFixtures.entry(
+        id: $0, feedId: $0 <= olderCount ? 200 : 100, title: "Story \($0)", published: Self.published($0))
+    }
+    _ = try await writer.persistEntries(entries, unreadIDs: Set(1...count))
+    let model = TimelineListModel(reader: reader)
+
+    await model.show(query(), refreshVersion: 0)
+    #expect(model.feedIDs == [100])
+
+    await model.appendNextPage()
+    #expect(ids(model).count == count)
+    #expect(model.feedIDs == [100, 200])
+
+    await model.show(query(showRead: true), refreshVersion: 0)
+    #expect(model.feedIDs.isEmpty)
+  }
+
   /// The list shows again when the user goes back from an article. Without
   /// the keep, the window drops to its first page.
   @Test("Showing the same query again keeps the window and its appended rows")
