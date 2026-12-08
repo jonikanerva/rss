@@ -211,8 +211,8 @@ struct ContentView: View {
       // The single writer for `selectedEntry`: resolve the one live model per
       // selection commit here, at the interface↔store boundary. Every other
       // consumer reads the memoized `@State`.
-      // A row of an entry that an account switch deleted can stay until the
-      // list refreshes. Its model must not be read.
+      // A row of an entry that an account switch or a retention purge deleted
+      // can stay until the list refreshes. Its model must not be read.
       let newEntry = newID.flatMap { syncEngine.isDeletedEntry($0) ? nil : modelContext.model(for: $0) as? Entry }
       selectedEntry = newEntry
       // Mark-read reads the live `entry.isRead`, which is fresher than the
@@ -289,6 +289,7 @@ struct ContentView: View {
         timeline: timeline, selectedEntryID: $selectedEntryID, selectedEntry: $selectedEntry)
     )
     .modifier(TimelineSignalRouterModifier(timeline: timeline))
+    .background(DeletedEntrySelectionGuard(selectedEntryID: $selectedEntryID))
     .modifier(
       CategoryFolderChangeTrigger(
         categoryFolderLabels: categoryFolderLabels,
@@ -579,9 +580,8 @@ struct ContentView: View {
     toggleRead(feedbinEntryID: selectedEntry.feedbinEntryID, storeIsRead: selectedEntry.isRead)
   }
 
-  /// A row of an entry that an account switch deleted can stay until the list
-  /// refreshes. Its ID belongs to the previous account, so it must not reach
-  /// the read queues.
+  /// A row of an entry that an account switch or a retention purge deleted can
+  /// stay until the list refreshes. Its ID must not reach the read queues.
   private func toggleRowRead(_ row: EntryRowDTO) {
     guard !syncEngine.isDeletedEntry(row.persistentID) else { return }
     toggleRead(feedbinEntryID: row.feedbinEntryID, storeIsRead: row.isRead)
@@ -778,13 +778,10 @@ struct ContentView: View {
     // claim that `startsSignedInSession` reads for every other main window.
     let syncInterval = AppDefaults.current.double(forKey: syncIntervalUserDefaultsKey).clamped(to: 60...3600, default: 300)
     syncEngine.startPeriodicSync(interval: syncInterval)
+    // The purge keeps the article that this window shows when the purge starts.
+    let kept = selectedEntry?.feedbinEntryID
     Task {
-      // The reads already filter on `publishedAt >= cutoffDate`, so this purge
-      // only stops the store growing without bound. Passing the ceiling
-      // derived from `maxRetentionAge` keeps a change to `articleKeepDays`
-      // from needing a refetch and recategorise round-trip.
-      let days = Int(maxRetentionAge / 86_400)
-      _ = try? await store.writer.purgeEntriesOlderThan(days)
+      await timeline.purgeExpiredEntries(keepingSelected: kept)
       classificationEngine.startContinuousClassification(writer: store.writer)
     }
   }
