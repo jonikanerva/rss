@@ -1,4 +1,5 @@
 import Foundation
+import SwiftData
 import Testing
 
 @testable import Feeder
@@ -937,5 +938,51 @@ struct TimelineStateTests {
 
     #expect(queuedReadIDs == [1])
     #expect(try await isRead(1, store) == true)
+  }
+
+  // MARK: - Retention
+
+  /// Entries 1 and 2 are past the 30-day retention ceiling; entry 3 is not.
+  private func seedExpired(in writer: DataWriter) async throws {
+    try await writer.syncFeeds([try FeedbinFixtures.subscription(id: 1, feedId: 100)])
+    let entries = try [(1, 40.0), (2, 31.0), (3, 2.0)].map { id, daysAgo in
+      try FeedbinFixtures.entry(
+        id: id, feedId: 100, published: formatDateForFeedbin(Date.now.addingTimeInterval(-daysAgo * 86_400)))
+    }
+    _ = try await writer.persistEntries(entries, unreadIDs: [1, 2, 3])
+  }
+
+  /// The purge of a session start keeps the selected article, guards the rows
+  /// of the deleted entries, and sends the list refresh signal.
+  @Test
+  func purgeKeepsTheSelectedArticle() async throws {
+    let (store, engine) = try await inMemory()
+    try await seedExpired(in: store.writer)
+    let timeline = makeTimeline(store: store, engine: engine)
+    let selected = try #require(try await store.writer.fetchEntrySnapshot(feedbinEntryID: 2))
+    let expired = try #require(try await store.writer.fetchEntrySnapshot(feedbinEntryID: 1))
+    let version = engine.lastPersistedPageVersion
+
+    let deleted = await timeline.purgeExpiredEntries(keepingSelected: 2)
+
+    #expect(deleted == [expired.persistentModelID])
+    #expect(try await store.writer.fetchEntrySnapshot(feedbinEntryID: 2) != nil)
+    #expect(try await store.writer.fetchEntrySnapshot(feedbinEntryID: 3) != nil)
+    #expect(engine.isDeletedEntry(expired.persistentModelID))
+    #expect(!engine.isDeletedEntry(selected.persistentModelID))
+    #expect(engine.lastPersistedPageVersion == version &+ 1)
+  }
+
+  @Test
+  func purgeWithNoSelectionDeletesEveryExpiredEntry() async throws {
+    let (store, engine) = try await inMemory()
+    try await seedExpired(in: store.writer)
+    let timeline = makeTimeline(store: store, engine: engine)
+
+    let deleted = await timeline.purgeExpiredEntries(keepingSelected: nil)
+
+    #expect(deleted.count == 2)
+    #expect(try await store.writer.fetchEntrySnapshot(feedbinEntryID: 2) == nil)
+    #expect(try await store.writer.fetchEntrySnapshot(feedbinEntryID: 3) != nil)
   }
 }

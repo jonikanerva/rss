@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import SwiftData
 import os
 
 private let logger = Logger(subsystem: "com.calmdonut.feeder", category: "TimelineState")
@@ -343,6 +344,16 @@ final class TimelineState {
     guard pendingClassificationRefresh else { return }
     pendingClassificationRefresh = false
     listVersion &+= 1
+  }
+
+  // MARK: - Retention
+
+  /// The retention purge of a session start on the Mac. It keeps the article
+  /// that the window shows. The engine guards the deleted rows and sends the
+  /// list refresh signal. Returns the deleted model IDs.
+  @discardableResult
+  func purgeExpiredEntries(keepingSelected selectedFeedbinEntryID: Int?) async -> Set<PersistentIdentifier> {
+    await readQueue.purgeExpiredEntries(keeping: selectedFeedbinEntryID.map { [$0] } ?? [])
   }
 
   // MARK: - Account switch
