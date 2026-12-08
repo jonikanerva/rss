@@ -6,8 +6,8 @@ import OSLog
 /// Downloads the feed icons that Feedbin lists (`STACK.md § 8`): an ephemeral
 /// session with no cookies, no credentials, and no response cache. The short
 /// timeouts keep one slow or dead icon host from holding a download slot for
-/// long. An icon loads over https only, under the image rule of
-/// `ArticleResourcePolicy`, and a redirect must stay on https.
+/// long. An icon loads under the image rule of `ArticleResourcePolicy`, and
+/// `allows(_:)` must pass for the request URL and for each redirect target.
 nonisolated final class FeedIconSession: Sendable {
   /// The longest wait for the next byte of one response.
   static let requestTimeout: TimeInterval = 10
@@ -43,13 +43,22 @@ nonisolated final class FeedIconSession: Sendable {
     session.finishTasksAndInvalidate()
   }
 
+  /// An icon URL must use https and carry no user and no password, so an icon
+  /// request never sends credentials to the icon host.
+  static func allows(_ url: URL) -> Bool {
+    guard url.scheme?.lowercased() == "https",
+      let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+    else { return false }
+    return components.user == nil && components.password == nil
+  }
+
   /// The icon data, or `nil` when the policy blocks the URL, the download
   /// fails, the status is not a success, or the body is empty. A blocked URL
   /// sends no request. A cancelled download also returns `nil`.
   func iconData(from source: URL) async -> Data? {
-    guard let url = ArticleResourcePolicy.imageURL(source.absoluteString) else { return nil }
+    guard let url = ArticleResourcePolicy.imageURL(source.absoluteString), Self.allows(url) else { return nil }
     do {
-      let (data, response) = try await session.data(for: URLRequest(url: url), delegate: ArticleImageRedirectGuard())
+      let (data, response) = try await session.data(for: URLRequest(url: url), delegate: FeedIconRedirectGuard())
       guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode), !data.isEmpty
       else {
         Self.logger.debug("Feed icon not loaded: \(url.absoluteString, privacy: .private)")
@@ -62,5 +71,22 @@ nonisolated final class FeedIconSession: Sendable {
       )
       return nil
     }
+  }
+}
+
+/// Refuses a redirect to a URL that `FeedIconSession.allows(_:)` rejects. The
+/// load then ends with the redirect response, which is not a success.
+nonisolated final class FeedIconRedirectGuard: NSObject, URLSessionTaskDelegate, Sendable {
+  // The completion-handler requirement: the `async` form of this requirement
+  // crashes the Swift 6.4 compiler in its Objective-C thunk.
+  func urlSession(
+    _ session: URLSession,
+    task: URLSessionTask,
+    willPerformHTTPRedirection response: HTTPURLResponse,
+    newRequest request: URLRequest,
+    completionHandler: @escaping @Sendable (URLRequest?) -> Void
+  ) {
+    guard let url = request.url, FeedIconSession.allows(url) else { return completionHandler(nil) }
+    completionHandler(request)
   }
 }

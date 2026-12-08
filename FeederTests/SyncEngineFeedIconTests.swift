@@ -349,6 +349,8 @@ nonisolated private final class RecordingIconProtocol: URLProtocol {
       redirect(to: "http://icons.example/redirected.png", from: url, client: client)
     case "/redirect-to-https.png":
       redirect(to: "https://icons.example/redirected.png", from: url, client: client)
+    case "/redirect-to-credentials.png":
+      redirect(to: "https://user:secret@other.example/redirected.png", from: url, client: client)
     case "/missing.png":
       respond(url: url, status: 404, body: Data("Not Found".utf8), client: client)
     case "/empty.png":
@@ -457,5 +459,19 @@ struct FeedIconSessionTests {
       RecordingIconProtocol.recordedURLs() == [
         "https://icons.example/redirect-to-https.png", "https://icons.example/redirected.png",
       ])
+  }
+
+  @Test
+  func iconURLWithCredentialsSendsNoRequest() async throws {
+    let session = makeSession()
+    #expect(try await iconData(session, from: "https://user:secret@icons.example/a.png") == nil)
+    #expect(RecordingIconProtocol.recordedURLs().isEmpty)
+  }
+
+  @Test
+  func redirectToURLWithCredentialsIsNotFollowed() async throws {
+    let session = makeSession()
+    #expect(try await iconData(session, from: "https://icons.example/redirect-to-credentials.png") == nil)
+    #expect(RecordingIconProtocol.recordedURLs() == ["https://icons.example/redirect-to-credentials.png"])
   }
 }
