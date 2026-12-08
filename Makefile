@@ -40,6 +40,9 @@ UI_TEST        ?= FeederUITests
 MAC_UNIT_TEST   = $(filter FeederTests FeederTests/%,$(UNIT_TEST))
 IOS_UNIT_TEST   = $(filter FeederiOSTests FeederiOSTests/%,$(UNIT_TEST))
 REPORT_DIR     ?= artifacts/local/test-reports
+# The concurrent build operations of each xcodebuild call that builds
+# (STACK.md § 3 → Build queue → Job cap).
+XCODEBUILD_JOBS ?= 4
 
 XCODEBUILD_FLAGS = \
 	-project $(PROJECT) \
@@ -124,10 +127,10 @@ lint-fix: ## Auto-fix code style (swift-format) and the project file (xcprojform
 build: ## Build for testing: the Mac app, the iPhone app, and their unit tests
 	@echo "==> build-for-testing (macOS)"
 	@mkdir -p $(DERIVED_DATA)
-	xcodebuild build-for-testing $(XCODEBUILD_FLAGS)
+	xcodebuild build-for-testing $(XCODEBUILD_FLAGS) -jobs $(XCODEBUILD_JOBS)
 	@echo "==> build-for-testing (iOS Simulator)"
 	@$(IOS_DEVICE) check-runtime
-	xcodebuild build-for-testing $(XCODEBUILD_IOS_FLAGS) -destination '$(IOS_BUILD_DESTINATION)'
+	xcodebuild build-for-testing $(XCODEBUILD_IOS_FLAGS) -destination '$(IOS_BUILD_DESTINATION)' -jobs $(XCODEBUILD_JOBS)
 
 # A Keychain access list trusts the designated requirement of the app. Automatic
 # signing with the team's Apple Development identity keeps that requirement the
@@ -145,6 +148,7 @@ install: ## Build Release and install to /Applications
 		-derivedDataPath $(DERIVED_DATA) \
 		-destination '$(DESTINATION)' \
 		-allowProvisioningUpdates \
+		-jobs $(XCODEBUILD_JOBS) \
 		ENABLE_APP_SANDBOX=NO \
 		ENABLE_HARDENED_RUNTIME=NO
 	@echo "==> install $(APP_NAME).app → $(INSTALL_DIR)"
@@ -251,6 +255,7 @@ test-stress-tsan: ## Isolated Thread-Sanitizer run of the DataReader concurrency
 	TEST_RUNNER_FEEDER_HEADLESS=1 TEST_RUNNER_FEEDER_RUN_STRESS=1 xcodebuild test \
 		$(XCODEBUILD_FLAGS) \
 		-parallel-testing-enabled NO \
+		-jobs $(XCODEBUILD_JOBS) \
 		-enableThreadSanitizer YES \
 		-only-testing:FeederTests/DataReaderConcurrencyTests
 
@@ -271,9 +276,6 @@ test-focus: UI_RESULT = artifacts/local/xcresult/ui-focus.xcresult
 test-focus: test-ui ## Owner-run focus check: the focus flows and the detail-pane VoiceOver label in one launch
 
 # test-all is gate evidence (STACK.md § 3 → Gates), so it runs every unit test.
-# RUN_START must stay `:=`, so make records HEAD and the tree state at parse
-# time, before any recipe runs. Only this recipe prints the stamp; a sub-make
-# would record its own start.
 ifneq ($(filter test-all,$(MAKECMDGOALS)),)
 ifneq ($(strip $(UNIT_TEST)),FeederTests FeederiOSTests)
 $(error make test-all runs every unit test and refuses UNIT_TEST="$(UNIT_TEST)"; use make test for a selection)
@@ -281,7 +283,29 @@ endif
 ifneq ($(origin MAC_UNIT_TEST) $(origin IOS_UNIT_TEST),file file)
 $(error make test-all runs every unit test and refuses a set MAC_UNIT_TEST or IOS_UNIT_TEST; use make test for a selection)
 endif
+# RUN_START must stay `:=` and stay above the build queue, so make records HEAD
+# and the tree state at parse time, before the queue wait. A checkout that
+# changes during the wait then gets tree=dirty. Only this recipe prints the
+# stamp; a sub-make would record its own start.
 RUN_START      := $(shell git rev-parse --verify -q HEAD 2>/dev/null)$(if $(shell git --no-optional-locks status --porcelain --untracked-files=normal 2>/dev/null || echo error),+dirty)
+endif
+
+# Stop an empty UI selector list before the build queue wait.
+ifneq ($(filter test-ui test-focus,$(MAKECMDGOALS)),)
+ifeq ($(strip $(UI_TEST)),)
+$(error The test selector list is empty; name at least one suite or method)
+endif
+endif
+
+# The build queue (STACK.md § 3 → Build queue). Keep this block after every
+# parse-time check and before any recipe. $$PPID is this make process.
+HEAVY_GOALS    := build light test test-all test-stress-tsan install test-ui test-focus
+ifneq ($(filter $(HEAVY_GOALS),$(MAKECMDGOALS)),)
+BUILD_QUEUE_HOLDER := $(shell ./Tools/BuildQueue/build_queue.sh acquire $$PPID)
+ifeq ($(strip $(BUILD_QUEUE_HOLDER)),)
+$(error The build queue gave this run no lock; the error line above states the cause)
+endif
+export FEEDER_BUILD_QUEUE_HOLDER := $(BUILD_QUEUE_HOLDER)
 endif
 
 test-all: ios-device lint build test ## Gate: lint + build + unit tests on both platforms, then the verify: line
