@@ -212,14 +212,24 @@ private func syncPreviewEngine(lastSyncDate: Date? = nil, lastError: SyncError? 
   return engine
 }
 
-#Preview("Settings") {
+@MainActor
+private func settingsScreenPreview() -> some View {
   let engine = SyncEngine.preview(account: .signedIn(username: "reader@example.com"))
   let classification = ClassificationEngine()
-  SettingsScreen()
+  return SettingsScreen()
     .environment(engine)
     .environment(classification)
     .environment(ForegroundSession(syncEngine: engine, classificationEngine: classification))
     .modelContainer(PreviewSupport.makeContainer())
+}
+
+#Preview("Settings") {
+  settingsScreenPreview()
+}
+
+#Preview("Settings - Largest Text") {
+  settingsScreenPreview()
+    .dynamicTypeSize(.accessibility5)
 }
 
 #Preview("Account - Signed In") {

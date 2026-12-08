@@ -384,12 +384,22 @@ private struct ReassignPreviewHost: View {
   editPreview { _ in FolderEditScreen(folder: nil) }
 }
 
-#Preview("Folder - Edit") {
+@MainActor
+private func folderEditPreview() -> some View {
   editPreview { context in
     let folder = Folder(label: "technology", displayName: "Technology", sortOrder: 0)
     context.insert(folder)
     return FolderEditScreen(folder: folder)
   }
+}
+
+#Preview("Folder - Edit") {
+  folderEditPreview()
+}
+
+#Preview("Folder - Edit, Largest Text") {
+  folderEditPreview()
+    .dynamicTypeSize(.accessibility5)
 }
 
 #Preview("Folder - Create Failed, Dark") {
