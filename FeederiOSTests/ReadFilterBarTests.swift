@@ -5,7 +5,8 @@ import Testing
 
 /// Pins the rules of the iPhone bottom bar and its Read/Unread filter: which
 /// scope rows show in each mode, the badge of each row, the empty state, when
-/// Mark All as Read is enabled, and the symbols of the read-state actions.
+/// Mark All as Read is enabled, which actions of the article bar apply, and
+/// the symbols of the read state.
 @MainActor
 @Suite("iPhone read filter bar")
 struct ReadFilterBarTests {
@@ -140,29 +141,88 @@ struct ReadFilterBarTests {
 
   // MARK: - Mark All as Read
 
+  /// With a snapshot, the scope count decides, whatever the list shows.
   @Test
-  func markAllIsEnabledOnlyInUnreadModeWithAnUnreadArticle() {
-    #expect(MarkAllReadAvailability.isEnabled(filter: .unread, scopeUnreadCount: 1))
-    #expect(MarkAllReadAvailability.isEnabled(filter: .unread, scopeUnreadCount: 0) == false)
-    #expect(MarkAllReadAvailability.isEnabled(filter: .read, scopeUnreadCount: 5) == false)
+  func markAllWithASnapshotFollowsTheScopeCountInUnreadModeOnly() {
+    #expect(MarkAllReadAvailability.isEnabled(filter: .unread, scopeUnreadCount: 1, listHasUnreadRow: false))
+    #expect(MarkAllReadAvailability.isEnabled(filter: .unread, scopeUnreadCount: 0, listHasUnreadRow: true) == false)
+    #expect(MarkAllReadAvailability.isEnabled(filter: .read, scopeUnreadCount: 5, listHasUnreadRow: true) == false)
   }
 
-  /// Without a snapshot the count is unknown, so the button stays usable in
-  /// Unread mode.
   @Test
-  func markAllWithoutASnapshotIsEnabledOnlyInUnreadMode() {
-    #expect(MarkAllReadAvailability.isEnabled(filter: .unread, scopeUnreadCount: nil))
-    #expect(MarkAllReadAvailability.isEnabled(filter: .read, scopeUnreadCount: nil) == false)
+  func markAllWithoutASnapshotIsDisabledForAnEmptyResolvedList() {
+    #expect(MarkAllReadAvailability.isEnabled(filter: .unread, scopeUnreadCount: nil, listHasUnreadRow: false) == false)
   }
+
+  @Test
+  func markAllWithoutASnapshotIsEnabledForAResolvedListWithAnUnreadRow() {
+    #expect(MarkAllReadAvailability.isEnabled(filter: .unread, scopeUnreadCount: nil, listHasUnreadRow: true))
+    #expect(MarkAllReadAvailability.isEnabled(filter: .read, scopeUnreadCount: nil, listHasUnreadRow: true) == false)
+  }
+
+  /// A list that is not resolved yet tells nothing, so the button waits.
+  @Test
+  func markAllWithoutASnapshotIsDisabledWhileTheListIsNotResolved() {
+    #expect(MarkAllReadAvailability.isEnabled(filter: .unread, scopeUnreadCount: nil, listHasUnreadRow: nil) == false)
+  }
+
+  // MARK: - Article bar
+
+  @Test
+  func everyArticleActionAppliesWhileTheArticleLoadsOrShows() {
+    for phase in [ArticleContentPhase.loading, .loaded(Self.article)] {
+      let actions = ArticleBarActions(phase: phase, storedLink: "https://example.com/1")
+      #expect(actions.canSwitchReader)
+      #expect(actions.canToggleRead)
+      #expect(actions.link == URL(string: "https://example.com/1"))
+    }
+  }
+
+  @Test
+  func aFailedReadKeepsTheReadToggleAndTheLink() {
+    let actions = ArticleBarActions(phase: .failed, storedLink: "https://example.com/1")
+    #expect(actions.canSwitchReader == false)
+    #expect(actions.canToggleRead)
+    #expect(actions.link != nil)
+  }
+
+  @Test
+  func anArticleThatTheStoreDoesNotHoldKeepsOnlyItsLink() {
+    let actions = ArticleBarActions(phase: .unavailable, storedLink: "https://example.com/1")
+    #expect(actions.canSwitchReader == false)
+    #expect(actions.canToggleRead == false)
+    #expect(actions.link != nil)
+  }
+
+  @Test
+  func aDeletedEntryHasNoAction() {
+    let actions = ArticleBarActions(phase: nil, storedLink: "https://example.com/1")
+    #expect(actions == ArticleBarActions(phase: .unavailable, storedLink: ""))
+    #expect(actions.link == nil)
+  }
+
+  /// Share and Open in Browser apply only to an http or https link.
+  @Test
+  func onlyAWebLinkCanBeSharedOrOpened() {
+    #expect(ArticleBarActions(phase: .loading, storedLink: "http://example.com/1").link != nil)
+    #expect(ArticleBarActions(phase: .loading, storedLink: "mailto:news@example.com").link == nil)
+    #expect(ArticleBarActions(phase: .loading, storedLink: "").link == nil)
+  }
+
+  private static let article = ArticleContentDTO(
+    feedbinEntryID: 1, title: "Title", author: nil, url: "https://example.com/1",
+    publishedAt: Date(timeIntervalSince1970: 1_789_560_000), headerDate: "", displayDomain: nil, feedHTML: "",
+    faviconBase64: nil, feedTitleInitial: "T", articleBlocksData: nil, plainText: "")
 
   // MARK: - Symbols
 
-  /// Mark All as Read in the article list uses the same symbol. The test
-  /// checks the shared constants only: it does not see whether a button uses
-  /// them.
+  /// An unread article shows the outline checkmark and a read article the
+  /// filled checkmark. Mark All as Read uses the outline checkmark too. The
+  /// test checks the shared constants only: it does not see whether a button
+  /// uses them.
   @Test
-  func markReadUsesTheCheckmarkAndMarkUnreadKeepsTheEnvelope() {
+  func theReadStateUsesTheOutlineAndTheFilledCheckmark() {
     #expect(ReadStateSymbol.markRead == "checkmark.circle")
-    #expect(ReadStateSymbol.markUnread == "envelope.badge")
+    #expect(ReadStateSymbol.markUnread == "checkmark.circle.fill")
   }
 }
