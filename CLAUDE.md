@@ -28,8 +28,8 @@ These reservations narrow the doctrine defaults for every task:
 - **Merge:** the owner merges every PR. The lead never runs `gh pr merge`
   unless the owner asks in that task. The lead delivers a PR that is ready
   for owner review and stops. When the owner asks the lead to merge, the lead
-  uses a merge commit, and the owner decides on each pending owner-run check
-  first. A release is the owner's local `make install` for the Mac app
+  uses a merge commit, and the owner decides first on each pending check.
+  A release is the owner's local `make install` for the Mac app
   (`STACK.md § 16`) and the owner's install of the iPhone app from Xcode
   with development signing.
 - **Governance files:** edits to `VISION.md`, `DOCTRINE.md`, this file, or
@@ -37,7 +37,9 @@ These reservations narrow the doctrine defaults for every task:
 - **Repository settings:** `gh api` calls that change repository settings need
   an explicit owner request.
 - **Owner-run checks:** agents do not run the owner-run checks in
-  `STACK.md § 3 → Gates` unless the owner asks in that task.
+  `STACK.md § 3 → Gates` (the owner trace, and the local UI commands
+  `make test-focus` and `make test-ui`) unless the owner asks in that task.
+  Xcode Cloud runs the UI checks.
 - **Follow-up issues:** the owner authorises one kind of backlog change. When
   planning or review defers an item out of the current scope, file it as a
   GitHub issue labelled `follow-up`. Other new or restructured issues need an
@@ -81,19 +83,21 @@ from `STACK.md → Build & verify commands`. Additional checks must also have a
 named entry there. Never invoke the underlying tools directly. Never invent a
 successful command.
 During development, run the fast check and the tests of the changed parts
-(`STACK.md § 3`). Run the full `$VERIFY_CMD` once for each version to be
-merged, as `DOCTRINE.md` P9 assigns it: the reviewer for a change with a
-high-class part, otherwise the lead. Do not repeat a valid full run. The
-party that runs it reports the head SHA, the integration base, and the
-`verify:` stamp line (`STACK.md § 3 → Gates`).
+(`STACK.md § 3`). The Xcode Cloud workflow `Pull Request Gate` is the full
+verification run of each version to be merged (`DOCTRINE.md` P6 and P9,
+`STACK.md § 3 → Xcode Cloud`). The lead, and the reviewer for a change with
+a high-class part, confirm its success on the PR head and report the head
+SHA. When Xcode Cloud is not available, the full `$VERIFY_CMD` runs locally,
+as `STACK.md § 3 → Xcode Cloud` states. The party that runs it reports the
+head SHA, the integration base, and the `verify:` stamp line.
 
 A review PASS covers the reviewed version only. Before the hand-off, confirm
 that the current PR head, current base, required checks, and required
 independent review still match. Reverify the affected integrated result after
-changes. List each triggered owner-run check as pending or with its result.
-Feeder has one remote CI, the Xcode Cloud pilot in `STACK.md § 3`. Its check
-is not a required check. Do not create another CI pipeline or change
-repository settings.
+changes. List each triggered check with its result, or as pending.
+Feeder has one remote CI, Xcode Cloud (`STACK.md § 3 → Xcode Cloud`). Its
+gate is a contract rule that the lead checks, not a required check in
+GitHub. Do not create another CI pipeline or change repository settings.
 
 The owner merges and releases (Owner reservations). Follow the release and
 recovery procedures in `STACK.md § 16`.

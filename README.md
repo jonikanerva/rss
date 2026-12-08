@@ -28,12 +28,18 @@ Articles synced from [Feedbin](https://feedbin.com/) appear in strict newest-fir
 Requires Xcode 27.2 and a Feedbin account.
 
 ```bash
-make test-all   # lint + build + unit tests
+make test-all   # lint + build + unit tests (local fallback of the Xcode Cloud gate)
 make build      # build only
 make light      # fast check: lint + build, no tests
-make test-focus # owner-run focus check
-make test-ui UI_TEST=FeederUITests/FeederUITests/testVercelSettingsKeyboardSmoke  # owner-run settings check
+make test-focus # focus check, local debug (takes over the screen)
+make test-ui UI_TEST=FeederUITests/FeederUITests/testVercelSettingsKeyboardSmoke  # settings check, local debug
 ```
+
+Xcode Cloud runs the gate for each pull request: the workflow
+`Pull Request Gate` runs the lint and the unit tests on both platforms, and the
+workflow `UI Checks` runs the UI checks when the change touches a UI path. A
+pull request that changes only Markdown files starts no `Pull Request Gate`
+run. See `STACK.md` § 3 → Xcode Cloud.
 
 Open `Feeder.xcodeproj` in Xcode to run.
 

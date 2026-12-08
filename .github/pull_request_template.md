@@ -32,9 +32,10 @@ The owner merges this PR (`CLAUDE.md → Owner reservations`), unless the owner 
 - Risk class and expected size (`STACK.md § 0`, `DOCTRINE.md` P1): <high or light, the high-class surfaces, changed lines>
 - Version and integration base: <head SHA and base SHA>
 - Fast check and changed suites: <`make light` and each `make test UNIT_TEST=…` with its result>
-- Full `$VERIFY_CMD` (once, by the reviewer for a high-class change, otherwise by the lead): `verify: head=<sha> tree=clean result=Passed tests=<n>` or pending for that party
+- Gate run (`STACK.md § 3 → Xcode Cloud`): <`Pull Request Gate` success on <SHA> / pending / no run: Markdown-only PR>. Fallback only: `verify: head=<sha> tree=clean result=Passed tests=<n> ios_result=Passed ios_tests=<n>` and the party that ran it
 - Hot-path gate (`STACK.md § 4`): <not triggered / no new hot-path work and why / test and signpost per unit>
-- Owner-run checks (`STACK.md § 3 → Gates`): <none triggered / `ran on <SHA>: PASS` / `triggered, pending owner run`>
+- UI checks (`STACK.md § 3 → Gates`): <not triggered / `UI Checks: success on <SHA>` / pending>
+- Owner trace (`STACK.md § 3 → Gates`): <not triggered / `ran on <SHA>: PASS` / `triggered, pending owner run`>
 - Other triggered gates: <`make test-stress-tsan`, schema migration test, or none>
 - States handled (user-facing surfaces): <each applicable state and its preview, or not applicable>
 - Privacy declaration (`PrivacyInfo.xcprivacy`): <updated, or no new required-reason API>

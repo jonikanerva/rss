@@ -145,13 +145,19 @@ among valid items and the whole-operation failure where each can occur.
 
 Derive checks from acceptance criteria and risks. Automate verification where
 practical. During development, run the fast check and the tests of the
-changed parts (`STACK.md` §3). Before merge, run the full `$VERIFY_CMD`
-locally once on the version to be merged, integrated with the current base.
-P9 names who runs it. Do not repeat a valid full run. Missing or
-failed mandatory local checks block merge. Existing required CI checks must
-also pass and must not be bypassed. CI is optional: its absence does not block
-autonomous merge when local verification and other acceptance conditions pass.
-Do not require a CI pipeline or related repository-setting changes.
+changed parts (`STACK.md` §3). Before merge, run the full verification once
+on the version to be merged, integrated with the current base. A local full
+run uses `$VERIFY_CMD`. `STACK.md` MAY name a required CI run that does the
+work of `$VERIFY_CMD` as this full run. Then the CI run is
+the full run, and the full run is local only when the CI service is not
+available. Otherwise the full run is local. `STACK.md` MAY name changes that
+cannot affect the build or the tests, such as documentation-only changes;
+they need no full run. P9 names who runs or confirms the full run. Do not
+repeat a valid full run. Missing or failed mandatory checks block merge.
+Existing required CI checks must also pass and must not be bypassed. CI is
+optional: without a required CI run, local verification and the other
+acceptance conditions are enough for autonomous merge. Do not demand a new
+CI pipeline or related repository-setting changes.
 Required checks must pass before acceptance, subject only to a
 reviewed exception under the Exceptions section. A pending owner-only test
 that is necessary for safe release blocks merge. Seek an automatic equivalent
@@ -314,7 +320,9 @@ exist. A typo, clarifying documentation, or another low-impact change needs
 no separate reviewer unless the owner or local rules require it; the lead
 verifies it. A material light-class change gets one review round that relies
 on the recorded evidence. A change with a high-class part also gets the
-reviewer's own full run below. Required automated checks apply in each case.
+reviewer's check of the full run below: a confirmation of the required CI
+run, or the reviewer's own local run. Required automated checks apply in
+each case.
 
 A blocking finding is a defect in behaviour, privacy, or data, a broken
 owner rule, or a failed or missing required check. A false or stale
@@ -327,11 +335,24 @@ finding in a high-class part gets a new review of the changed part.
 Mutation tables, history tables, and a line-by-line reading are tools for
 the high class, not default demands.
 
-The full `$VERIFY_CMD` runs once for each version to be merged. Before
-review, the implementer runs the fast check and the tests of the changed
-parts, and waits for a green required CI result where the repository has
-CI. `STACK.md` §3 names each required test that CI does not run; the
-implementer runs it when the change touches its surface. For a change with
+The full verification runs once for each version to be merged that needs a
+full run under P6. The full-run rules below apply only to such a version.
+Before review, the implementer runs the fast check and the tests of the
+changed parts, and waits for a green required CI result where the repository
+has CI and the CI service is available. `STACK.md` §3 names each required test that CI does not run; the
+implementer runs it when the change touches its surface.
+
+Where `STACK.md` names a required CI run as the full run, that run is the
+full run for every change that needs one. It runs in a clean, isolated environment on the
+PR head integrated with the current base. For a change with a high-class
+part, the reviewer confirms that this run passed on the head and the
+integration base of the version under review, and records both revisions.
+The reviewer does not make a full run of its own. A missing or failed CI run
+is FAIL. When the head or the integration base changes, a new CI run on the
+new version replaces the earlier result.
+
+The rules below apply to a local full run: where `STACK.md` names no
+required CI run, and when the CI service is not available. For a change with
 a high-class part, the reviewer runs the full `$VERIFY_CMD` once, in an
 isolated clean checkout of the PR head integrated with the current base, on
 the version that it would otherwise pass. The reviewer records both input
