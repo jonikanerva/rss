@@ -335,14 +335,15 @@ finding in a high-class part gets a new review of the changed part.
 Mutation tables, history tables, and a line-by-line reading are tools for
 the high class, not default demands.
 
-The full verification runs once for each version to be merged. Before
-review, the implementer runs the fast check and the tests of the changed
-parts, and waits for a green required CI result where the repository has
-CI. `STACK.md` §3 names each required test that CI does not run; the
+The full verification runs once for each version to be merged that needs a
+full run under P6. The full-run rules below apply only to such a version.
+Before review, the implementer runs the fast check and the tests of the
+changed parts, and waits for a green required CI result where the repository
+has CI and the CI service is available. `STACK.md` §3 names each required test that CI does not run; the
 implementer runs it when the change touches its surface.
 
 Where `STACK.md` names a required CI run as the full run, that run is the
-full run for every change. It runs in a clean, isolated environment on the
+full run for every change that needs one. It runs in a clean, isolated environment on the
 PR head integrated with the current base. For a change with a high-class
 part, the reviewer confirms that this run passed on the head and the
 integration base of the version under review, and records both revisions.

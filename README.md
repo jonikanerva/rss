@@ -35,9 +35,11 @@ make test-focus # focus check, local debug (takes over the screen)
 make test-ui UI_TEST=FeederUITests/FeederUITests/testVercelSettingsKeyboardSmoke  # settings check, local debug
 ```
 
-Xcode Cloud runs the gate for each pull request: the lint, the unit tests on
-both platforms, and the UI checks when the change touches a UI path. See
-`STACK.md` § 3 → Xcode Cloud.
+Xcode Cloud runs the gate for each pull request: the workflow
+`Pull Request Gate` runs the lint and the unit tests on both platforms, and the
+workflow `UI Checks` runs the UI checks when the change touches a UI path. A
+pull request that changes only Markdown files starts no `Pull Request Gate`
+run. See `STACK.md` § 3 → Xcode Cloud.
 
 Open `Feeder.xcodeproj` in Xcode to run.
 
