@@ -27,7 +27,6 @@ struct ReadingRootView: View {
   private var badgeCounts: SidebarBadgeCounts = .empty
   @State
   private var path: [ReadingRoute] = []
-  /// One favicon cache for every article list of the stack.
   @State
   private var faviconStore = FaviconStore()
   /// One filter for the scope list and every article list. It stays when the

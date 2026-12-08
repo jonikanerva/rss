@@ -11,9 +11,9 @@ import Testing
 
 // MARK: - FaviconStore
 
-/// The store's contract: decode once per feed, dedupe in-flight ids,
-/// negative-cache no-favicon feeds, and un-mark a batch on loader failure so
-/// a later reload can retry. The loader is closure-injected, so every case
+/// The store's contract: create one image per feed, dedupe in-flight ids,
+/// negative-cache no-favicon feeds, and un-mark a batch on loader failure or
+/// cancellation so a later load can retry. The loader is closure-injected, so every case
 /// runs against a fake with no container and no network.
 @MainActor
 struct FaviconStoreTests {
@@ -113,6 +113,36 @@ struct FaviconStoreTests {
     }
     #expect(loaderCalls == 2)
     #expect(store.image(for: 3) != nil)
+  }
+
+  /// The user leaves the list while the read runs. The cancelled load
+  /// creates no image, and the feed does not stay in flight.
+  @Test
+  func cancelledLoadCachesNothingAndALaterLoadRetries() async throws {
+    let store = FaviconStore()
+    let png = try Self.tinyPNG()
+    let (started, startedContinuation) = AsyncStream<Void>.makeStream()
+    let (release, releaseContinuation) = AsyncStream<Void>.makeStream()
+    let warm = Task {
+      await store.ensureLoaded(feedIDs: [4]) { _ in
+        startedContinuation.yield()
+        for await _ in release { break }
+        return [4: png]
+      }
+    }
+    for await _ in started { break }
+    warm.cancel()
+    releaseContinuation.yield()
+    await warm.value
+    #expect(store.image(for: 4) == nil)
+
+    var requested: [Set<Int>] = []
+    await store.ensureLoaded(feedIDs: [4]) { ids in
+      requested.append(ids)
+      return [4: png]
+    }
+    #expect(requested == [[4]])
+    #expect(store.image(for: 4) != nil)
   }
 
   @Test

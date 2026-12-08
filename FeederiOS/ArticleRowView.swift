@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 
 /// One iPhone article row, rendered from its `EntryRowDTO` snapshot and the
-/// pre-decoded favicon, with no store access. It has no fixed height: it grows
+/// favicon image of `FaviconStore`, with no store access. It has no fixed height: it grows
 /// with Dynamic Type. The favicon box scales with the title style up to a
 /// limit, so it stays beside the first title line and leaves the title its
 /// width at the accessibility sizes.
@@ -32,7 +32,7 @@ struct ArticleRowView: View {
       // The favicon is decorative: the row label names the article.
       FaviconView(
         image: faviconImage, fallbackLetter: row.feedInitial,
-        fallbackFont: .system(size: faviconSide / 2, weight: .bold)
+        fallbackLetterSize: faviconSide / 2
       )
       .frame(width: faviconSide, height: faviconSide)
       .padding(.top, faviconTopPadding)
@@ -187,8 +187,6 @@ struct ArticleRowLink: View {
 
 // MARK: - Previews
 
-/// A drawn stand-in favicon, so the previews cover the favicon-image state
-/// next to the feed-initial fallback.
 @MainActor
 private func previewFavicon() -> UIImage {
   UIGraphicsImageRenderer(size: CGSize(width: 24, height: 24)).image { context in
@@ -244,7 +242,6 @@ private func previewRow(_ kind: PreviewRow, id: PersistentIdentifier) -> EntryRo
   }
 }
 
-/// Feed 1 has a favicon. Feed 2 and a row with no feed show the initial.
 @MainActor
 private func previewList(_ kinds: [PreviewRow]) -> some View {
   let ids = PreviewSupport.mintEntryIdentifiers(count: kinds.count)

@@ -39,9 +39,7 @@ struct TimelineView: View {
   /// The unread rows of the loaded window changed.
   let onRenderedUnreadChange: (Set<Int>) -> Void
   let onSignInAgain: () -> Void
-  /// Owned by the reading stack, so the decoded favicons outlive a pop.
   let faviconStore: FaviconStore
-  private let reader: DataReader
 
   @Environment(SyncEngine.self)
   private var syncEngine
@@ -69,7 +67,6 @@ struct TimelineView: View {
     self.onRenderedUnreadChange = onRenderedUnreadChange
     self.onSignInAgain = onSignInAgain
     self.faviconStore = faviconStore
-    self.reader = reader
     _model = State(initialValue: TimelineListModel(reader: reader))
   }
 
@@ -97,10 +94,8 @@ struct TimelineView: View {
         model.pinnedFeedbinEntryID = pinnedFeedbinEntryID
         await model.refresh(version: refreshVersion)
       }
-      .task(id: model.feedIDs) {
-        await faviconStore.ensureLoaded(feedIDs: model.feedIDs) { ids in
-          try await reader.fetchFaviconData(feedbinFeedIDs: ids)
-        }
+      .task(id: model.faviconWarmVersion) {
+        await model.warmFavicons(into: faviconStore)
       }
       .onChange(of: model.renderedUnreadIDs, initial: true) { _, ids in
         onRenderedUnreadChange(ids)

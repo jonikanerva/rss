@@ -14,23 +14,14 @@ import os
 
 // MARK: - Favicon Store
 
-/// MainActor-owned favicon cache for the article list: one decoded
-/// `PlatformImage` per feed.
-///
-/// MainActor, because the image type is not `Sendable` and every consumer is a
-/// row render, so the render-path lookup is a plain dictionary read with no hop.
-/// The decode runs in `ensureLoaded` and `reloadMissing(load:)`, never in
-/// `body` (`STACK.md § 7`).
-///
-/// No eviction, no disk, no network: the cache holds one small image per
-/// subscription, lives for the app's lifetime, and takes its source of truth
-/// from the store column that sync maintains. The sync writes the icons after
-/// the entries, so `FaviconRefreshRouter` retries the misses after each icon
-/// write.
+/// The favicon cache of one owner: a Mac window, or the iPhone reading stack.
+/// One image per feed, created from the store column outside `body`. No
+/// eviction, no disk, no network. The sync writes the icons after the
+/// entries, so `FaviconRefreshRouter` retries the misses after each icon write.
 @MainActor
 @Observable
 final class FaviconStore {
-  /// Decoded favicon per `feedbinFeedID`. `body` reads via `image(for:)`.
+  /// The favicon per `feedbinFeedID`. `body` reads via `image(for:)`.
   private(set) var images: [Int: PlatformImage] = [:]
   /// In-flight dedupe and negative cache: ids already handed to a loader. A
   /// feed the loader returned no data for stays here, renders the initials
@@ -53,14 +44,15 @@ final class FaviconStore {
     let missing = feedIDs.subtracting(attempted)
     guard !missing.isEmpty else { return }
     attempted.formUnion(missing)
-    do {
-      let faviconData = try await load(missing)
-      for (id, data) in faviconData {
-        if let image = PlatformImage(data: data) { images[id] = image }
-      }
-    } catch {
+    let signpost = perfSignposter.beginInterval(PerformanceSignpostName.faviconLoad)
+    defer { perfSignposter.endInterval(PerformanceSignpostName.faviconLoad, signpost) }
+    // A cancelled load creates no image and un-marks its feeds, so a later
+    // load of the same feeds reads them again.
+    guard let faviconData = try? await load(missing), !Task.isCancelled else {
       attempted.subtract(missing)
+      return
     }
+    cacheImages(from: faviconData)
   }
 
   /// Load again each attempted feed that has no image, after the sync writes
@@ -71,7 +63,11 @@ final class FaviconStore {
     guard !missing.isEmpty else { return }
     let signpost = perfSignposter.beginInterval(PerformanceSignpostName.faviconReload)
     defer { perfSignposter.endInterval(PerformanceSignpostName.faviconReload, signpost) }
-    guard let faviconData = try? await load(missing) else { return }
+    guard let faviconData = try? await load(missing), !Task.isCancelled else { return }
+    cacheImages(from: faviconData)
+  }
+
+  private func cacheImages(from faviconData: [Int: Data]) {
     for (id, data) in faviconData {
       if let image = PlatformImage(data: data) { images[id] = image }
     }
@@ -104,14 +100,13 @@ struct FaviconRefreshRouter: View {
 
 // MARK: - Favicon View
 
-/// The favicon slot: a pre-decoded image when `FaviconStore` has one, and the
+/// The favicon slot: the image of `FaviconStore` when it has one, and the
 /// feed-initial fallback in the same fixed box otherwise, so a cache miss
-/// causes no layout shift. The decode happens once per feed in the store, never
-/// here.
+/// causes no layout shift.
 struct FaviconView: View {
   let image: PlatformImage?
   let fallbackLetter: String
-  var fallbackFont: Font = .system(size: 12, weight: .bold)
+  var fallbackLetterSize: CGFloat = 12
 
   var body: some View {
     Group {
@@ -139,7 +134,7 @@ struct FaviconView: View {
       RoundedRectangle(cornerRadius: 4)
         .fill(Color.secondary.opacity(0.2))
       Text(fallbackLetter)
-        .font(fallbackFont)
+        .font(.system(size: fallbackLetterSize, weight: .bold))
         .foregroundStyle(.secondary)
     }
   }

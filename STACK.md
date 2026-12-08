@@ -278,7 +278,8 @@ When one of these feels slow more than once, the owner records a trace: a sideba
 | `read-state-refresh` | Read state from another device shows late after the app becomes active, or the UI is slow at activation. The interval is one read-state routine: the push, the unread-IDs request, and the store write on the `DataWriter` actor. |
 | `read-intent-queue` | An article open or a mark as read or unread is slow. The interval is the `UserDefaults` write of the read-state queues on the main actor (§ 14). |
 | `feed-icon-write` | Feed icons show late, or the UI is slow while the icons download. The interval is one write of downloaded feed icons on the `DataWriter` actor. |
-| `favicon-reload` | The article list is slow after an icon write of the sync. The interval is the read of the missing favicons of one Mac window, or of the iPhone reading stack, on the `DataReader` actor and their decode on the main actor. |
+| `favicon-load` | Favicons show late when an article list opens or gets a page. The interval is the read of the favicons that one Mac window, or the iPhone reading stack, has not tried yet, on the `DataReader` actor, and the image creation on the main actor. |
+| `favicon-reload` | The article list is slow after an icon write of the sync. The interval is the read of the missing favicons of one Mac window, or of the iPhone reading stack, on the `DataReader` actor and the image creation on the main actor. |
 
 ### Rollback
 
