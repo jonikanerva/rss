@@ -118,3 +118,5 @@ nonisolated func entryListSectionLabel(for date: Date, now: Date) -> String {
   let year = date.formatted(.dateTime.year())
   return "\(weekday) \(day). \(month) \(year)"
 }
+
+// Probe for the UI Checks start rule. Not for merge.
