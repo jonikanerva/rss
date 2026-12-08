@@ -182,8 +182,8 @@ struct FeederMigrationPlanTests {
     try expectUserDataSurvives(in: ModelContext(reopened))
   }
 
-  /// Check that every row and every kept display field of the populated
-  /// fixture stores is in the migrated store that `context` reads.
+  /// Check the fixture rows and selected field values in the migrated store
+  /// that `context` reads.
   @MainActor
   static func expectUserDataSurvives(in context: ModelContext) throws {
     let folders = try context.fetch(FetchDescriptor<Folder>())

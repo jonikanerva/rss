@@ -150,8 +150,8 @@ struct CategoryEditScreen: View {
 
 /// The confirmation for the removal of a category that holds articles. The
 /// user picks the category that takes the articles. A sheet with a picker,
-/// not a dialog: a dialog holds at most three buttons, and the taxonomy can
-/// hold more targets.
+/// not a dialog: Feeder limits a confirmation dialog to three buttons, and the
+/// taxonomy can hold more targets.
 struct CategoryReassignScreen: View {
   let sourceDisplayName: String
   let articleCount: Int

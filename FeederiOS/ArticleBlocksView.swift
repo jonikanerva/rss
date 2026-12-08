@@ -109,8 +109,6 @@ private struct ArticleBlockImage: View {
           .aspectRatio(contentMode: .fit)
           .clipShape(RoundedRectangle(cornerRadius: 6))
           .accessibilityLabel(alt)
-          // An empty alt text marks a decorative image, as in HTML.
-          .accessibilityHidden(alt.isEmpty)
       case .failed:
         EmptyView()
       case .loading:

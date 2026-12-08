@@ -7,9 +7,9 @@ import Testing
 /// Opens an on-disk store of an older schema through the launch steps of the
 /// iPhone app: the store open of `AppLaunch.openStore` and the bootstrap of
 /// `AppLaunch.bootstrap`, from the scene and from a background refresh with no
-/// scene phase (`STACK.md § 5`, § 9). The bootstrap writes the seeded flag to
-/// `AppDefaults.current`, which is the isolated suite only on the headless
-/// host.
+/// scene phase (`STACK.md § 5`, § 9). The suite runs only on the headless
+/// host, where `AppDefaults.current` is the accountless suite. The bootstrap
+/// writes the seeded flag to that suite.
 @MainActor
 @Suite("iPhone store upgrade", .serialized, .timeLimit(.minutes(1)), .enabled(if: HeadlessMode.isEnabled))
 struct IOSStoreUpgradeTests {
