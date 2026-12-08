@@ -221,11 +221,13 @@ struct ScopeListView: View {
         Button("Settings", systemImage: "gearshape", action: onShowSettings)
       }
       StatusSubtitleToolbar()
-      ToolbarSpacer(.flexible, placement: .bottomBar)
-      ToolbarItem(placement: .bottomBar) {
-        ArticleFilterPicker(filter: $filter)
-      }
-      ToolbarSpacer(.flexible, placement: .bottomBar)
+    }
+    .feederBottomBar {
+      EmptyView()
+    } center: {
+      ArticleFilterPicker(filter: $filter)
+    } trailing: {
+      EmptyView()
     }
   }
 
