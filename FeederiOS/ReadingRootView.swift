@@ -142,7 +142,7 @@ struct ReadingRootView: View {
         onSignInAgain: { isSignInPresented = true })
     case .article(let row):
       if syncEngine.isDeletedEntry(row.persistentID) {
-        ArticleUnavailableView()
+        DeletedArticleScreen(row: row)
       } else {
         OpenArticleScreen(row: row, timeline: timeline, reader: store.reader, onToggleRead: toggleRead)
       }

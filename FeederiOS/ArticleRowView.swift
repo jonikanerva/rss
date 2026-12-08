@@ -52,11 +52,13 @@ struct ArticleRowView: View {
   }
 }
 
-/// The SF Symbols of the read-state actions. Mark as Read of one article and
-/// Mark All as Read use the same symbol, so one symbol means "make read".
+/// The SF Symbols of the read state. An unread article shows the outline
+/// checkmark, which also marks it read, and a read article shows the filled
+/// checkmark, which marks it unread. Mark All as Read uses the outline
+/// checkmark too, so one symbol means "make read".
 enum ReadStateSymbol {
   static let markRead = "checkmark.circle"
-  static let markUnread = "envelope.badge"
+  static let markUnread = "checkmark.circle.fill"
 }
 
 /// The label of the action that toggles the read state of one article.
@@ -72,14 +74,42 @@ struct ToggleReadLabel: View {
   }
 }
 
-/// The link of an article that Open in Browser opens: only an http or https
-/// link, as for a link inside the article (`STACK.md § 8`).
+/// The link of an article that Open in Browser opens and Share shares: only
+/// an http or https link, as for a link inside the article (`STACK.md § 8`).
 nonisolated func browserURL(forEntryLink storedLink: String) -> URL? {
   entryLinkURL(from: storedLink).flatMap { ArticleResourcePolicy.allowsLinkOpen($0) ? $0 : nil }
 }
 
+/// Shares the link of an article with the system share sheet. Without a link
+/// that `browserURL(forEntryLink:)` accepts, the action shows disabled. The
+/// preview carries the title, so the share sheet does not fetch the link
+/// metadata from the article site.
+struct ShareArticleLink: View {
+  let link: URL?
+  let title: String?
+
+  var body: some View {
+    if let link {
+      ShareLink(item: link, preview: SharePreview(title ?? "Untitled")) {
+        label
+      }
+    } else {
+      Button {
+      } label: {
+        label
+      }
+      .disabled(true)
+    }
+  }
+
+  private var label: some View {
+    Label("Share", systemImage: "square.and.arrow.up")
+  }
+}
+
 /// The tappable row: it opens the article, and its leading swipe and its
-/// context menu toggle the read state.
+/// context menu toggle the read state. The context menu also shares the
+/// article link.
 struct ArticleRowLink: View {
   let row: EntryRowDTO
   let onToggleRead: (EntryRowDTO) -> Void
@@ -99,11 +129,15 @@ struct ArticleRowLink: View {
       ArticleRowView(row: row)
     }
     .swipeActions(edge: .leading, allowsFullSwipe: true) {
+      // Swipe actions apply the fill variant to every symbol, which would
+      // show the read symbol for an unread article.
       toggleReadButton
+        .environment(\.symbolVariants, .none)
         .tint(.blue)
     }
     .contextMenu {
       toggleReadButton
+      ShareArticleLink(link: browserURL(forEntryLink: row.url), title: row.title)
       if let url = browserURL(forEntryLink: row.url) {
         Link(destination: url) {
           Label("Open in Browser", systemImage: "safari")
