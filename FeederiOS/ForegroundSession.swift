@@ -48,7 +48,8 @@ struct PeriodicSyncControl {
 @Observable
 final class ForegroundSession {
   /// Bumps at each start of the periodic sync. The view runs the session
-  /// start work, the retention purge, once for each bump.
+  /// start work, the retention purge, once for each bump. A background run
+  /// reads it to find a scene sync that started after the run started.
   private(set) var sessionStartCount = 0
 
   @ObservationIgnored
@@ -182,7 +183,7 @@ final class ForegroundSession {
   // MARK: - Background refresh
 
   /// Replaces the pending background refresh request. The returned task ends
-  /// when the scheduler has the request.
+  /// when the submit ends.
   @discardableResult
   func scheduleBackgroundRefresh() -> Task<Void, Never> {
     changeSchedule(backgroundRefreshSchedule.submit)
@@ -205,15 +206,19 @@ final class ForegroundSession {
   }
 
   /// The sync, and then the classification drain, of a background run. A
-  /// second run joins the running work. An expiration cancels the work only
-  /// when no other run waits and no scene is active or inactive, and returns
-  /// at once.
-  func runBackgroundWork() async -> BackgroundRefreshOutcome {
+  /// second run joins the running work. A run starts no work when a scene is
+  /// active, or started its periodic sync after `sessionStartsBeforeRun`. An
+  /// expiration cancels the work only when no other run waits and no scene is
+  /// active or inactive, and returns at once.
+  func runBackgroundWork(sessionStartsBeforeRun: Int) async -> BackgroundRefreshOutcome {
     // A launch in the background can have no scene phase, so nothing set the
     // hold that keeps the classification loop stopped.
     if scenePhase == nil { classificationEngine.suspendInBackground(keepingBackgroundDrain: true) }
     guard !Task.isCancelled else { return .expired }
-    if case .idle = backgroundWork { startBackgroundWork() }
+    if case .idle = backgroundWork {
+      guard scenePhase != .active, sessionStartCount == sessionStartsBeforeRun else { return .sceneOwnsWork }
+      startBackgroundWork()
+    }
     guard let id = backgroundWork.id, let work = backgroundWork.task else { return .workEnded }
     backgroundWork.changeWaitingRuns(by: 1, of: id)
     let ended = await work.valueUnlessCancelled() != nil

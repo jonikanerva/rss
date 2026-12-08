@@ -149,6 +149,8 @@ actor FakeFeedbinClient: FeedbinClientProtocol {
   }
 
   nonisolated func fetchAllEntryPages(since: Date?) -> AsyncThrowingStream<FeedbinEntriesPage, Error> {
+    // As in the live stream, a cancelled caller requests no page.
+    guard !Task.isCancelled else { return AsyncThrowingStream { $0.finish() } }
     // One snapshot of the configuration, taken in a single hop, so the stream's
     // task holds no actor across a page yield and never captures `self`
     // (`STACK.md § 7`).

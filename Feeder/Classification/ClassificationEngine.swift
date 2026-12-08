@@ -178,10 +178,10 @@ final class ClassificationEngine {
   }
 
   /// The iPhone app went to the background: stop every task, also a Sync or
-  /// Reclassify All run, and start none until `resumeInForeground(writer:)`.
-  /// Keeps the strikes and the banner. A cancelled drain records no skip.
-  /// `keepingBackgroundDrain` keeps a running background drain, which the
-  /// background run still owns, and only ends its hand-off to the loop.
+  /// Reclassify All run. Until `resumeInForeground(writer:)`, only
+  /// `runBackgroundDrain(writer:)` starts a task. Keeps the strikes and the
+  /// banner. A cancelled drain records no skip. `keepingBackgroundDrain` keeps
+  /// a running background drain and only ends its hand-off to the loop.
   func suspendInBackground(keepingBackgroundDrain: Bool = false) {
     holds.insert(.background)
     if keepingBackgroundDrain, isBackgroundDrainRunning {
@@ -571,6 +571,7 @@ nonisolated struct ClassificationRunner: Sendable {
     cutoffDate: Date, chunkSize: Int = 50, providerOverride: (any ClassificationProvider)? = nil,
     failures: inout TransientEntryFailures
   ) async -> ClassificationBatchOutcome {
+    guard !Task.isCancelled else { return .cancelled }
     guard let categories = try? await writer.fetchCategoryDefinitions(), !categories.isEmpty else {
       return .completed(0)
     }

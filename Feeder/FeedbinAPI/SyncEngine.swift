@@ -913,11 +913,9 @@ final class SyncEngine {
     await runReadPush()
   }
 
-  /// The push runs in its own task, so a caller that is cancelled later does
-  /// not cancel it. A cancelled caller starts no push. Each push starts after
-  /// the push before it ends.
+  /// The push runs in its own task, so a cancelled caller does not cancel it.
+  /// Each push starts after the push before it ends.
   private func runReadPush() async {
-    guard !Task.isCancelled else { return }
     let previous = readPush
     let push = Task {
       await previous?.value
@@ -1053,7 +1051,6 @@ final class SyncEngine {
     defer { perfSignposter.endInterval(PerformanceSignpostName.readStateRefresh, signpost) }
     let generation = accountGeneration
     await runReadPush()
-    guard !Task.isCancelled else { return }
     beginPull()
     defer { endPull() }
     let unreadIDs: Set<Int>
@@ -1198,18 +1195,14 @@ final class SyncEngine {
     totalToFetch = 0
     logger.info("Starting sync")
 
-    // A cancelled sync starts no later request.
     do {
-      try Task.checkCancellation()
       let subscriptions = try await client.fetchSubscriptions()
       logger.info("Fetched \(subscriptions.count, privacy: .public) subscriptions")
-      try Task.checkCancellation()
       try await writer.syncFeeds(subscriptions)
 
       // Push queued local read-state changes first, so the `unreadIDs` set
       // fetched below reflects them.
       await runReadPush()
-      try Task.checkCancellation()
 
       let since = EntryCoverageCursor.since(after: entryCoverageCursor, cutoff: queryCutoffDate)
       let fetch = try await fetchEntriesSince(since, using: client, writer: writer)
@@ -1279,7 +1272,6 @@ final class SyncEngine {
     defer { endPull() }
     let unreadIDs = try await client.fetchUnreadEntryIDs()
     let unreadIDSet = Set(unreadIDs)
-    try Task.checkCancellation()
 
     logger.info("Fetching entries since \(since.description, privacy: .private)")
 

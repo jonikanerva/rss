@@ -7,7 +7,8 @@ nonisolated private let logger = Logger(subsystem: "com.calmdonut.feeder", categ
 /// Submits and cancels the request for the next background refresh. A test
 /// and a headless launch pass `.none`, so they never reach `BGTaskScheduler`.
 struct BackgroundRefreshSchedule {
-  /// Returns when the scheduler has the request.
+  /// Returns when the submit ends. A failed submit is logged, and the run
+  /// continues.
   let submit: @MainActor @Sendable () async -> Void
   /// Returns when the scheduler has no pending request.
   let cancel: @MainActor @Sendable () async -> Void
@@ -54,9 +55,13 @@ enum BackgroundRefreshOutcome: Equatable {
   case storeUnavailable
   /// No account, a failed Keychain read, or the `.awaitingStart` phase.
   case notSignedIn
-  /// The sync and the drain ran to their end. A failure inside them is
-  /// logged, and a pending article stays pending.
+  /// The run waited for the end of its work: the sync, and then the drain
+  /// when the classification rules let it start. A failure inside the work
+  /// is logged, and a pending article stays pending.
   case workEnded
+  /// A scene was active, or started its periodic sync after the run started,
+  /// so the scene owns the sync and the drain. The run started no work.
+  case sceneOwnsWork
   /// The task expired before the work ended.
   case expired
 }
@@ -84,9 +89,10 @@ final class BackgroundRefresh {
     return outcome
   }
 
-  /// iOS can suspend the app at any step after an expiration, so the next
-  /// request reaches the scheduler before the first step that can wait long.
+  /// iOS can suspend the app at any step after an expiration, so the submit
+  /// of the next request ends before the first step that can wait long.
   private func runSteps() async -> BackgroundRefreshOutcome {
+    let sessionStartsBeforeRun = session.sessionStartCount
     await session.scheduleBackgroundRefresh().value
     guard !Task.isCancelled else { return .expired }
     guard launch.openStoreIfAvailable() else { return .protectedDataUnavailable }
@@ -94,13 +100,14 @@ final class BackgroundRefresh {
     let bootstrap = Task { await launch.bootstrap() != nil }
     guard let isReady = await bootstrap.valueUnlessCancelled() else { return .expired }
     guard isReady else { return .storeUnavailable }
+    guard !Task.isCancelled else { return .expired }
     await syncEngine.loadAccountAtLaunch()
     guard syncEngine.account.isSignedIn else {
       // The background step of the scene submits no request for this account.
       await session.cancelBackgroundRefresh().value
       return .notSignedIn
     }
-    return await session.runBackgroundWork()
+    return await session.runBackgroundWork(sessionStartsBeforeRun: sessionStartsBeforeRun)
   }
 }
 
