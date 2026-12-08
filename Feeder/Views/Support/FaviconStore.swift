@@ -1,6 +1,7 @@
 import AppKit
 import Observation
 import SwiftUI
+import os
 
 // MARK: - Favicon Store
 
@@ -9,8 +10,8 @@ import SwiftUI
 ///
 /// MainActor, because `NSImage` is not `Sendable` and every consumer is a row
 /// render, so the render-path lookup is a plain dictionary read with no hop.
-/// The decode runs once per feed in `ensureLoaded`, never in `body`
-/// (`STACK.md § 7`).
+/// The decode runs in `ensureLoaded` and `reloadMissing(load:)`, never in
+/// `body` (`STACK.md § 7`).
 ///
 /// No eviction, no disk, no network: the cache holds one small image per
 /// subscription, lives for the app's lifetime, and takes its source of truth
@@ -58,7 +59,10 @@ final class FaviconStore {
   /// loader changes nothing, so the next icon write retries.
   func reloadMissing(load: (Set<Int>) async throws -> [Int: Data]) async {
     let missing = attempted.subtracting(images.keys)
-    guard !missing.isEmpty, let faviconData = try? await load(missing) else { return }
+    guard !missing.isEmpty else { return }
+    let signpost = perfSignposter.beginInterval(PerformanceSignpostName.faviconReload)
+    defer { perfSignposter.endInterval(PerformanceSignpostName.faviconReload, signpost) }
+    guard let faviconData = try? await load(missing) else { return }
     for (id, data) in faviconData {
       if let image = NSImage(data: data) { images[id] = image }
     }

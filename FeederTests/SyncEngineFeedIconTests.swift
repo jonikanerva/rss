@@ -8,10 +8,12 @@ import Testing
 
 /// Serves feed icon downloads from memory and records them. A URL with a gate
 /// waits until the gate opens or the download is cancelled; a cancelled
-/// download returns `nil`, as `FeedIconSession` does.
+/// download returns `nil`, as `FeedIconSession` does. A URL that ignores
+/// cancellation waits for its gate only, as a request that ends after a cancel.
 actor StubFeedIconDownloader {
   private var responses: [String: Data] = [:]
   private var gates: [String: AsyncGate] = [:]
+  private var cancellationIgnored: Set<String> = []
   /// Each requested URL, in request order.
   private(set) var requestedURLs: [String] = []
   /// Downloads that returned data or `nil`.
@@ -21,6 +23,10 @@ actor StubFeedIconDownloader {
 
   func setResponse(_ data: Data?, for url: String) { responses[url] = data }
   func hold(_ url: String, until gate: AsyncGate?) { gates[url] = gate }
+  func holdIgnoringCancellation(_ url: String, until gate: AsyncGate) {
+    gates[url] = gate
+    cancellationIgnored.insert(url)
+  }
   func clearRequests() { requestedURLs = [] }
 
   func download(_ url: URL) async -> Data? {
@@ -32,7 +38,9 @@ actor StubFeedIconDownloader {
       inFlight -= 1
       finishedCount += 1
     }
-    if let gate = gates[key] {
+    if let gate = gates[key], cancellationIgnored.contains(key) {
+      await gate.wait()
+    } else if let gate = gates[key] {
       await withTaskCancellationHandler {
         await gate.wait()
       } onCancel: {
@@ -50,6 +58,13 @@ actor StubFeedIconDownloader {
 }
 
 // MARK: - SyncEngine feed icon pass
+
+/// What a test sees of an account reset.
+@MainActor
+private final class FeedIconResetLog {
+  var resetStarted = false
+  var finishedDownloadsAtDelete: Int?
+}
 
 /// Pins the order of a sync (the entries before the feed icons), the
 /// cancellation of the icon pass, the download bound, and the failure rule:
@@ -167,6 +182,88 @@ struct SyncEngineFeedIconTests {
     #expect(try await Self.storedIconFeedIDs(reader, count: 3) == [100, 101, 102])
   }
 
+  @Test("An account switch waits for a stopped icon pass, and the pass writes no icon after the reset starts")
+  func accountSwitchWaitsForTheStoppedPassAndDropsItsIcons() async throws {
+    let previous = FeedbinCredentials(username: "previous@example.com", password: "old-secret")
+    let next = FeedbinCredentials(username: "next@example.com", password: "new-secret")
+    let previousClient = FakeFeedbinClient()
+    let downloader = StubFeedIconDownloader()
+    try await configure(previousClient, downloader: downloader, names: ["a", "b"])
+    let gate = AsyncGate()
+    defer { gate.open() }
+    await downloader.holdIgnoringCancellation(Self.iconURL("b"), until: gate)
+    let factory = RecordingClientFactory { $0.username == previous.username ? previousClient : FakeFeedbinClient() }
+    let log = FeedIconResetLog()
+    let (writer, reader) = try await DataWriterTestSupport.makeWriterAndReader()
+    let engine = SyncEngine(
+      defaults: isolatedDefaults.defaults, credentialStore: MemoryFeedbinCredentialStore(credentials: previous),
+      account: .signedIn(username: previous.username), makeClient: factory.make,
+      downloadFeedIcon: downloader.seam,
+      deletePreviousAccountData: { writer in
+        let finished = await downloader.finishedCount
+        await MainActor.run { log.finishedDownloadsAtDelete = finished }
+        return try await writer.deleteAccountData()
+      })
+    engine.attachWriter(writer)
+    engine.attachClient(previousClient)
+    engine.attachAccountSwitchWork(pause: { log.resetStarted = true }, resume: { _ in })
+
+    await engine.sync()
+    try await waitUntil("a finishes while b waits") {
+      let finished = await downloader.finishedCount
+      let waiting = await downloader.inFlight
+      return finished == 1 && waiting == 1
+    }
+    engine.stopPeriodicSync()
+    let save = Task { try await engine.saveAccount(username: next.username, password: next.password) }
+    try await waitUntil("the reset starts") { await log.resetStarted }
+    // A short hold: a reset that does not wait for the stopped pass deletes at once.
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(log.finishedDownloadsAtDelete == nil)
+
+    // Feeds of the next account on the same hosts: an icon write of the
+    // stopped pass would match them.
+    try await writer.syncFeeds(
+      try ["a", "b"].enumerated().map { index, name in
+        try FeedbinFixtures.subscription(id: 10 + index, feedId: 200 + index, siteUrl: "https://\(name).example")
+      })
+    gate.open()
+    #expect(try await save.value)
+    try await waitUntil("the stopped pass ends") { await downloader.inFlight == 0 }
+    // A short hold: a pass that ignores the reset writes right after its download.
+    try await Task.sleep(for: .milliseconds(50))
+
+    #expect(log.finishedDownloadsAtDelete == 2)
+    #expect(engine.feedIconVersion == 0)
+    #expect(try await reader.fetchFaviconData(feedbinFeedIDs: [100, 101, 200, 201]).isEmpty)
+  }
+
+  /// `www.x.example` and `y.example` list the same icon URL; `x.example`
+  /// lists its own. The feed on `www.x.example` takes the `x.example` icon.
+  @Test("A batch without the icon of a feed leaves that feed unchanged")
+  func batchWithoutTheIconOfAFeedLeavesTheFeedUnchanged() async throws {
+    let client = FakeFeedbinClient()
+    let downloader = StubFeedIconDownloader()
+    let sharedIcon = Data([0x01])
+    await client.setSubscriptionsResponse([
+      try FeedbinFixtures.subscription(id: 1, feedId: 100, siteUrl: "https://www.x.example"),
+      try FeedbinFixtures.subscription(id: 2, feedId: 101, siteUrl: "https://y.example"),
+    ])
+    await client.setIconsResponse([
+      FeedbinIcon(host: "x.example", url: Self.iconURL("x")),
+      FeedbinIcon(host: "www.x.example", url: Self.iconURL("shared")),
+      FeedbinIcon(host: "y.example", url: Self.iconURL("shared")),
+    ])
+    await downloader.setResponse(sharedIcon, for: Self.iconURL("shared"))
+    let (engine, _, reader) = try await makeEngine(client: client, downloader: downloader)
+
+    await engine.sync()
+    await engine.waitForFeedIcons()
+
+    #expect(await Set(downloader.requestedURLs) == [Self.iconURL("x"), Self.iconURL("shared")])
+    #expect(try await reader.fetchFaviconData(feedbinFeedIDs: [100, 101]) == [101: sharedIcon])
+  }
+
   @Test("At most the download limit of icons downloads at the same time")
   func downloadsAreBounded() async throws {
     let limit = SyncEngine.feedIconDownloadLimit
@@ -237,14 +334,33 @@ nonisolated private final class RecordingIconProtocol: URLProtocol {
   static let requests = Mutex<[URLRequest]>([])
   static let png = Data([0x89, 0x50, 0x4E, 0x47])
 
+  static func recordedURLs() -> [String] {
+    requests.withLock { $0.compactMap { $0.url?.absoluteString } }
+  }
+
   override class func canInit(with request: URLRequest) -> Bool { true }
   override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
   override func startLoading() {
     Self.requests.withLock { $0.append(request) }
     guard let url = request.url, let client else { return }
-    let status = url.path == "/missing.png" ? 404 : 200
-    let body = status == 200 ? Self.png : Data("Not Found".utf8)
+    switch url.path {
+    case "/redirect-to-http.png":
+      redirect(to: "http://icons.example/redirected.png", from: url, client: client)
+    case "/redirect-to-https.png":
+      redirect(to: "https://icons.example/redirected.png", from: url, client: client)
+    case "/missing.png":
+      respond(url: url, status: 404, body: Data("Not Found".utf8), client: client)
+    case "/empty.png":
+      respond(url: url, status: 200, body: Data(), client: client)
+    default:
+      respond(url: url, status: 200, body: Self.png, client: client)
+    }
+  }
+
+  override func stopLoading() {}
+
+  private func respond(url: URL, status: Int, body: Data, client: any URLProtocolClient) {
     guard
       let response = HTTPURLResponse(
         url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Set-Cookie": "id=tracker; Path=/"])
@@ -254,11 +370,30 @@ nonisolated private final class RecordingIconProtocol: URLProtocol {
     client.urlProtocolDidFinishLoading(self)
   }
 
-  override func stopLoading() {}
+  private func redirect(to target: String, from url: URL, client: any URLProtocolClient) {
+    guard let targetURL = URL(string: target),
+      let response = HTTPURLResponse(
+        url: url, statusCode: 302, httpVersion: "HTTP/1.1", headerFields: ["Location": target])
+    else { return }
+    client.urlProtocol(self, wasRedirectedTo: URLRequest(url: targetURL), redirectResponse: response)
+    // A refused redirect ends the load with the redirect response, as the
+    // HTTP loader does. A followed redirect has already replaced this load.
+    client.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+    client.urlProtocolDidFinishLoading(self)
+  }
 }
 
 @Suite("Feed icon session", .serialized)
 struct FeedIconSessionTests {
+  private func makeSession() -> FeedIconSession {
+    RecordingIconProtocol.requests.withLock { $0.removeAll() }
+    return FeedIconSession(protocolClasses: [RecordingIconProtocol.self])
+  }
+
+  private func iconData(_ session: FeedIconSession, from source: String) async throws -> Data? {
+    await session.iconData(from: try #require(URL(string: source)))
+  }
+
   @Test
   func sessionStoresNoCookiesNoCredentialsAndNoCache() {
     let configuration = FeedIconSession().configuration
@@ -275,20 +410,52 @@ struct FeedIconSessionTests {
   }
 
   @Test
-  func successReturnsTheDataAndFailureStatusReturnsNil() async throws {
-    RecordingIconProtocol.requests.withLock { $0.removeAll() }
-    let session = FeedIconSession(protocolClasses: [RecordingIconProtocol.self])
+  func successReturnsTheDataAndFailureStatusOrEmptyBodyReturnsNil() async throws {
+    let session = makeSession()
 
-    let icon = await session.iconData(from: try #require(URL(string: "https://icons.example/a.png")))
-    let missing = await session.iconData(from: try #require(URL(string: "https://icons.example/missing.png")))
-    let again = await session.iconData(from: try #require(URL(string: "https://icons.example/a.png")))
+    let icon = try await iconData(session, from: "https://icons.example/a.png")
+    let missing = try await iconData(session, from: "https://icons.example/missing.png")
+    let empty = try await iconData(session, from: "https://icons.example/empty.png")
+    let again = try await iconData(session, from: "https://icons.example/a.png")
 
     #expect(icon == RecordingIconProtocol.png)
     #expect(missing == nil)
+    #expect(empty == nil)
     #expect(again == RecordingIconProtocol.png)
     let requests = RecordingIconProtocol.requests.withLock { $0 }
-    #expect(requests.count == 3)
+    #expect(requests.count == 4)
     #expect(requests.allSatisfy { $0.value(forHTTPHeaderField: "Cookie") == nil })
     #expect(requests.allSatisfy { $0.value(forHTTPHeaderField: "Authorization") == nil })
+  }
+
+  @Test
+  func httpIconIsRequestedOverHTTPS() async throws {
+    let session = makeSession()
+    #expect(try await iconData(session, from: "http://icons.example/plain.png") == RecordingIconProtocol.png)
+    #expect(RecordingIconProtocol.recordedURLs() == ["https://icons.example/plain.png"])
+  }
+
+  @Test(arguments: ["ftp://icons.example/a.png", "file:///a.png"])
+  func otherSchemeSendsNoRequest(source: String) async throws {
+    let session = makeSession()
+    #expect(try await iconData(session, from: source) == nil)
+    #expect(RecordingIconProtocol.recordedURLs().isEmpty)
+  }
+
+  @Test
+  func redirectToHTTPIsNotFollowed() async throws {
+    let session = makeSession()
+    #expect(try await iconData(session, from: "https://icons.example/redirect-to-http.png") == nil)
+    #expect(RecordingIconProtocol.recordedURLs() == ["https://icons.example/redirect-to-http.png"])
+  }
+
+  @Test
+  func redirectToHTTPSIsFollowed() async throws {
+    let session = makeSession()
+    #expect(try await iconData(session, from: "https://icons.example/redirect-to-https.png") == RecordingIconProtocol.png)
+    #expect(
+      RecordingIconProtocol.recordedURLs() == [
+        "https://icons.example/redirect-to-https.png", "https://icons.example/redirected.png",
+      ])
   }
 }

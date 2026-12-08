@@ -6,12 +6,9 @@ import OSLog
 /// Downloads the feed icons that Feedbin lists (`STACK.md § 8`): an ephemeral
 /// session with no cookies, no credentials, and no response cache. The short
 /// timeouts keep one slow or dead icon host from holding a download slot for
-/// long.
+/// long. An icon loads over https only, under the image rule of
+/// `ArticleResourcePolicy`, and a redirect must stay on https.
 nonisolated final class FeedIconSession: Sendable {
-  /// One session for all icon downloads, so the requests share open
-  /// connections.
-  static let shared = FeedIconSession()
-
   /// The longest wait for the next byte of one response.
   static let requestTimeout: TimeInterval = 10
   /// The longest time for one complete download.
@@ -41,11 +38,18 @@ nonisolated final class FeedIconSession: Sendable {
     session.finishTasksAndInvalidate()
   }
 
-  /// The icon data, or `nil` when the download fails, the status is not a
-  /// success, or the body is empty. A cancelled download also returns `nil`.
-  func iconData(from url: URL) async -> Data? {
+  /// Call it when no more downloads follow.
+  func invalidate() {
+    session.finishTasksAndInvalidate()
+  }
+
+  /// The icon data, or `nil` when the policy blocks the URL, the download
+  /// fails, the status is not a success, or the body is empty. A blocked URL
+  /// sends no request. A cancelled download also returns `nil`.
+  func iconData(from source: URL) async -> Data? {
+    guard let url = ArticleResourcePolicy.imageURL(source.absoluteString) else { return nil }
     do {
-      let (data, response) = try await session.data(for: URLRequest(url: url))
+      let (data, response) = try await session.data(for: URLRequest(url: url), delegate: ArticleImageRedirectGuard())
       guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode), !data.isEmpty
       else {
         Self.logger.debug("Feed icon not loaded: \(url.absoluteString, privacy: .private)")
