@@ -138,6 +138,9 @@ build: ## Build for testing: the Mac app, the iPhone app, and their unit tests
 # The build output goes to INSTALL_LOG; a failed build shows its error lines and
 # the end of the log, and stops before the installed app changes. The log path reaches the recipe through
 # the environment, so a space, a quote, or "$" in it stays one argument.
+# Only this build signs the iCloud key-value store entitlement and compiles the
+# taxonomy sync in (STACK.md § 16 → Taxonomy sync). The entitlement needs a Mac
+# development profile, so every other target builds without it.
 install: export FEEDER_INSTALL_LOG := $(value INSTALL_LOG)
 install: ## Build Release and install to /Applications
 	@echo "==> build Release"
@@ -150,7 +153,9 @@ install: ## Build Release and install to /Applications
 		-allowProvisioningUpdates \
 		-jobs $(XCODEBUILD_JOBS) \
 		ENABLE_APP_SANDBOX=NO \
-		ENABLE_HARDENED_RUNTIME=NO
+		ENABLE_HARDENED_RUNTIME=NO \
+		CODE_SIGN_ENTITLEMENTS=Feeder/FeederICloud.entitlements \
+		FEEDER_ICLOUD_SYNC_CONDITION=FEEDER_ICLOUD_SYNC
 	@echo "==> install $(APP_NAME).app → $(INSTALL_DIR)"
 	@rm -rf "$(INSTALL_DIR)/$(APP_NAME).app"
 	@cp -R "$(DERIVED_DATA)/Build/Products/Release/$(APP_NAME).app" "$(INSTALL_DIR)/$(APP_NAME).app"
