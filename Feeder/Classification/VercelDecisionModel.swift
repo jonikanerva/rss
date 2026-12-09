@@ -18,7 +18,8 @@ nonisolated enum VercelDecisionModel: String, Sendable, CaseIterable {
     "microsoft/microsoft-decision-1": .microsoftDecision
   ]
 
-  /// An absent or unknown stored value resolves to `default`.
+  /// A replaced model ID resolves to the case of the same vendor. An absent
+  /// or other unknown stored value resolves to `default`.
   static func current(in defaults: UserDefaults = AppDefaults.current) -> Self {
     guard let stored = defaults.string(forKey: userDefaultsKey) else { return .default }
     return Self(rawValue: stored) ?? replacedModelIDs[stored] ?? .default
