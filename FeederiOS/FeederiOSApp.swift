@@ -18,6 +18,9 @@ struct FeederiOSApp: App {
   private var session: ForegroundSession
   @State
   private var backgroundRefresh: BackgroundRefresh
+  /// The one web view configuration of the article readers and the preheat.
+  @State
+  private var articleWebConfiguration = ArticleWebConfiguration()
 
   /// Opens no store and reads no Keychain item: a launch in the background
   /// can run before the first unlock. `StoreLaunch` opens the store later.
@@ -60,6 +63,7 @@ struct FeederiOSApp: App {
         .environment(classificationEngine)
         .environment(taxonomySync)
         .environment(session)
+        .environment(articleWebConfiguration)
         .defaultAppStorage(AppDefaults.current)
     }
     .backgroundTask(.appRefresh(BackgroundRefresh.taskIdentifier)) {

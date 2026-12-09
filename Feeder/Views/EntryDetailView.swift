@@ -285,6 +285,7 @@ private func articleDetailPreview(
   return EntryDetailView(entry: entry, viewMode: viewMode)
     .environment(fontSettings)
     .environment(FaviconStore())
+    .environment(ArticleWebConfiguration())
     .modelContainer(container)
     .frame(width: 600, height: 500)
 }

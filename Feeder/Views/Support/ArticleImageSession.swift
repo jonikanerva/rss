@@ -5,7 +5,7 @@ import OSLog
 
 /// Loads article images for the native reader under `ArticleResourcePolicy`
 /// (`STACK.md § 8`): an ephemeral session with no cookies, no credentials, and
-/// a memory-only cache. A redirect must stay on https.
+/// a memory-only cache. A redirect target must pass the image rule.
 nonisolated final class ArticleImageSession: Sendable {
   /// One session for the reader, so image requests share open connections.
   static let reader = ArticleImageSession()
@@ -78,7 +78,6 @@ nonisolated final class ArticleImageRedirectGuard: NSObject, URLSessionTaskDeleg
   }
 
   static func allows(_ request: URLRequest) -> Bool {
-    guard let scheme = request.url?.scheme?.lowercased() else { return false }
-    return ArticleResourcePolicy.imageSchemes.contains(scheme)
+    request.url.map(ArticleResourcePolicy.allowsImageURL) ?? false
   }
 }
