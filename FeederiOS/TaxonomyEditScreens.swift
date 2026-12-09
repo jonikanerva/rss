@@ -95,7 +95,7 @@ struct CategoryEditScreen: View {
               .accessibilityLabel("Saving")
           } else {
             Button(isNew ? "Create" : "Save", action: save)
-              .disabled(!TaxonomyEditor.isValidName(name))
+              .disabled(!TaxonomyEditor.isValidName(name) || !TaxonomyEditor.isValidDescription(description))
           }
         }
       }

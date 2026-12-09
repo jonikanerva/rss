@@ -69,6 +69,11 @@ struct TaxonomyEditorTests {
     #expect(TaxonomyEditor.isValidName(name) == isValid)
   }
 
+  @Test(arguments: [("", false), (" \t ", false), ("Policy news.", true), ("  AI news ", true)])
+  func validDescriptionNeedsACharacterOtherThanSpace(description: String, isValid: Bool) {
+    #expect(TaxonomyEditor.isValidDescription(description) == isValid)
+  }
+
   @Test
   func appendedSortOrderCountsThePeersOfTheTarget() {
     let categories = [
@@ -123,6 +128,43 @@ struct TaxonomyEditorTests {
     #expect(created.folderLabel == nil)
     #expect(created.sortOrder == 3)
     #expect(recorder.calls == ["done, restarted"])
+  }
+
+  @Test
+  func createWithAnEmptyDescriptionWritesNothing() async throws {
+    let (editor, writer) = try await makeEditor()
+    let recorder = Recorder()
+    let engine = makeBlockedEngine()
+
+    editor.createCategory(
+      name: "World News", description: " \t ", folderLabel: nil, sortOrder: 0, restarting: engine,
+      onSuccess: { recorder.calls.append("done") })
+    try await waitForSettled(editor)
+
+    #expect(try await categories(writer).isEmpty)
+    #expect(recorder.calls.isEmpty)
+    #expect(restartState(of: engine) == "not restarted")
+  }
+
+  @Test
+  func updateToAnEmptyDescriptionWritesNothing() async throws {
+    let (editor, writer) = try await makeEditor()
+    try await writer.addCategory(label: "apple", displayName: "Apple", description: "Old", sortOrder: 0)
+    let recorder = Recorder()
+    let engine = makeBlockedEngine()
+
+    editor.updateCategory(
+      label: "apple", fields: .init(name: "Apple Inc", description: "  ", folderLabel: nil),
+      loaded: .init(name: "Apple", description: "Old", folderLabel: nil), sortOrder: 0, restarting: engine,
+      onSuccess: { recorder.calls.append("done") })
+    try await waitForSettled(editor)
+
+    #expect(
+      try await categories(writer) == [
+        CategoryRow(label: "apple", displayName: "Apple", description: "Old", folderLabel: nil, sortOrder: 0)
+      ])
+    #expect(recorder.calls.isEmpty)
+    #expect(restartState(of: engine) == "not restarted")
   }
 
   @Test
