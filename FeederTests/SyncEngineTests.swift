@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 
 @testable import Feeder
@@ -7,7 +8,8 @@ import Testing
 //
 // These tests exercise the engine's orchestration — its state machine, error
 // handling, and race guard — against a fake client. The HTTP, JSON and
-// Link-header layer is a different test scope and is not covered here.
+// Link-header layer is a different test scope. Only the answers of a read push
+// (7f) also run through the real client over a fake transport.
 
 @MainActor
 @Suite("SyncEngine")
@@ -511,24 +513,47 @@ struct SyncEngineTests {
     #expect(await client.deleteUnreadEntriesCallLog == [[1], [2]])
   }
 
-  /// Feedbin leaves out an ID that it did not apply. Only the applied IDs
-  /// retire; the other ID stays queued for the next push.
+  /// Feedbin leaves out an ID that it did not apply. The applied IDs retire.
+  /// A left-out unread ID leaves the queue, so no later push sends it again. A
+  /// left-out read ID stays queued for the next push.
   @Test
-  func partialAnswerRetiresOnlyTheAppliedIDs() async throws {
+  func answerThatLeavesOutAnIDDropsOnlyTheUnreadID() async throws {
     let client = FakeFeedbinClient()
-    await client.setUnappliedIDs([2])
+    await client.setUnappliedIDs([2, 4])
     let (engine, _) = try await makeEngine(with: client)
     engine.queueUnreadIDs([1, 2])
     engine.queueReadIDs([3, 4])
 
     await engine.pushPendingReads()
-    #expect(queuedUnreadIDs == [2])
-    #expect(queuedReadIDs.isEmpty)
-    await client.setUnappliedIDs([])
+    #expect(queuedUnreadIDs.isEmpty)
+    #expect(queuedReadIDs == [4])
     await engine.pushPendingReads()
 
-    #expect(queuedUnreadIDs.isEmpty)
-    #expect(await client.createUnreadEntriesCallLog.map(Set.init) == [[1, 2], [2]])
+    #expect(await client.createUnreadEntriesCallLog.map(Set.init) == [[1, 2]])
+    #expect(await client.deleteUnreadEntriesCallLog.map(Set.init) == [[3, 4], [4]])
+  }
+
+  /// The user marks the article read and unread again while its unread push
+  /// runs, and Feedbin leaves the ID out. The intent changed after the push
+  /// started, so the ID stays queued and the next push sends it again.
+  @Test
+  func leftOutUnreadIDWhoseIntentChangesDuringThePushStaysQueued() async throws {
+    let client = FakeFeedbinClient()
+    await client.setUnappliedIDs([1])
+    let gate = AsyncGate()
+    defer { gate.open() }
+    await client.holdCreateUnreadEntries(until: gate)
+    let (engine, _) = try await makeEngine(with: client)
+    engine.queueUnreadIDs([1])
+    let push = Task { await engine.pushPendingReads() }
+    try await waitUntil("the push reaches the client") { await client.createUnreadEntriesCallLog.count == 1 }
+
+    engine.queueReadIDs([1])
+    engine.queueUnreadIDs([1])
+    gate.open()
+    await push.value
+
+    #expect(queuedUnreadIDs == [1])
   }
 
   /// The user marks the article unread and read again while its read push
@@ -600,19 +625,114 @@ struct SyncEngineTests {
     #expect(queuedReadIDs.isEmpty)
   }
 
-  /// A push of more than one batch fails after the first batch. The IDs of
-  /// the completed batch retire; the other IDs stay queued.
+  /// A push of more than one batch fails after the first batch. The applied
+  /// IDs of the answered batch retire. A left-out read ID of that batch and the
+  /// IDs of the failed batch stay queued.
   @Test
   func partlyFailedPushRetiresTheAppliedBatch() async throws {
     let client = FakeFeedbinClient()
     await client.setDeleteUnreadEntriesError(
-      PartialReadStatePush(appliedIDs: [1, 2], cause: URLError(.networkConnectionLost)))
+      PartialReadStatePush(appliedIDs: [1, 2], answeredIDs: [1, 2, 3], cause: URLError(.networkConnectionLost)))
     let (engine, _) = try await makeEngine(with: client)
-    engine.queueReadIDs([1, 2, 3])
+    engine.queueReadIDs([1, 2, 3, 4])
 
     await engine.pushPendingReads()
 
-    #expect(queuedReadIDs == [3])
+    #expect(queuedReadIDs == [3, 4])
+  }
+
+  /// An unread push of more than one batch fails after the first batch. The
+  /// answered batch retires its applied IDs and drops its left-out IDs, also
+  /// when Feedbin applied none of them. The IDs of the failed batch stay
+  /// queued.
+  @Test(arguments: [[1], []])
+  func partlyFailedUnreadPushDropsOnlyTheLeftOutIDsOfTheAnsweredBatch(applied: [Int]) async throws {
+    let client = FakeFeedbinClient()
+    await client.setCreateUnreadEntriesError(
+      PartialReadStatePush(appliedIDs: applied, answeredIDs: [1, 2], cause: URLError(.networkConnectionLost)))
+    let (engine, _) = try await makeEngine(with: client)
+    engine.queueUnreadIDs([1, 2, 3])
+
+    await engine.pushPendingReads()
+
+    #expect(queuedUnreadIDs == [3])
+  }
+
+  // MARK: - 7f. Read-push answers through the real client
+
+  /// An engine whose real client sends each unread-entries request to
+  /// `answer`: the request number, from 1, and the IDs of the batch give the
+  /// HTTP status and the returned IDs, or `nil` for a lost connection.
+  private func makeEngine(answering answer: @escaping UnreadEntriesTransport.Answer) async throws -> SyncEngine {
+    let transport = UnreadEntriesTransport(answer: answer)
+    let client = FeedbinClient(
+      username: "reader@example.com", password: "fake-password", send: { try await transport.send($0) })
+    return makeEngine(writer: try await DataWriterTestSupport.makeWriter(), client: client)
+  }
+
+  /// Feedbin answers a successful batch with HTTP 200, also when it applies no
+  /// ID. The answered batch drops its left-out unread IDs.
+  @Test
+  func emptyHTTP200UnreadAnswerDropsTheBatch() async throws {
+    let engine = try await makeEngine { _, _ in (200, []) }
+    engine.queueUnreadIDs([1, 2])
+
+    await engine.pushPendingReads()
+
+    #expect(queuedUnreadIDs.isEmpty)
+  }
+
+  /// An answer with a status other than 200 does not show that Feedbin
+  /// processed the batch, so every ID of the batch stays queued.
+  @Test
+  func unreadAnswerThatIsNotHTTP200KeepsTheBatchQueued() async throws {
+    let engine = try await makeEngine { _, _ in (202, []) }
+    engine.queueUnreadIDs([1, 2])
+
+    await engine.pushPendingReads()
+
+    #expect(queuedUnreadIDs == [1, 2])
+  }
+
+  /// The answer of the first batch lists an ID of the second batch, and the
+  /// second batch fails. The first answer does not match the contract, so no
+  /// ID leaves the queue.
+  @Test
+  func unreadAnswerWithAnIDOfAnotherBatchKeepsEveryIDQueued() async throws {
+    let queued = Set(1...1001)
+    let engine = try await makeEngine { request, batch in
+      guard request == 1, let other = queued.subtracting(batch).first else { return nil }
+      return (200, [other])
+    }
+    engine.queueUnreadIDs(queued)
+
+    await engine.pushPendingReads()
+
+    #expect(queuedUnreadIDs == queued)
+  }
+
+  /// The first batch gets a valid answer, and the answer of the second batch
+  /// does not match the contract. The first batch takes effect; the IDs of the
+  /// second batch stay queued.
+  @Test(arguments: [(status: 202, foreignID: false), (status: 200, foreignID: true)])
+  func nonConformingLaterAnswerKeepsOnlyItsBatchQueued(second: (status: Int, foreignID: Bool)) async throws {
+    let queued = Set(1...1001)
+    let firstBatch = Mutex<Set<Int>>([])
+    let engine = try await makeEngine { request, batch in
+      guard request == 2 else {
+        firstBatch.withLock { $0 = Set(batch) }
+        return (200, Array(batch.prefix(1)))
+      }
+      let foreign = queued.subtracting(batch).first.map { [$0] } ?? []
+      return (second.status, second.foreignID ? foreign : [])
+    }
+    engine.queueUnreadIDs(queued)
+
+    await engine.pushPendingReads()
+
+    let answered = firstBatch.withLock { $0 }
+    #expect(answered.count == 1000)
+    #expect(queuedUnreadIDs == queued.subtracting(answered))
   }
 
   // MARK: - 7d. Read-state routine
@@ -825,6 +945,36 @@ struct SyncEngineTests {
 
     #expect(await client.deleteUnreadEntriesCallLog == [[1], [2]])
     #expect(queuedReadIDs.isEmpty)
+  }
+
+  /// A push during a pull drops a left-out unread ID only after the apply, so
+  /// the apply keeps the entry unread, and the next push during the same pull
+  /// does not send the ID again. The pull after the drop decides the read state.
+  @Test
+  func pushDuringAPullDefersTheDropOfALeftOutUnreadID() async throws {
+    let client = FakeFeedbinClient()
+    await client.setUnappliedIDs([1])
+    await client.setUnreadIDsResponse([])
+    let gate = AsyncGate()
+    defer { gate.open() }
+    await client.holdUnreadIDs(until: gate)
+    let (engine, writer) = try await makeEngine(with: client)
+    try await seedUnreadEntries([1], in: writer)
+    let routine = try #require(engine.refreshReadState())
+    try await waitUntil("the pull reaches the client") { await client.unreadIDsCallCount == 1 }
+    engine.queueUnreadIDs([1])
+
+    await engine.pushPendingReads()
+    #expect(queuedUnreadIDs == [1])
+    await engine.pushPendingReads()
+    gate.open()
+    await routine.value
+
+    #expect(await client.createUnreadEntriesCallLog == [[1]])
+    #expect(queuedUnreadIDs.isEmpty)
+    #expect(try await isRead(1, in: writer) == false)
+    await engine.refreshReadState()?.value
+    #expect(try await isRead(1, in: writer) == true)
   }
 
   /// A sync that starts during the routine waits for it, so two applies of
@@ -1239,5 +1389,30 @@ struct SyncEngineTests {
 
     try await waitUntil("the new entry is written") { await (try? Self.pendingExtractIDs(in: writer)) == [] }
     #expect(await Self.requestCount(1, on: client) == 1)
+  }
+}
+
+/// Answers each unread-entries request of the real client with the result of
+/// `answer`, which gets the request number, from 1, and the IDs of the batch.
+/// A `nil` result fails the request with a lost connection.
+private actor UnreadEntriesTransport {
+  typealias Answer = @Sendable (_ request: Int, _ batch: [Int]) -> (status: Int, ids: [Int])?
+
+  private var requestCount = 0
+  private let answer: Answer
+
+  init(answer: @escaping Answer) {
+    self.answer = answer
+  }
+
+  func send(_ request: URLRequest) throws -> (Data, URLResponse) {
+    requestCount += 1
+    let body = try JSONDecoder().decode([String: [Int]].self, from: request.httpBody ?? Data())
+    guard let url = request.url, let result = answer(requestCount, body["unread_entries"] ?? []) else {
+      throw URLError(.networkConnectionLost)
+    }
+    guard let response = HTTPURLResponse(url: url, statusCode: result.status, httpVersion: "HTTP/1.1", headerFields: nil)
+    else { throw URLError(.badURL) }
+    return (try JSONEncoder().encode(result.ids), response)
   }
 }
