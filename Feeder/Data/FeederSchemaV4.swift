@@ -3,9 +3,8 @@ import SwiftData
 
 /// Fourth versioned schema for the Feeder persistent store, and the live one.
 ///
-/// V4 differs from V3 only by dropping `Category.keywords`. The removal is
-/// structural, so `FeederMigrationPlan` uses a lightweight stage: no display
-/// field depends on the column.
+/// V4 differs from V3 only by dropping `Category.keywords`.
+/// `FeederMigrationPlan.stages` states why the V3→V4 stage is lightweight.
 ///
 /// `Feed`, `Entry`, and `Folder` are unchanged, yet declared here in full:
 /// the relationships must resolve to V4's types for the model graph to stay

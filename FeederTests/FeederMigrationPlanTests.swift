@@ -222,14 +222,15 @@ struct FeederMigrationPlanTests {
     let entries = try context.fetch(FetchDescriptor<Entry>())
 
     #expect(folders.count == 1)
+    #expect(folders.first?.label == "persisted_folder")
     #expect(folders.first?.displayName == "Persisted Folder")
-    #expect(folders.first?.sortOrder == 0)
+    #expect(folders.first?.sortOrder == 3)
     #expect(categories.count == 1)
     let cat = categories.first
     #expect(cat?.label == "persisted_cat")
     #expect(cat?.displayName == "Persisted")
     #expect(cat?.categoryDescription == "Persisted desc.")
-    #expect(cat?.sortOrder == 0)
+    #expect(cat?.sortOrder == 5)
     // `folderLabel` is a plain `String?`, not a relationship, so a stage
     // could drop it without an error, and the sidebar grouping would
     // collapse to root level.
@@ -240,6 +241,8 @@ struct FeederMigrationPlanTests {
 
     #expect(entries.count == 1)
     let entry = entries.first
+    #expect(entry?.feed?.feedbinSubscriptionID == 7)
+    #expect(entry?.feed?.feedbinFeedID == 700)
     #expect(entry?.primaryCategory == "persisted_cat")
     #expect(entry?.primaryFolder == "persisted_folder")
     #expect(entry?.isClassified == true)
@@ -279,11 +282,11 @@ struct FeederMigrationPlanTests {
     entry.summaryPlainText = "persisted summary"
     entry.articleBlocksData = Data("[]".utf8)
     context.insert(
-      FeederSchemaV3.Folder(label: "persisted_folder", displayName: "Persisted Folder", sortOrder: 0))
+      FeederSchemaV3.Folder(label: "persisted_folder", displayName: "Persisted Folder", sortOrder: 3))
     context.insert(
       FeederSchemaV3.Category(
         label: "persisted_cat", displayName: "Persisted", categoryDescription: "Persisted desc.",
-        sortOrder: 0, folderLabel: "persisted_folder", keywords: ["keyword-one", "keyword-two"]
+        sortOrder: 5, folderLabel: "persisted_folder", keywords: ["keyword-one", "keyword-two"]
       ))
     context.insert(feed)
     context.insert(entry)
@@ -320,11 +323,11 @@ struct FeederMigrationPlanTests {
     entry.summaryPlainText = "persisted summary"
     entry.articleBlocksData = Data("[]".utf8)
     context.insert(
-      FeederSchemaV2.Folder(label: "persisted_folder", displayName: "Persisted Folder", sortOrder: 0))
+      FeederSchemaV2.Folder(label: "persisted_folder", displayName: "Persisted Folder", sortOrder: 3))
     context.insert(
       FeederSchemaV2.Category(
         label: "persisted_cat", displayName: "Persisted", categoryDescription: "Persisted desc.",
-        sortOrder: 0, folderLabel: "persisted_folder", keywords: ["keyword-one", "keyword-two"]
+        sortOrder: 5, folderLabel: "persisted_folder", keywords: ["keyword-one", "keyword-two"]
       ))
     context.insert(feed)
     context.insert(entry)
@@ -345,11 +348,11 @@ struct FeederMigrationPlanTests {
     let context = ModelContext(container)
 
     let folder = FeederSchemaV1.Folder(
-      label: "persisted_folder", displayName: "Persisted Folder", sortOrder: 0
+      label: "persisted_folder", displayName: "Persisted Folder", sortOrder: 3
     )
     let category = FeederSchemaV1.Category(
       label: "persisted_cat", displayName: "Persisted", categoryDescription: "Persisted desc.",
-      sortOrder: 0, folderLabel: "persisted_folder", keywords: ["keyword-one", "keyword-two"]
+      sortOrder: 5, folderLabel: "persisted_folder", keywords: ["keyword-one", "keyword-two"]
     )
     let feed = FeederSchemaV1.Feed(
       feedbinSubscriptionID: 7, feedbinFeedID: 700,
