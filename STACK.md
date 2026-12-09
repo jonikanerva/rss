@@ -463,7 +463,7 @@ UTC everywhere internally, converted only at the boundary (§ 15 → Time). Conc
 
 ## 12. Best practices source
 
-`architect` and `ux-guardian` fetch Apple's current best practices and Human Interface Guidelines via the `ctx7` tool (see `~/.claude/rules/context7.md`) before every design and review pass, and cite the doc / HIG section in their reports. Topics include: Swift Concurrency, SwiftData `@ModelActor` and schema migration, Observation framework, `NavigationSplitView`, keyboard navigation patterns, accessibility, focus management, Dynamic Type.
+`consultant` fetches Apple's current best practices and Human Interface Guidelines via the `ctx7` tool (see `~/.claude/rules/context7.md`) before every design and review pass, and cites the doc / HIG section in its reports. Topics include: Swift Concurrency, SwiftData `@ModelActor` and schema migration, Observation framework, `NavigationSplitView`, keyboard navigation patterns, accessibility, focus management, Dynamic Type.
 
 Training-data memory is not an acceptable source for API syntax or HIG specifics.
 
