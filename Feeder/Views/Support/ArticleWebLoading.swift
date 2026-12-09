@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 import WebKit
 
 // MARK: - Static resource loading
@@ -17,8 +18,9 @@ nonisolated func loadStaticResource(_ name: String, ext: String) -> String {
 // MARK: - Article web coordinator
 
 /// Loads the article HTML into the web reader of either app and enforces
-/// `articleNavigationDecision`. A load waits until the shared cookie policy
-/// applies, so no request of the article can store or send a cookie.
+/// `articleNavigationDecision`. A load waits until `ArticleWebConfiguration`
+/// is prepared, so no request of the article can store or send a cookie, or go
+/// to an image URL with a user or a password.
 final class ArticleWebCoordinator: NSObject, WKNavigationDelegate {
   private struct ArticleLoad {
     let html: String
@@ -55,9 +57,9 @@ final class ArticleWebCoordinator: NSObject, WKNavigationDelegate {
     loadTask?.cancel()
     loadTask = nil
     let load = ArticleLoad(html: html, baseURL: baseURL)
-    guard ArticleWebConfiguration.isCookiePolicyApplied else {
+    guard ArticleWebConfiguration.isPrepared else {
       loadTask = Task {
-        await ArticleWebConfiguration.applyCookiePolicy()
+        await ArticleWebConfiguration.prepare()
         guard !Task.isCancelled else { return }
         request(load)
       }
@@ -142,35 +144,62 @@ final class ArticleWebCoordinator: NSObject, WKNavigationDelegate {
 // MARK: - Configuration
 
 /// The web view configuration that the article readers and `WebKitPreheat`
-/// share (`STACK.md § 8`): JavaScript off, and one in-memory website data
-/// store that refuses cookies.
+/// share (`STACK.md § 8`): JavaScript off, one in-memory website data store
+/// that refuses cookies, and one user content controller with the credential
+/// image rule of `ArticleResourcePolicy`.
 @MainActor
 enum ArticleWebConfiguration {
   static let dataStore = WKWebsiteDataStore.nonPersistent()
-  private(set) static var isCookiePolicyApplied = false
-  private static var cookiePolicyTask: Task<Void, Never>?
+  static let userContentController = WKUserContentController()
+  private static let credentialRuleListIdentifier = "article-image-credentials"
+  private(set) static var isPrepared = false
+  private static var preparationTask: Task<Void, Never>?
+  private static let logger = Logger(subsystem: "com.calmdonut.feeder", category: "ArticleWebConfiguration")
 
   static func make() -> WKWebViewConfiguration {
     let config = WKWebViewConfiguration()
     config.defaultWebpagePreferences.allowsContentJavaScript = false
     config.websiteDataStore = dataStore
-    startCookiePolicy()
+    config.userContentController = userContentController
+    startPreparation()
     return config
   }
 
-  /// Returns when the cookie policy of `dataStore` is `.disallow`.
-  static func applyCookiePolicy() async {
-    await startCookiePolicy().value
+  /// Returns when the cookie policy of `dataStore` is `.disallow` and the
+  /// credential rule list is in `userContentController`. A rule list that
+  /// does not compile is logged, and the articles load without it.
+  static func prepare() async {
+    await startPreparation().value
   }
 
   @discardableResult
-  private static func startCookiePolicy() -> Task<Void, Never> {
-    if let cookiePolicyTask { return cookiePolicyTask }
+  private static func startPreparation() -> Task<Void, Never> {
+    if let preparationTask { return preparationTask }
     let task = Task {
       await dataStore.httpCookieStore.setCookiePolicy(.disallow)
-      isCookiePolicyApplied = true
+      await addCredentialRuleList()
+      isPrepared = true
     }
-    cookiePolicyTask = task
+    preparationTask = task
     return task
+  }
+
+  /// The store is in the temporary folder: the rule list compiles again at
+  /// each launch, so no compiled copy needs to persist.
+  private static func addCredentialRuleList() async {
+    let folder = URL.temporaryDirectory.appending(path: "ArticleContentRuleLists", directoryHint: .isDirectory)
+    do {
+      guard let store = WKContentRuleListStore(url: folder),
+        let ruleList = try await store.compileContentRuleList(
+          forIdentifier: credentialRuleListIdentifier,
+          encodedContentRuleList: ArticleResourcePolicy.credentialImageRuleList)
+      else {
+        logger.error("Article content rule list is not available")
+        return
+      }
+      userContentController.add(ruleList)
+    } catch {
+      logger.error("Article content rule list did not compile: \(String(describing: error), privacy: .public)")
+    }
   }
 }

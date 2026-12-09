@@ -27,6 +27,20 @@ struct ArticleResourcePolicyTests {
   }
 
   @Test(arguments: [
+    "https://user@images.example/a.png", "https://:secret@images.example/a.png",
+    "https://user:secret@images.example/a.png", "http://user:secret@images.example/a.png",
+  ])
+  func imageURLBlocksAUserOrAPassword(source: String) {
+    #expect(ArticleResourcePolicy.imageURL(source) == nil)
+  }
+
+  @Test
+  func imageURLAllowsAnAtSignInThePathAndTheQuery() {
+    let source = "https://images.example/at@path.png?a=b@c"
+    #expect(ArticleResourcePolicy.imageURL(source)?.absoluteString == source)
+  }
+
+  @Test(arguments: [
     ("https://site.example/post", true), ("http://site.example/post", true),
     ("mailto:someone@site.example", false), ("javascript:alert(1)", false),
     ("file:///etc/hosts", false), ("zoommtg://join?id=1", false), ("feeder-fixture://x/y", false),
@@ -135,6 +149,8 @@ nonisolated private final class RecordingImageProtocol: URLProtocol {
     switch url.path {
     case "/redirect-to-http.png":
       redirect(to: "http://images.example/redirected.png", from: url, client: client)
+    case "/redirect-to-credentials.png":
+      redirect(to: "https://user:secret@images.example/redirected.png", from: url, client: client)
     case "/redirect-to-https.png":
       redirect(to: "https://images.example/redirected.png", from: url, client: client)
     case "/missing.png":
@@ -209,7 +225,7 @@ struct ArticleImageSessionTests {
 
   @Test(arguments: [
     "/relative.png", "file:///etc/hosts", "ftp://images.example/a.png", "data:image/png;base64,AAAA",
-    "javascript:alert(1)",
+    "javascript:alert(1)", "https://user:secret@images.example/a.png", "http://user@images.example/a.png",
   ])
   func blockedSourceSendsNoRequest(source: String) async {
     let session = makeSession()
@@ -222,6 +238,13 @@ struct ArticleImageSessionTests {
     let session = makeSession()
     #expect(await session.imageData(from: "https://images.example/redirect-to-http.png") == nil)
     #expect(RecordingImageProtocol.recordedURLs() == ["https://images.example/redirect-to-http.png"])
+  }
+
+  @Test
+  func redirectToCredentialsIsNotFollowed() async {
+    let session = makeSession()
+    #expect(await session.imageData(from: "https://images.example/redirect-to-credentials.png") == nil)
+    #expect(RecordingImageProtocol.recordedURLs() == ["https://images.example/redirect-to-credentials.png"])
   }
 
   @Test
@@ -240,8 +263,11 @@ struct ArticleImageSessionTests {
     #expect(await session.imageData(from: "https://images.example/missing.png") == nil)
   }
 
-  @Test(arguments: ["http://images.example/a.png", "file:///a.png", "ftp://images.example/a.png"])
-  func redirectGuardRefusesNonHTTPS(target: String) throws {
+  @Test(arguments: [
+    "http://images.example/a.png", "file:///a.png", "ftp://images.example/a.png",
+    "https://user@images.example/a.png", "https://:secret@images.example/a.png",
+  ])
+  func redirectGuardRefusesTargetsOutsideTheImageRule(target: String) throws {
     let request = URLRequest(url: try #require(URL(string: target)))
     #expect(ArticleImageRedirectGuard.allows(request) == false)
   }

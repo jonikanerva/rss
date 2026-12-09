@@ -93,6 +93,7 @@ struct ReadingStackTests {
     #expect(webView.navigationDelegate === coordinator)
     #expect(coordinator.webView === webView)
     #expect(webView.configuration.websiteDataStore === ArticleWebConfiguration.dataStore)
+    #expect(webView.configuration.userContentController === ArticleWebConfiguration.userContentController)
     #expect(webView.configuration.defaultWebpagePreferences.allowsContentJavaScript == false)
   }
 
@@ -100,7 +101,7 @@ struct ReadingStackTests {
   /// so a missing call keeps the article hidden.
   @Test("The web reader reports that its article committed")
   func webReaderReportsTheCommit() async throws {
-    await ArticleWebConfiguration.applyCookiePolicy()
+    await ArticleWebConfiguration.prepare()
     let coordinator = ArticleWebCoordinator(openLink: { _ in })
     let webView = ArticleWebReader.makeWebView(coordinator: coordinator)
     let commits = LoadEndCount()

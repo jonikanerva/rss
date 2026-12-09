@@ -4,9 +4,9 @@ import Foundation
 
 /// The one external-resource policy for both reader modes (`STACK.md § 8`).
 /// An article loads only its images, from their original hosts, over https; an
-/// http image URL is upgraded. No frame loads, and the page never navigates by
-/// itself. A link opens in the default browser only on a user click, and only
-/// for http and https.
+/// http image URL is upgraded. An image URL with a user or a password does not
+/// load. No frame loads, and the page never navigates by itself. A link opens
+/// in the default browser only on a user click, and only for http and https.
 nonisolated enum ArticleResourcePolicy {
   static let imageSchemes: Set<String> = ["https"]
   static let linkSchemes: Set<String> = ["http", "https"]
@@ -20,11 +20,24 @@ nonisolated enum ArticleResourcePolicy {
       components.host?.isEmpty == false
     else { return nil }
     if scheme == "http" { components.scheme = "https" }
-    guard let url = components.url, let resolved = url.scheme?.lowercased(),
-      imageSchemes.contains(resolved)
-    else { return nil }
+    guard let url = components.url, allowsImageURL(url) else { return nil }
     return url
   }
+
+  /// The image rule for a request URL and each redirect target: https, and no
+  /// user or password.
+  static func allowsImageURL(_ url: URL) -> Bool {
+    guard let scheme = url.scheme?.lowercased(), imageSchemes.contains(scheme),
+      let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+    else { return false }
+    return components.user == nil && components.password == nil
+  }
+
+  /// The content rule list of the web reader. It blocks each image request to
+  /// a URL with a user or a password, because the CSP does not check them.
+  static let credentialImageRuleList = #"""
+    [{"trigger":{"url-filter":"^[^:/]+://[^/?#]*@","resource-type":["image"]},"action":{"type":"block"}}]
+    """#
 
   static func allowsLinkOpen(_ url: URL) -> Bool {
     guard let scheme = url.scheme?.lowercased() else { return false }

@@ -154,8 +154,9 @@ struct ArticleWebResourcePolicyTests {
   @Test
   func dataStoreIsInMemoryAndRefusesCookies() async {
     let config = ArticleWebConfiguration.make()
-    await ArticleWebConfiguration.applyCookiePolicy()
+    await ArticleWebConfiguration.prepare()
     #expect(config.websiteDataStore === ArticleWebConfiguration.dataStore)
+    #expect(config.userContentController === ArticleWebConfiguration.userContentController)
     #expect(config.websiteDataStore.isPersistent == false)
     #expect(config.defaultWebpagePreferences.allowsContentJavaScript == false)
     #expect(await config.websiteDataStore.httpCookieStore.cookiePolicy == .disallow)
@@ -204,6 +205,34 @@ struct ArticleWebResourcePolicyTests {
     #expect(harness.handler.requestedURLs.isEmpty)
   }
 
+  /// The CSP does not check the user and the password of a URL, so the
+  /// credential rule list must block such an image in every image element.
+  /// An `@` in the path or the query is not a credential.
+  @Test
+  func imageURLWithCredentialsSendsNoRequest() async throws {
+    let harness = Harness()
+    let body = """
+      <img src="feeder-fixture://user:secret@images.example/user-password.png" alt="">
+      <img src="feeder-fixture://user@images.example/user-only.png" alt="">
+      <img src="feeder-fixture://:secret@images.example/password-only.png" alt="">
+      <img srcset="feeder-fixture://user:secret@images.example/srcset.png 1x" alt="">
+      <picture><source srcset="feeder-fixture://user:secret@images.example/source.png"><img alt=""></picture>
+      <img src="feeder-fixture://images.example/at@path.png" alt="">
+      <img src="feeder-fixture://images.example/query.png?a=b@c" alt="">
+      <img src="feeder-fixture://images.example/control.png" alt="">
+      """
+    try await harness.loadAndFinish(render(body, policy: ArticleWebPolicyFixture.testPolicy))
+    let handler = harness.handler
+    try await waitUntil("the control images load") {
+      await MainActor.run { handler.paths().isSuperset(of: ["/control.png", "/at@path.png", "/query.png"]) }
+    }
+    let withCredentials = handler.requestedURLs.filter {
+      let components = URLComponents(url: $0, resolvingAgainstBaseURL: false)
+      return components?.user != nil || components?.password != nil
+    }
+    #expect(withCredentials.isEmpty, "Sent: \(withCredentials)")
+  }
+
   /// Raw HTML bypasses the renderer, so these frames, styles, and refreshes
   /// reach WebKit. The CSP and the navigation policy must still block them.
   @Test
@@ -239,9 +268,9 @@ struct ArticleWebResourcePolicyTests {
 
 // MARK: - Load queue
 
-/// A test can run before any other test applies the cookie policy. A load that
-/// waits for the policy replaces the previous waiting load and would hide an
-/// overlap, so each test applies the policy first.
+/// A test can run before any other test prepares the configuration. A load
+/// that waits for the preparation replaces the previous waiting load and would
+/// hide an overlap, so each test prepares the configuration first.
 @MainActor
 @Suite(.serialized)
 struct ArticleWebLoadQueueTests {
@@ -257,7 +286,7 @@ struct ArticleWebLoadQueueTests {
   /// newest article, on a new web view with a cold web content process.
   @Test
   func overlappingLoadsShowTheNewestArticle() async throws {
-    await ArticleWebConfiguration.applyCookiePolicy()
+    await ArticleWebConfiguration.prepare()
     let harness = Harness()
     let urls = try ["a", "b", "c"].map(Self.url)
     for (index, url) in urls.enumerated() {
@@ -278,7 +307,7 @@ struct ArticleWebLoadQueueTests {
   /// A load after a finished load gets its own decision.
   @Test
   func eachProgrammaticLoadIsAllowed() async throws {
-    await ArticleWebConfiguration.applyCookiePolicy()
+    await ArticleWebConfiguration.prepare()
     let harness = Harness()
     let urls = try ["one", "two"].map(Self.url)
     try await harness.loadAndFinish(render("<p>One</p>"), baseURL: urls[0])
@@ -291,7 +320,7 @@ struct ArticleWebLoadQueueTests {
   /// The next article load then gets the only new decision.
   @Test
   func terminationAfterAFinishedLoadStartsNoLoad() async throws {
-    await ArticleWebConfiguration.applyCookiePolicy()
+    await ArticleWebConfiguration.prepare()
     let harness = Harness()
     let urls = try ["first", "next"].map(Self.url)
     try await harness.loadAndFinish(render("<p>First</p>"), baseURL: urls[0])
@@ -307,7 +336,7 @@ struct ArticleWebLoadQueueTests {
   /// still waits for its decision when the second load queues.
   @Test
   func terminationBeforeTheDecisionStartsTheWaitingLoad() async throws {
-    await ArticleWebConfiguration.applyCookiePolicy()
+    await ArticleWebConfiguration.prepare()
     let harness = Harness(attachesDelegate: false)
     let urls = try ["terminated", "waiting"].map(Self.url)
     let webView = harness.webView

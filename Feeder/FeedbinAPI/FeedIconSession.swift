@@ -48,10 +48,7 @@ nonisolated final class FeedIconSession: Sendable {
 
   /// The icon URL rule of `STACK.md § 8` → Feed icons.
   static func allows(_ url: URL) -> Bool {
-    guard url.scheme?.lowercased() == "https",
-      let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
-    else { return false }
-    return components.user == nil && components.password == nil
+    ArticleResourcePolicy.allowsImageURL(url)
   }
 
   /// The icon data, or `nil` when the policy blocks the URL, the download
