@@ -32,8 +32,7 @@ nonisolated struct TaxonomyValue: Codable, Equatable, Sendable {
     let description: String
   }
 
-  /// A device that reads another format applies nothing. The decode ignores
-  /// a key that the value does not declare.
+  /// A device that reads another format applies nothing.
   static let currentFormat = 1
   /// Apple limits one value to 1 MB. This is the lower reading of that limit.
   static let maximumEncodedBytes = 1_000_000

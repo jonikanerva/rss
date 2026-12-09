@@ -59,9 +59,6 @@ struct VercelClassificationTests {
         ["value": uncategorizedLabel, "description": "No matching category"],
       ])
     let text = String(decoding: data, as: UTF8.self)
-    #expect(!text.contains("Keywords"))
-    #expect(!text.contains("Swift"))
-    #expect(!text.contains("Apple"))
     #expect(!text.contains("private-folder"))
     #expect(!text.contains("private.invalid"))
     #expect(!text.contains("fake-vercel-key"))

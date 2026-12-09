@@ -90,7 +90,8 @@ enum TaxonomySyncFixtures {
   }
 
   /// The encoded `value` with a non-empty `keywords` list in each category and
-  /// in the fallback, as a build with category keywords writes it.
+  /// in the fallback: a value that holds a field that `TaxonomyValue` does not
+  /// declare.
   static func encodedWithKeywords(_ value: TaxonomyValue) throws -> Data {
     var object = try #require(try JSONSerialization.jsonObject(with: value.encoded()) as? [String: Any])
     let categories = try #require(object["categories"] as? [[String: Any]])
