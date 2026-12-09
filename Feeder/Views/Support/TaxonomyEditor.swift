@@ -1,12 +1,13 @@
 import Foundation
 import SwiftUI
 
-/// The folder and category writes of the taxonomy screens of both apps. Each
-/// call submits one step to `operation`, so a refused or failed step never
+/// The folder and category writes of the taxonomy screens of both apps. A
+/// write submits one step to `operation`, so a refused or failed step never
 /// runs `onSuccess`. A name keeps its inner spaces; the editor trims spaces
 /// and tabs at both ends of a name and a description. A category create or
-/// edit with an empty description writes nothing and does not run
-/// `onSuccess`: a cloud decision model refuses an empty description.
+/// edit with an empty description returns before it submits a step: it
+/// writes nothing and does not run `onSuccess`, also when the edit form is
+/// untouched. A cloud decision model refuses an empty description.
 @MainActor
 struct TaxonomyEditor {
   let writer: DataWriter
