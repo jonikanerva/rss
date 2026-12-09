@@ -127,8 +127,9 @@ actor FeedbinClient {
   }
 
   /// A response body that is not a list of IDs throws, so the caller keeps
-  /// the IDs of that batch queued. A failure after a batch that applied IDs
-  /// throws `PartialReadStatePush`, so the caller can retire those IDs.
+  /// the IDs of that batch queued. A failure after a batch that Feedbin
+  /// answered throws `PartialReadStatePush`, so the caller can act on the IDs
+  /// of the answered batches.
   private func sendUnreadEntries(_ ids: [Int], method: String) async throws -> [Int] {
     guard !ids.isEmpty else { return [] }
     var request = try apiRequest(path: "unread_entries.json")
@@ -138,15 +139,17 @@ actor FeedbinClient {
       Array(ids[$0..<min($0 + 1000, ids.count)])
     }
     var applied: [Int] = []
+    var answered: [Int] = []
     for batch in batches {
       do {
         request.httpBody = try JSONSerialization.data(withJSONObject: ["unread_entries": batch])
         let (data, response) = try await send(request)
         try checkResponse(response)
         applied += try decoder.decode([Int].self, from: data)
+        answered += batch
       } catch {
-        guard !applied.isEmpty else { throw error }
-        throw PartialReadStatePush(appliedIDs: applied, cause: error)
+        guard !answered.isEmpty else { throw error }
+        throw PartialReadStatePush(appliedIDs: applied, answeredIDs: answered, cause: error)
       }
     }
     return applied
@@ -287,10 +290,13 @@ nonisolated enum FeedbinError: Error, LocalizedError {
   }
 }
 
-/// A read-state push of more than one batch failed after at least one batch
-/// applied IDs. `appliedIDs` lists the IDs of the completed batches.
+/// A read-state push of more than one batch failed after Feedbin answered at
+/// least one batch. `appliedIDs` lists the IDs that Feedbin applied.
+/// `answeredIDs` lists every ID of the answered batches; Feedbin left out each
+/// answered ID that is not in `appliedIDs`.
 nonisolated struct PartialReadStatePush: Error, LocalizedError {
   let appliedIDs: [Int]
+  let answeredIDs: [Int]
   let cause: any Error
 
   var errorDescription: String? { cause.localizedDescription }

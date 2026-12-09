@@ -370,13 +370,13 @@ final class SyncEngine {
     private(set) var routinesWaitingForCancelledRoutine = 0
   #endif
   /// The IDs whose intent changed while a push request runs, or `nil` while no
-  /// request runs. A push does not retire such an ID.
+  /// request runs. A push does not retire or drop such an ID.
   @ObservationIgnored
   private var intentChangesDuringPushRequest: Set<Int>?
   /// The number of unread-ID pulls between their request and their apply.
   @ObservationIgnored
   private var pullsInFlight = 0
-  /// Applied IDs that a push retires once no pull is in flight. Until then the
+  /// IDs that a push retires or drops once no pull is in flight. Until then the
   /// queue keeps them, so a pulled list that predates the push cannot undo
   /// them. An intent change removes the ID from these sets.
   @ObservationIgnored
@@ -797,7 +797,7 @@ final class SyncEngine {
   }
 
   /// Queue entry IDs to push to Feedbin as unread, and arm the push timer. The
-  /// IDs leave the read queue. Until a push retires an ID,
+  /// IDs leave the read queue. Until a push retires or drops an ID,
   /// `DataWriter.updateReadState` keeps it unread, and `applyQueuedReads()`
   /// writes it to the store as unread at launch.
   func queueUnreadIDs(_ ids: Set<Int>) {
@@ -906,8 +906,10 @@ final class SyncEngine {
 
   /// Push the queued read and unread IDs to Feedbin. A push retires only the
   /// IDs that Feedbin reports as applied and whose intent did not change during
-  /// the request. A failed request keeps every ID of its queue. A call during an
-  /// account save does nothing.
+  /// the request. Feedbin leaves out an ID that the account cannot reach, for
+  /// example an entry of a feed without a subscription. A successful answer that
+  /// leaves out a queued unread ID drops the ID from the queue. A failed request
+  /// keeps every ID of its queue. A call during an account save does nothing.
   func pushPendingReads() async {
     guard accountSave == nil else { return }
     await runReadPush()
@@ -953,7 +955,9 @@ final class SyncEngine {
     // send would undo a later change on another device.
     let ids = pendingReadIDsToSync.subtracting(deferredReadRetirements)
     if !ids.isEmpty {
-      let retired = await retirableIDs(sent: ids, state: "read") { try await client.deleteUnreadEntries(Array(ids)) }
+      let answer = await pushAnswer(sent: ids, state: "read") { try await client.deleteUnreadEntries(Array(ids)) }
+      let retired = answer.applied
+      logPush(sent: ids, retired: retired, dropped: [])
       if pullsInFlight > 0 {
         deferredReadRetirements.formUnion(retired)
       } else if !retired.isEmpty {
@@ -964,43 +968,62 @@ final class SyncEngine {
     // request removed its ID from this queue.
     let unreadIDs = pendingUnreadIDsToSync.subtracting(deferredUnreadRetirements)
     if !unreadIDs.isEmpty {
-      let retired = await retirableIDs(sent: unreadIDs, state: "unread") {
+      let answer = await pushAnswer(sent: unreadIDs, state: "unread") {
         try await client.createUnreadEntries(Array(unreadIDs))
       }
+      // A left-out ID would stay queued with no limit, so it leaves the
+      // queue, and the next pull decides its read state.
+      let dropped = answer.answered.subtracting(answer.applied)
+      logPush(sent: unreadIDs, retired: answer.applied, dropped: dropped)
+      let leaving = answer.applied.union(dropped)
       if pullsInFlight > 0 {
-        deferredUnreadRetirements.formUnion(retired)
-      } else if !retired.isEmpty {
-        pendingUnreadIDsToSync.subtract(retired)
+        deferredUnreadRetirements.formUnion(leaving)
+      } else if !leaving.isEmpty {
+        pendingUnreadIDsToSync.subtract(leaving)
       }
     }
   }
 
-  /// Runs one push request and returns the IDs that it may retire. A request
-  /// that fails after some batches applied returns those batches' IDs.
-  private func retirableIDs(
+  /// The sent IDs that Feedbin applied, and the sent IDs of the batches that it
+  /// answered. Neither set holds an ID whose intent changed during the request.
+  private struct PushAnswer {
+    var applied: Set<Int> = []
+    var answered: Set<Int> = []
+  }
+
+  /// Runs one push request. A request that fails after some batches got an
+  /// answer returns the answer of those batches.
+  private func pushAnswer(
     sent: Set<Int>, state: String, request: () async throws -> [Int]
-  ) async -> Set<Int> {
+  ) async -> PushAnswer {
     intentChangesDuringPushRequest = []
     defer { intentChangesDuringPushRequest = nil }
     let applied: [Int]
+    let answered: Set<Int>
     do {
       applied = try await request()
+      answered = sent
     } catch let partial as PartialReadStatePush {
       logger.error("Partly failed to push \(state, privacy: .public) state: \(partial.localizedDescription, privacy: .private)")
       applied = partial.appliedIDs
+      answered = sent.intersection(partial.answeredIDs)
     } catch {
       logger.error("Failed to push \(state, privacy: .public) state: \(error.localizedDescription, privacy: .private)")
-      return []
+      return PushAnswer()
     }
-    return retiredIDs(sent: sent, applied: applied)
+    let changed = intentChangesDuringPushRequest ?? []
+    return PushAnswer(
+      applied: sent.intersection(applied).subtracting(changed), answered: answered.subtracting(changed))
   }
 
-  private func retiredIDs(sent: Set<Int>, applied: [Int]) -> Set<Int> {
-    let retired = sent.intersection(applied).subtracting(intentChangesDuringPushRequest ?? [])
-    if retired.count < sent.count {
-      logger.info("Push: \(sent.count - retired.count, privacy: .public) IDs stay queued")
+  private func logPush(sent: Set<Int>, retired: Set<Int>, dropped: Set<Int>) {
+    if !dropped.isEmpty {
+      logger.info("Push: dropped \(dropped.count, privacy: .public) IDs that Feedbin did not apply")
     }
-    return retired
+    let kept = sent.count - retired.count - dropped.count
+    if kept > 0 {
+      logger.info("Push: \(kept, privacy: .public) IDs stay queued")
+    }
   }
 
   // MARK: - Read-state routine

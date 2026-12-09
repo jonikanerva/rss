@@ -239,9 +239,28 @@ struct FeedbinClientRequestTests {
       Issue.record("The push must throw")
     } catch let partial as PartialReadStatePush {
       #expect(partial.appliedIDs == [1, 2])
+      #expect(partial.answeredIDs == Array(1...1000))
       #expect((partial.cause as? URLError)?.code == .networkConnectionLost)
     }
     #expect(await answers.requestCount == 2)
+  }
+
+  /// Feedbin applied none of the IDs of the first batch, and the second batch
+  /// fails. The error still names the answered batch, so the caller can drop
+  /// its left-out unread IDs.
+  @Test
+  func failedLaterBatchAfterAnEmptyAnswerNamesTheAnsweredBatch() async throws {
+    let answers = BatchAnswers(firstBody: "[]")
+    let client = FeedbinClient(
+      username: "user@example.com", password: "fake-password", send: { try await answers.send($0) })
+
+    do {
+      _ = try await client.createUnreadEntries(Array(1...1001))
+      Issue.record("The push must throw")
+    } catch let partial as PartialReadStatePush {
+      #expect(partial.appliedIDs.isEmpty)
+      #expect(partial.answeredIDs == Array(1...1000))
+    }
   }
 
   /// A failure of the first batch applied nothing, so it throws the cause.
