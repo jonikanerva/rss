@@ -171,7 +171,8 @@ struct CategoryEditSheet: View {
         save()
       }
       .keyboardShortcut(.defaultAction)
-      .disabled(!TaxonomyEditor.isValidName(name) || operation.isRunning)
+      .disabled(
+        !TaxonomyEditor.isValidName(name) || !TaxonomyEditor.isValidDescription(description) || operation.isRunning)
     }
     .padding()
   }

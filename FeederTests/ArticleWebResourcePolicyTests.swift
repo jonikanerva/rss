@@ -106,10 +106,15 @@ private enum ArticleWebPolicyFixture {
 // MARK: - Test configuration
 
 /// Compiles the production rule list into a new temporary store, so no test
-/// shares a compiled rule list with the app or with another test.
-func compileCredentialRuleListInTestStore() async throws -> WKContentRuleList? {
-  let folder = URL.temporaryDirectory.appending(
+/// shares a compiled rule list with the app or with another test. The store
+/// folder goes after the compile, also after a failure: the unit-test host of
+/// the Mac runs in the owner's app container. The compiled rule list stays
+/// usable.
+func compileCredentialRuleListInTestStore(
+  folder: URL = URL.temporaryDirectory.appending(
     path: "ArticleContentRuleListTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+) async throws -> WKContentRuleList? {
+  defer { try? FileManager.default.removeItem(at: folder) }
   return try await ArticleWebConfiguration.compileCredentialRuleList(in: folder)
 }
 
@@ -220,6 +225,15 @@ struct ArticleWebResourcePolicyTests {
     let html = render("<p>Body</p>", policy: ArticleResourcePolicy.contentSecurityPolicy())
     #expect(html.contains("default-src 'none'"))
     #expect(!html.contains("[[csp]]"))
+  }
+
+  @Test
+  func testStoreFolderIsGoneAfterTheCompile() async throws {
+    let folder = URL.temporaryDirectory.appending(
+      path: "ArticleContentRuleListTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+    let ruleList = try await compileCredentialRuleListInTestStore(folder: folder)
+    #expect(ruleList != nil)
+    #expect(!FileManager.default.fileExists(atPath: folder.path(percentEncoded: false)))
   }
 
   @Test

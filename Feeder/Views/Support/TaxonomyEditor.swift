@@ -1,10 +1,13 @@
 import Foundation
 import SwiftUI
 
-/// The folder and category writes of the taxonomy screens of both apps. Each
-/// call submits one step to `operation`, so a refused or failed step never
+/// The folder and category writes of the taxonomy screens of both apps. A
+/// write submits one step to `operation`, so a refused or failed step never
 /// runs `onSuccess`. A name keeps its inner spaces; the editor trims spaces
-/// and tabs at both ends of a name and a description.
+/// and tabs at both ends of a name and a description. A category create or
+/// edit with an empty description returns before it submits a step: it
+/// writes nothing and does not run `onSuccess`, also when the edit form is
+/// untouched. A cloud decision model refuses an empty description.
 @MainActor
 struct TaxonomyEditor {
   let writer: DataWriter
@@ -13,6 +16,11 @@ struct TaxonomyEditor {
   /// True when `name` holds a character other than a space or a tab.
   nonisolated static func isValidName(_ name: String) -> Bool {
     isValidTaxonomyName(name)
+  }
+
+  /// True when `description` holds a character other than a space or a tab.
+  nonisolated static func isValidDescription(_ description: String) -> Bool {
+    !trimmed(description).isEmpty
   }
 
   /// The sort order of a category that joins `folderLabel` (`nil` is the
@@ -60,9 +68,10 @@ struct TaxonomyEditor {
     name: String, description: String, folderLabel: String?, sortOrder: Int, restarting classification: ClassificationEngine,
     onSuccess: @escaping () -> Void
   ) {
+    let description = Self.trimmed(description)
+    guard Self.isValidDescription(description) else { return }
     let onCommit = definitionsChanged(classification, then: onSuccess)
     let displayName = Self.trimmed(name)
-    let description = Self.trimmed(description)
     let label = makeUniqueLabel(from: displayName, fallbackPrefix: "category")
     let writer = writer
     operation.submit(
@@ -95,6 +104,7 @@ struct TaxonomyEditor {
   ) {
     let displayName = Self.trimmed(fields.name)
     let description = Self.trimmed(fields.description)
+    guard Self.isValidDescription(description) else { return }
     let changesFields = displayName != Self.trimmed(loaded.name) || description != Self.trimmed(loaded.description)
     let movesFolder = fields.folderLabel != loaded.folderLabel
     guard changesFields || movesFolder else {
