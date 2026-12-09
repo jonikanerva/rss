@@ -3,7 +3,7 @@ import SwiftData
 
 /// The live `Category` is whatever the latest `VersionedSchema` declares. See
 /// `Entry.swift` for the typealias-to-latest pattern.
-typealias Category = FeederSchemaV3.Category
+typealias Category = FeederSchemaV4.Category
 
 // MARK: - Collection helpers
 

@@ -5,36 +5,36 @@ import Testing
 @testable import Feeder
 
 /// Migration framework tests. These guard the contract that user data
-/// (folders, categories with display name + description + keywords +
-/// sortOrder, classified entries with `primaryCategory` / `primaryFolder`,
-/// feeds) survives a `ModelContainer` open. V1→V2 drops the dead
-/// `Entry.detectedLanguage` column and V2→V3 drops the unread
-/// `Entry.formattedDate` column, both via lightweight stages; the suite
-/// asserts both the plan shape and the on-disk round-trip across the
-/// stages.
+/// (folders, categories with display name + description + sortOrder,
+/// classified entries with `primaryCategory` / `primaryFolder`, feeds)
+/// survives a `ModelContainer` open. V1→V2 drops the dead
+/// `Entry.detectedLanguage` column, V2→V3 drops the unread
+/// `Entry.formattedDate` column, and V3→V4 drops `Category.keywords`, all
+/// via lightweight stages; the suite asserts both the plan shape and the
+/// on-disk round-trip across the stages.
 @Suite("FeederMigrationPlan")
 struct FeederMigrationPlanTests {
   // MARK: - Plan shape
 
   @Test
-  func planAdvertisesV1V2AndV3InOrder() {
+  func planAdvertisesV1ToV4InOrder() {
     let schemaIDs = FeederMigrationPlan.schemas.map { ObjectIdentifier($0) }
     #expect(
       schemaIDs == [
         ObjectIdentifier(FeederSchemaV1.self),
         ObjectIdentifier(FeederSchemaV2.self),
         ObjectIdentifier(FeederSchemaV3.self),
+        ObjectIdentifier(FeederSchemaV4.self),
       ]
     )
   }
 
   @Test
   func planHasOneLightweightStagePerAdjacentPair() {
-    // V1→V2 drops `Entry.detectedLanguage` and V2→V3 drops
-    // `Entry.formattedDate`. No `.custom` stage is needed because neither
-    // field is an input to another denormalized display field — see
+    // Each stage only drops a column. No `.custom` stage is needed because
+    // no dropped field is an input to a denormalized display field — see
     // `STACK.md` § 5.
-    #expect(FeederMigrationPlan.stages.count == 2)
+    #expect(FeederMigrationPlan.stages.count == 3)
   }
 
   @Test
@@ -74,6 +74,18 @@ struct FeederMigrationPlanTests {
   }
 
   @Test
+  func v4SchemaListsAllModels() {
+    let modelIDs = FeederSchemaV4.models.map { ObjectIdentifier($0) }
+    let expected: [ObjectIdentifier] = [
+      ObjectIdentifier(FeederSchemaV4.Feed.self),
+      ObjectIdentifier(FeederSchemaV4.Entry.self),
+      ObjectIdentifier(FeederSchemaV4.Category.self),
+      ObjectIdentifier(FeederSchemaV4.Folder.self),
+    ]
+    #expect(Set(modelIDs) == Set(expected))
+  }
+
+  @Test
   func v1VersionIdentifierIsOneZeroZero() {
     #expect(FeederSchemaV1.versionIdentifier == Schema.Version(1, 0, 0))
   }
@@ -88,9 +100,14 @@ struct FeederMigrationPlanTests {
     #expect(FeederSchemaV3.versionIdentifier == Schema.Version(3, 0, 0))
   }
 
+  @Test
+  func v4VersionIdentifierIsFourZeroZero() {
+    #expect(FeederSchemaV4.versionIdentifier == Schema.Version(4, 0, 0))
+  }
+
   // MARK: - In-memory round-trip
 
-  /// Open a fresh `ModelContainer` against the V3 schema + migration
+  /// Open a fresh `ModelContainer` against the V4 schema + migration
   /// plan, insert one of each `@Model` type, and read everything back.
   /// Guards against regressions where the plan references a model type
   /// that does not compile against the live schema (e.g. a rename that
@@ -98,7 +115,7 @@ struct FeederMigrationPlanTests {
   @Test
   @MainActor
   func roundTripsAllModelsThroughTheMigrationPlanInMemory() throws {
-    let schema = Schema(versionedSchema: FeederSchemaV3.self)
+    let schema = Schema(versionedSchema: FeederSchemaV4.self)
     let configuration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
     let container = try ModelContainer(
       for: schema,
@@ -110,7 +127,7 @@ struct FeederMigrationPlanTests {
     let folder = Folder(label: "test_folder", displayName: "Test Folder", sortOrder: 0)
     let category = Feeder.Category(
       label: "test_cat", displayName: "Test Cat", categoryDescription: "desc",
-      sortOrder: 0, folderLabel: "test_folder", keywords: ["alpha", "beta"]
+      sortOrder: 0, folderLabel: "test_folder"
     )
     let feed = Feed(
       feedbinSubscriptionID: 1, feedbinFeedID: 100,
@@ -138,12 +155,12 @@ struct FeederMigrationPlanTests {
   // MARK: - On-disk round-trip
 
   /// End-to-end migration safety: write a populated V1 store to disk, close the
-  /// container, open a fresh one with the migration plan and the V3 schema
-  /// against the same URL, and verify every row survives both stages. A
+  /// container, open a fresh one with the migration plan and the V4 schema
+  /// against the same URL, and verify every row survives every stage. A
   /// user-customised category must come through unchanged.
   @Test
   @MainActor
-  func migratingV1StoreToV3PreservesUserData() throws {
+  func migratingV1StoreToV4PreservesUserData() throws {
     let folder = try Self.makeTemporaryFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let storeURL = folder.appending(path: "Feeder.store")
@@ -153,11 +170,10 @@ struct FeederMigrationPlanTests {
     try Self.expectUserDataSurvives(at: storeURL)
   }
 
-  /// A V2 store, the shape of every install before V3, opens as V3 through
-  /// the lightweight V2→V3 stage. Only `formattedDate` goes away.
+  /// A V2 store opens as V4 through the lightweight V2→V3 and V3→V4 stages.
   @Test
   @MainActor
-  func migratingV2StoreToV3PreservesUserData() throws {
+  func migratingV2StoreToV4PreservesUserData() throws {
     let folder = try Self.makeTemporaryFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let storeURL = folder.appending(path: "Feeder.store")
@@ -167,13 +183,27 @@ struct FeederMigrationPlanTests {
     try Self.expectUserDataSurvives(at: storeURL)
   }
 
+  /// A V3 store, whose categories hold keywords, opens as V4 through the
+  /// lightweight V3→V4 stage. Only `keywords` goes away.
+  @Test
+  @MainActor
+  func migratingV3StoreToV4PreservesUserData() throws {
+    let folder = try Self.makeTemporaryFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let storeURL = folder.appending(path: "Feeder.store")
+
+    try Self.writePopulatedV3Store(at: storeURL)
+
+    try Self.expectUserDataSurvives(at: storeURL)
+  }
+
   // MARK: - Helpers
 
-  /// Open the store at `storeURL` with the V3 schema and the migration plan,
+  /// Open the store at `storeURL` with the V4 schema and the migration plan,
   /// and check that every row and every kept display field survives.
   @MainActor
   private static func expectUserDataSurvives(at storeURL: URL) throws {
-    let schema = Schema(versionedSchema: FeederSchemaV3.self)
+    let schema = Schema(versionedSchema: FeederSchemaV4.self)
     let reopened = try ModelContainer(
       for: schema,
       migrationPlan: FeederMigrationPlan.self,
@@ -199,7 +229,6 @@ struct FeederMigrationPlanTests {
     #expect(cat?.label == "persisted_cat")
     #expect(cat?.displayName == "Persisted")
     #expect(cat?.categoryDescription == "Persisted desc.")
-    #expect(cat?.keywords == ["keyword-one", "keyword-two"])
     #expect(cat?.sortOrder == 0)
     // `folderLabel` is a plain `String?`, not a relationship, so a stage
     // could drop it without an error, and the sidebar grouping would
@@ -219,6 +248,46 @@ struct FeederMigrationPlanTests {
     #expect(entry?.displayDomain == "example.com")
     #expect(entry?.summaryPlainText == "persisted summary")
     #expect(entry?.articleBlocksData != nil)
+  }
+
+  /// Write a V3 store with the same rows as `writePopulatedV1Store`, with
+  /// category keywords set, so the V3→V4 stage has a value to drop.
+  @MainActor
+  static func writePopulatedV3Store(at storeURL: URL) throws {
+    let schema = Schema(versionedSchema: FeederSchemaV3.self)
+    let container = try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, url: storeURL))
+    let context = ModelContext(container)
+
+    let feed = FeederSchemaV3.Feed(
+      feedbinSubscriptionID: 7, feedbinFeedID: 700,
+      title: "Persisted Feed", feedURL: "https://example.com/feed",
+      siteURL: "https://example.com", createdAt: Date(timeIntervalSince1970: 1_700_000_000)
+    )
+    let entry = FeederSchemaV3.Entry(
+      feedbinEntryID: 12_345, title: "Persisted Entry", author: nil,
+      url: "https://example.com/post", content: nil, summary: nil,
+      extractedContentURL: nil, publishedAt: Date(timeIntervalSince1970: 1_700_000_000),
+      createdAt: Date(timeIntervalSince1970: 1_700_000_000)
+    )
+    entry.feed = feed
+    entry.isClassified = true
+    entry.primaryCategory = "persisted_cat"
+    entry.primaryFolder = "persisted_folder"
+    entry.plainText = "persisted plain text"
+    entry.formattedPublishedTime = "21.24"
+    entry.displayDomain = "example.com"
+    entry.summaryPlainText = "persisted summary"
+    entry.articleBlocksData = Data("[]".utf8)
+    context.insert(
+      FeederSchemaV3.Folder(label: "persisted_folder", displayName: "Persisted Folder", sortOrder: 0))
+    context.insert(
+      FeederSchemaV3.Category(
+        label: "persisted_cat", displayName: "Persisted", categoryDescription: "Persisted desc.",
+        sortOrder: 0, folderLabel: "persisted_folder", keywords: ["keyword-one", "keyword-two"]
+      ))
+    context.insert(feed)
+    context.insert(entry)
+    try context.save()
   }
 
   /// Write a V2 store with the same rows as `writePopulatedV1Store`, with

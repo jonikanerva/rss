@@ -6,7 +6,7 @@ import Testing
 @Suite("Vercel decision model wire and limits")
 struct VercelClassificationTests {
   private let categories = [
-    CategoryDefinition(label: "tech", description: "Technology news", folderLabel: "private-folder", keywords: ["Swift", "Apple"]),
+    CategoryDefinition(label: "tech", description: "Technology news", folderLabel: "private-folder"),
     CategoryDefinition(label: uncategorizedLabel, description: "No matching category"),
   ]
   private let success = Data(

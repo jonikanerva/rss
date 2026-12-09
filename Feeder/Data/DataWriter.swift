@@ -174,10 +174,9 @@ actor DataWriter: ModelActor {
       categories: categories.filter { $0.label != uncategorizedLabel }.map {
         TaxonomyValue.Category(
           label: $0.label, displayName: $0.displayName, description: $0.categoryDescription,
-          keywords: $0.keywords, sortOrder: $0.sortOrder, folderLabel: $0.folderLabel)
+          sortOrder: $0.sortOrder, folderLabel: $0.folderLabel)
       },
-      fallback: TaxonomyValue.Fallback(
-        description: fallback?.categoryDescription ?? fallbackSeedDescription, keywords: fallback?.keywords ?? []))
+      fallback: TaxonomyValue.Fallback(description: fallback?.categoryDescription ?? fallbackSeedDescription))
   }
 
   /// Replace the folders and categories with a received taxonomy, in one
@@ -233,7 +232,6 @@ actor DataWriter: ModelActor {
       guard let target = targetCategories[category.label] else { continue }
       category.displayName = target.displayName
       category.categoryDescription = target.description
-      category.keywords = target.keywords
       category.sortOrder = target.sortOrder
       category.folderLabel = target.folderLabel
     }
@@ -242,16 +240,15 @@ actor DataWriter: ModelActor {
       modelContext.insert(
         Category(
           label: target.label, displayName: target.displayName, categoryDescription: target.description,
-          sortOrder: target.sortOrder, folderLabel: target.folderLabel, keywords: target.keywords))
+          sortOrder: target.sortOrder, folderLabel: target.folderLabel))
     }
     if let fallback {
       fallback.categoryDescription = value.fallback.description
-      fallback.keywords = value.fallback.keywords
     } else {
       modelContext.insert(
         Category(
           label: uncategorizedLabel, displayName: "Uncategorized", categoryDescription: value.fallback.description,
-          sortOrder: Int.max, isSystem: true, keywords: value.fallback.keywords))
+          sortOrder: Int.max, isSystem: true))
     }
     for category in removedCategories { modelContext.delete(category) }
 
@@ -352,8 +349,7 @@ actor DataWriter: ModelActor {
           displayName: category.displayName,
           categoryDescription: category.description,
           sortOrder: category.sortOrder,
-          folderLabel: category.folderLabel,
-          keywords: category.keywords
+          folderLabel: category.folderLabel
         )
       )
     }
@@ -722,8 +718,7 @@ actor DataWriter: ModelActor {
       CategoryDefinition(
         label: cat.label,
         description: cat.categoryDescription,
-        folderLabel: cat.folderLabel,
-        keywords: cat.keywords
+        folderLabel: cat.folderLabel
       )
     }
   }

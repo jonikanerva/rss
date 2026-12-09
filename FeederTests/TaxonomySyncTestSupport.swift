@@ -1,4 +1,5 @@
 import Foundation
+import Testing
 
 @testable import Feeder
 
@@ -65,8 +66,7 @@ final class RestartRecorder {
 }
 
 enum TaxonomySyncFixtures {
-  static let fallback = TaxonomyValue.Fallback(
-    description: DataWriter.fallbackSeedDescription, keywords: [])
+  static let fallback = TaxonomyValue.Fallback(description: DataWriter.fallbackSeedDescription)
 
   /// A taxonomy of another device: one folder with one category, and one root
   /// category.
@@ -83,10 +83,21 @@ enum TaxonomySyncFixtures {
   }
 
   static func category(
-    _ label: String, name: String, folder: String?, sortOrder: Int = 0, keywords: [String] = []
+    _ label: String, name: String, folder: String?, sortOrder: Int = 0
   ) -> TaxonomyValue.Category {
     TaxonomyValue.Category(
-      label: label, displayName: name, description: "\(name) articles", keywords: keywords, sortOrder: sortOrder,
-      folderLabel: folder)
+      label: label, displayName: name, description: "\(name) articles", sortOrder: sortOrder, folderLabel: folder)
+  }
+
+  /// The encoded `value` with a non-empty `keywords` list in each category and
+  /// in the fallback, as a build with category keywords writes it.
+  static func encodedWithKeywords(_ value: TaxonomyValue) throws -> Data {
+    var object = try #require(try JSONSerialization.jsonObject(with: value.encoded()) as? [String: Any])
+    let categories = try #require(object["categories"] as? [[String: Any]])
+    object["categories"] = categories.map { $0.merging(["keywords": ["swift", "ios"]]) { _, new in new } }
+    var fallback = try #require(object["fallback"] as? [String: Any])
+    fallback["keywords"] = ["misc"]
+    object["fallback"] = fallback
+    return try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
   }
 }

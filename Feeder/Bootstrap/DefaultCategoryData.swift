@@ -17,7 +17,6 @@ nonisolated enum DefaultCategoryData {
     let description: String
     let sortOrder: Int
     let folderLabel: String?
-    let keywords: [String]
   }
 
   static let folders: [FolderDefinition] = [
@@ -33,87 +32,68 @@ nonisolated enum DefaultCategoryData {
       label: "playstation_5", displayName: "PlayStation 5",
       description:
         "News about PlayStation 5 games, hardware, and ecosystem. Multiplatform news is acceptable if PS5 is one of the platforms. Exclude mobile gaming, PC-only gaming, and other console news.",
-      sortOrder: 0, folderLabel: "alist_1310",
-      keywords: ["playstation 5", "ps5", "dualsense", "psn", "playstation"]),
+      sortOrder: 0, folderLabel: "alist_1310"),
     .init(
       label: "apple", displayName: "Apple",
       description:
         "All news related to Apple Inc., its products (Mac, iPhone, iPad, Apple Watch), platforms (macOS, iOS), chips (M-series, A-series), services, and innovations.",
-      sortOrder: 1, folderLabel: "alist_1310",
-      keywords: [
-        "apple", "iphone", "ipad", "macbook", "macos", "ios", "watchos", "airpods", "apple watch",
-        "vision pro", "apple intelligence",
-      ]),
+      sortOrder: 1, folderLabel: "alist_1310"),
     .init(
       label: "tesla", displayName: "Tesla",
       description: "All news related to Tesla Inc., its vehicles, energy products, and innovations.",
-      sortOrder: 2, folderLabel: "alist_1310",
-      keywords: ["tesla", "cybertruck", "model 3", "model y", "model s", "model x", "supercharger"]),
+      sortOrder: 2, folderLabel: "alist_1310"),
     .init(
       label: "evs_5659", displayName: "EVs",
       description:
         "All articles about electric vehicles and topics related to them that are not “tesla” related. Use the tesla category for tesla news.",
-      sortOrder: 3, folderLabel: "alist_1310", keywords: []),
+      sortOrder: 3, folderLabel: "alist_1310"),
     .init(
       label: "home_automation", displayName: "Home Automation",
       description:
         "Smart home devices, appliances, home automation platforms (Home Assistant, Google Home, Apple HomeKit, Amazon Alexa), protocols (Matter, Thread, Z-Wave, Zigbee), and related IoT technologies for the home.",
-      sortOrder: 4, folderLabel: "alist_1310",
-      keywords: [
-        "homekit", "home assistant", "matter", "alexa", "google home", "smart home", "zigbee", "thread",
-        "z-wave",
-      ]),
+      sortOrder: 4, folderLabel: "alist_1310"),
     .init(
       label: "ai", displayName: "AI",
       description:
         "Only for articles where AI is the central topic: AI models, ML systems, AI products, AI-focused companies (OpenAI, Anthropic), and applied generative AI. Do not apply when a product merely uses AI as a feature.",
-      sortOrder: 5, folderLabel: "alist_1310",
-      keywords: [
-        "openai", "chatgpt", "anthropic", "claude", "gemini", "llama",
-        "midjourney", "stable diffusion", "machine learning", "deep learning", "neural network",
-      ]),
+      sortOrder: 5, folderLabel: "alist_1310"),
     // Gaming folder categories
     .init(
       label: "video_games", displayName: "Video Games",
       description:
         "All other articles about video games, PC games, console games, or other gaming topics that do not fit PlayStation 5, Marathon, or Gaming Industry categories.",
-      sortOrder: 0, folderLabel: "gaming",
-      keywords: ["xbox", "nintendo", "steam", "epic games"]),
+      sortOrder: 0, folderLabel: "gaming"),
     .init(
       label: "gaming_industry", displayName: "Gaming Industry",
       description:
         "Business and industry news about the gaming sector: studio layoffs, closures, acquisitions, insolvency, market analysis, financial results, and workforce changes.",
-      sortOrder: 1, folderLabel: "gaming",
-      keywords: ["layoffs", "acquisition", "studio closure"]),
+      sortOrder: 1, folderLabel: "gaming"),
     // Technology folder categories
     .init(
       label: "technology_general", displayName: "Technology",
       description:
         "All other technology articles that do not fit a more specific technology category (Apple, Tesla, Rivian, AI, Home Automation). Use this as the fallback within technology topics.",
-      sortOrder: 1, folderLabel: "technology", keywords: ["tech"]),
+      sortOrder: 1, folderLabel: "technology"),
     // Other folder categories
     .init(
       label: "science", displayName: "Science",
       description:
         "Scientific discoveries, research, space exploration, astronomy, rockets, NASA, ESA, and related topics.",
-      sortOrder: 0, folderLabel: "other_3098",
-      keywords: ["nasa", "esa", "spacex", "rocket", "asteroid", "exoplanet", "james webb", "hubble"]),
+      sortOrder: 0, folderLabel: "other_3098"),
     .init(
       label: "buddhism", displayName: "Buddhism",
       description:
         "Articles about Buddhism, meditation, mindfulness, and spiritual topics. Do not include general health or fitness articles.",
-      sortOrder: 1, folderLabel: "other_3098",
-      keywords: ["buddhism", "buddhist", "meditation", "dharma", "mindfulness", "zen"]),
+      sortOrder: 1, folderLabel: "other_3098"),
     .init(
       label: "whisky", displayName: "Whisky",
       description:
         "Articles about whisky — distilleries, reviews, tastings, industry news, and culture.",
-      sortOrder: 2, folderLabel: "other_3098",
-      keywords: ["whisky", "whiskey", "scotch", "bourbon", "distillery", "single malt", "islay"]),
+      sortOrder: 2, folderLabel: "other_3098"),
     .init(
       label: "world_news", displayName: "World News",
       description:
         "Geopolitics, government actions, regulatory decisions, international affairs, and global developments. Only apply when government or policy is a central theme, not when a company merely operates in multiple countries.",
-      sortOrder: 3, folderLabel: "other_3098", keywords: []),
+      sortOrder: 3, folderLabel: "other_3098"),
   ]
 }

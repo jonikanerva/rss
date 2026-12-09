@@ -16,6 +16,7 @@ struct IOSStoreUpgradeTests {
   enum OlderSchema: CaseIterable {
     case v1
     case v2
+    case v3
   }
 
   private let isolatedDefaults: IsolatedDefaults
@@ -39,7 +40,7 @@ struct IOSStoreUpgradeTests {
         defaults: defaults, credentialStore: MemoryFeedbinCredentialStore(),
         makeClient: { _ in InertFeedbinClient() }, removeCredentialResidue: {})
       let classification = ClassificationEngine(providerFactoryOverride: { FakeClassificationProvider() })
-      let schema = Schema(versionedSchema: FeederSchemaV3.self)
+      let schema = Schema(versionedSchema: FeederSchemaV4.self)
       let launch = StoreLaunch(
         configuration: ModelConfiguration(schema: schema, url: storeURL),
         protectedData: .alwaysAvailable,
@@ -65,6 +66,7 @@ struct IOSStoreUpgradeTests {
     switch schema {
     case .v1: try FeederMigrationPlanTests.writePopulatedV1Store(at: storeURL)
     case .v2: try FeederMigrationPlanTests.writePopulatedV2Store(at: storeURL)
+    case .v3: try FeederMigrationPlanTests.writePopulatedV3Store(at: storeURL)
     }
   }
 
