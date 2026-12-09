@@ -65,6 +65,11 @@ actor DataWriter: ModelActor {
   nonisolated let defaultsFlagStore: any SeededDefaultsFlagStore
   /// Set only when the taxonomy sync is live (`TaxonomySync.attach`).
   private var taxonomyEditLink: TaxonomyEditLink?
+  /// In memory only. An edit can commit, and its write to iCloud can wait,
+  /// while a read of iCloud runs. A read that sees a write in flight applies
+  /// nothing, and an older value never overwrites a newer one in iCloud.
+  private var taxonomyEditSequence = 0
+  private var taxonomyEditWritesInFlight = 0
 
   init(
     modelContainer: ModelContainer,
@@ -117,15 +122,24 @@ actor DataWriter: ModelActor {
     taxonomyEditLink = link
   }
 
-  /// Saves a user edit of a folder or a category. Only these writes count for
-  /// the taxonomy sync, and only when the synced value changed from `before`:
-  /// the bootstrap seed and a received taxonomy never count.
+  /// Saves a user edit of a folder or a category, then writes the taxonomy to
+  /// iCloud when the synced value changed from `before`. The bootstrap seed
+  /// and a received taxonomy never write.
   private func commitTaxonomyEdit(from before: TaxonomyValue) async throws {
     try commit()
     guard let taxonomyEditLink else { return }
-    guard (try? currentTaxonomyValue()) != before else { return }
-    taxonomyEditLink.ledger.recordEdit()
-    await taxonomyEditLink.editCommitted()
+    let after: TaxonomyValue
+    do {
+      after = try currentTaxonomyValue()
+    } catch {
+      Self.logger.error("The read of the taxonomy after an edit failed")
+      return
+    }
+    guard after != before else { return }
+    taxonomyEditSequence += 1
+    taxonomyEditWritesInFlight += 1
+    defer { taxonomyEditWritesInFlight -= 1 }
+    await taxonomyEditLink.editCommitted(after, taxonomyEditSequence)
   }
 
   private func currentTaxonomyValue() throws -> TaxonomyValue {
@@ -140,14 +154,13 @@ actor DataWriter: ModelActor {
     throw TaxonomyEditError.folderMissing
   }
 
-  /// The taxonomy of the store, and the edit count that it includes.
+  /// The taxonomy of the store, and whether the write of an edit to iCloud
+  /// has not ended yet.
   func taxonomySnapshot() throws -> TaxonomySnapshot {
     dispatchPrecondition(condition: .notOnQueue(.main))
     let signpost = perfSignposter.beginInterval(PerformanceSignpostName.taxonomySnapshot)
     defer { perfSignposter.endInterval(PerformanceSignpostName.taxonomySnapshot, signpost) }
-    return TaxonomySnapshot(
-      value: try currentTaxonomyValue(),
-      editGeneration: taxonomyEditLink?.ledger.editGeneration ?? 0)
+    return TaxonomySnapshot(value: try currentTaxonomyValue(), isEditWriteInFlight: taxonomyEditWritesInFlight > 0)
   }
 
   private static func taxonomyValue(folders: [Folder], categories: [Category]) -> TaxonomyValue {
@@ -169,9 +182,9 @@ actor DataWriter: ModelActor {
   /// commit. The articles of a removed category go to the fallback and keep
   /// their classified state. The articles of a moved category, and of a
   /// removed folder, get the new folder. A system category stays. The apply
-  /// refuses while a user edit is unwritten to iCloud, so a received value
-  /// never replaces an edit that iCloud has not received.
-  func applyTaxonomy(_ value: TaxonomyValue) throws -> TaxonomyApplyOutcome {
+  /// changes nothing when the store no longer holds `baseline`, the taxonomy
+  /// that the caller read before it read `value`.
+  func applyTaxonomy(_ value: TaxonomyValue, replacing baseline: TaxonomyValue) throws -> TaxonomyApplyOutcome {
     dispatchPrecondition(condition: .notOnQueue(.main))
     let signpost = perfSignposter.beginInterval(PerformanceSignpostName.taxonomyApply)
     defer { perfSignposter.endInterval(PerformanceSignpostName.taxonomyApply, signpost) }
@@ -179,7 +192,7 @@ actor DataWriter: ModelActor {
     let categories = try modelContext.fetch(FetchDescriptor<Category>())
     let current = Self.taxonomyValue(folders: folders, categories: categories)
     guard current != value else { return .unchanged }
-    if taxonomyEditLink?.ledger.hasUnpublishedEdit == true { return .localEditPending }
+    guard current == baseline else { return .localChanged }
 
     let targetFolders = Dictionary(uniqueKeysWithValues: value.folders.map { ($0.label, $0) })
     let targetCategories = Dictionary(uniqueKeysWithValues: value.categories.map { ($0.label, $0) })

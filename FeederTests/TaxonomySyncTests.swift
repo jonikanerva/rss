@@ -3,10 +3,9 @@ import Testing
 
 @testable import Feeder
 
-/// Pins the task owner of the taxonomy sync: only a committed user edit writes
-/// the value, a device with no unwritten edit takes the value of iCloud, and
-/// a received value acts like a local category change (`STACK.md § 5 →
-/// Taxonomy sync`).
+/// Pins the task owner of the taxonomy sync: each committed user edit writes
+/// the value, a read takes the value of iCloud, and a received value acts like
+/// a local category change (`STACK.md § 5 → Taxonomy sync`).
 @MainActor
 @Suite("Taxonomy sync", .serialized, .timeLimit(.minutes(1)))
 struct TaxonomySyncTests {
@@ -16,7 +15,6 @@ struct TaxonomySyncTests {
   private struct Harness {
     let sync: TaxonomySync
     let cloud: FakeTaxonomyCloudStore
-    let ledger: MemoryTaxonomySyncLedger
     let writer: DataWriter
     let restarts: RestartRecorder
 
@@ -26,23 +24,23 @@ struct TaxonomySyncTests {
       sync.applicationDidBecomeActive()
       try await waitUntil("the run handles a recheck") { await cloud.synchronizeCount > count }
     }
+
+    func waitForTaxonomy(_ value: TaxonomyValue) async throws {
+      try await waitUntil("the store holds the value") { await (try? writer.taxonomySnapshot().value) == value }
+    }
   }
 
   /// A new store, seeded by the bootstrap, and a started sync.
-  private func start(
-    cloudValue: TaxonomyValue? = nil, ledger: MemoryTaxonomySyncLedger = MemoryTaxonomySyncLedger(),
-    isActive: Bool = true
-  ) async throws -> Harness {
+  private func start(cloudValue: TaxonomyValue? = nil, isActive: Bool = true) async throws -> Harness {
     let writer = try await DataWriterTestSupport.makeWriter()
-    let outcome = try await writer.bootstrap()
+    #expect(try await writer.bootstrap().action == .seeded)
     try await writer.syncFeeds([try FeedbinFixtures.subscription(id: 1, feedId: 100)])
     let cloud = try FakeTaxonomyCloudStore(value: cloudValue)
-    let sync = TaxonomySync(cloud: cloud, ledger: ledger)
+    let sync = TaxonomySync(cloud: cloud)
     let restarts = RestartRecorder()
-    await sync.attach(
-      writer: writer, storeWasSeeded: outcome.action == .seeded, restartClassification: restarts.restart)
+    await sync.attach(writer: writer, restartClassification: restarts.restart)
     if isActive { sync.setActive(true) }
-    return Harness(sync: sync, cloud: cloud, ledger: ledger, writer: writer, restarts: restarts)
+    return Harness(sync: sync, cloud: cloud, writer: writer, restarts: restarts)
   }
 
   // MARK: - New store
@@ -52,9 +50,7 @@ struct TaxonomySyncTests {
     let remote = Fixtures.remoteValue()
     let harness = try await start(cloudValue: remote)
 
-    try await waitUntil("the store holds the value of iCloud") {
-      await (try? harness.writer.taxonomySnapshot().value) == remote
-    }
+    try await harness.waitForTaxonomy(remote)
     #expect(harness.cloud.writes.isEmpty)
   }
 
@@ -67,18 +63,6 @@ struct TaxonomySyncTests {
 
     #expect(harness.cloud.writes.isEmpty)
     #expect(try await harness.writer.taxonomySnapshot().value == seed)
-  }
-
-  @Test("Start Over takes the value of iCloud and writes no seed, also after an unwritten edit")
-  func startOverTakesCloudValue() async throws {
-    let remote = Fixtures.remoteValue()
-    let harness = try await start(cloudValue: remote, ledger: MemoryTaxonomySyncLedger(edit: 3, published: 1))
-
-    try await waitUntil("the store holds the value of iCloud") {
-      await (try? harness.writer.taxonomySnapshot().value) == remote
-    }
-    #expect(harness.cloud.writes.isEmpty)
-    #expect(!harness.ledger.hasUnpublishedEdit)
   }
 
   @Test("A launch in the background starts no run")
@@ -98,90 +82,90 @@ struct TaxonomySyncTests {
     let cloud = harness.cloud
 
     try await writer.addCategory(label: "mine", displayName: "Mine", description: "first", sortOrder: 5, folderLabel: nil)
-    try await waitUntil("the create is written") { await cloud.writes.count == 1 }
+    #expect(cloud.writes.count == 1)
     #expect(cloud.storedValue?.categories.contains { $0.label == "mine" } == true)
 
     try await writer.updateCategoryFields(label: "mine", displayName: "Mine", description: "second")
-    try await waitUntil("the edit is written") { await cloud.writes.count == 2 }
+    #expect(cloud.writes.count == 2)
     #expect(cloud.storedValue?.categories.first { $0.label == "mine" }?.description == "second")
 
     try await writer.reorderCategories(inFolder: nil, orderedLabels: ["mine"])
-    try await waitUntil("the reorder is written") { await cloud.writes.count == 3 }
+    #expect(cloud.writes.count == 3)
     #expect(cloud.storedValue?.categories.first { $0.label == "mine" }?.sortOrder == 0)
 
     try await writer.deleteCategory(label: "mine")
-    try await waitUntil("the delete is written") { await cloud.writes.count == 4 }
+    #expect(cloud.writes.count == 4)
     #expect(cloud.storedValue?.categories.contains { $0.label == "mine" } == false)
     #expect(cloud.storedValue == (try await writer.taxonomySnapshot().value))
-    #expect(!harness.ledger.hasUnpublishedEdit)
   }
 
   @Test("An edit after the first read of iCloud writes the received taxonomy with the edit")
   func editAfterAdoptKeepsCloudTaxonomy() async throws {
     let remote = Fixtures.remoteValue()
     let harness = try await start(cloudValue: remote)
-    try await waitUntil("the store holds the value of iCloud") {
-      await (try? harness.writer.taxonomySnapshot().value) == remote
-    }
+    try await harness.waitForTaxonomy(remote)
 
     try await harness.writer.addFolder(label: "mine", displayName: "Mine", sortOrder: 1)
 
-    try await waitUntil("the edit is written") { await harness.cloud.writes.count == 1 }
+    #expect(harness.cloud.writes.count == 1)
     #expect(harness.cloud.storedValue?.folders.map(\.label) == ["mine", "remote_folder"])
     #expect(harness.cloud.storedValue?.categories == remote.categories)
   }
 
-  @Test("An edit while the sync is stopped is written at the next start")
-  func stoppedSyncWritesAtNextStart() async throws {
+  @Test("An edit while the sync is stopped is written at once")
+  func stoppedSyncWritesAtOnce() async throws {
     let harness = try await start()
     harness.sync.setActive(false)
 
     try await harness.writer.addFolder(label: "mine", displayName: "Mine", sortOrder: 1)
-    #expect(harness.ledger.hasUnpublishedEdit)
-    #expect(harness.cloud.writes.isEmpty)
 
-    harness.sync.setActive(true)
-    try await waitUntil("the edit is written") { await harness.cloud.writes.count == 1 }
+    #expect(harness.cloud.writes.count == 1)
     #expect(harness.cloud.storedValue?.folders.contains { $0.label == "mine" } == true)
   }
 
-  @Test("A value too large for iCloud stays local and unwritten, and a later valid edit is written")
-  func oversizedEditStaysUnwritten() async throws {
-    let harness = try await start(cloudValue: Fixtures.remoteValue())
-    try await waitUntil("the store holds the value of iCloud") {
-      await (try? harness.writer.taxonomySnapshot().value) == Fixtures.remoteValue()
-    }
+  @Test("A late write of an older edit never replaces a newer value in iCloud")
+  func olderEditNeverOverwritesNewer() async throws {
+    let harness = try await start()
+    let older = Fixtures.remoteValue(folders: [TaxonomyValue.Folder(label: "remote_folder", displayName: "Old", sortOrder: 0)])
+    let newer = Fixtures.remoteValue()
+
+    harness.sync.write(newer, sequence: 2)
+    harness.sync.write(older, sequence: 1)
+
+    #expect(harness.cloud.writes.count == 1)
+    #expect(harness.cloud.storedValue == newer)
+  }
+
+  @Test("A value too large for iCloud is not written, and the next read replaces it with the value of iCloud")
+  func oversizedEditIsReplacedAtNextRead() async throws {
+    let remote = Fixtures.remoteValue()
+    let harness = try await start(cloudValue: remote)
+    try await harness.waitForTaxonomy(remote)
     let large = String(repeating: "x", count: TaxonomyValue.maximumEncodedBytes)
 
     try await harness.writer.updateCategoryFields(label: "remote_root", displayName: "Remote Root", description: large)
-    try await harness.settle()
-    try await harness.settle()
-
     #expect(harness.cloud.writes.isEmpty)
-    #expect(harness.ledger.hasUnpublishedEdit)
-    let kept = try await harness.writer.taxonomySnapshot().value
-    #expect(kept.categories.first { $0.label == "remote_root" }?.description == large)
+    try await harness.settle()
 
-    try await harness.writer.updateCategoryFields(label: "remote_root", displayName: "Remote Root", description: "short")
-    try await waitUntil("the valid edit is written") { await harness.cloud.writes.count == 1 }
-    #expect(harness.cloud.storedValue?.categories.first { $0.label == "remote_root" }?.description == "short")
-    #expect(!harness.ledger.hasUnpublishedEdit)
+    try await harness.waitForTaxonomy(remote)
+    #expect(harness.cloud.writes.isEmpty)
   }
 
-  @Test("A write that iCloud refuses over its quota is written again at the next recheck")
-  func quotaViolationWritesAgain() async throws {
-    let harness = try await start()
-    try await harness.settle()
+  @Test("A write that iCloud refuses is replaced at the next read, and the quota notice writes nothing")
+  func refusedWriteIsReplacedAtNextRead() async throws {
+    let remote = Fixtures.remoteValue()
+    let harness = try await start(cloudValue: remote)
+    try await harness.waitForTaxonomy(remote)
+    harness.cloud.refusesWrites = true
+
     try await harness.writer.addFolder(label: "mine", displayName: "Mine", sortOrder: 9)
-    try await waitUntil("the edit is written") { await harness.cloud.writes.count == 1 }
-
+    #expect(harness.cloud.writes.count == 1)
     harness.cloud.notify(reason: .quotaViolation, changedKeys: nil)
-    try await waitUntil("the refused write counts as unwritten") { harness.ledger.hasUnpublishedEdit }
     try await harness.settle()
 
-    try await waitUntil("the edit is written again") { await harness.cloud.writes.count == 2 }
-    #expect(!harness.ledger.hasUnpublishedEdit)
-    #expect(try await harness.writer.taxonomySnapshot().value.folders.contains { $0.label == "mine" })
+    try await harness.waitForTaxonomy(remote)
+    #expect(harness.cloud.writes.count == 1)
+    #expect(harness.cloud.storedValue == remote)
   }
 
   // MARK: - Received values
@@ -207,7 +191,6 @@ struct TaxonomySyncTests {
     #expect(harness.restarts.count == 1)
     #expect(harness.sync.appliedVersion == 1)
     #expect(harness.cloud.writes.isEmpty)
-    #expect(harness.ledger.editGeneration == 0)
   }
 
   @Test("A received keyword change reaches the category definitions")
@@ -320,15 +303,13 @@ struct TaxonomySyncTests {
   func offSyncNeverRuns() async throws {
     let writer = try await DataWriterTestSupport.makeWriter()
     _ = try await writer.bootstrap()
-    let ledger = MemoryTaxonomySyncLedger()
-    let sync = TaxonomySync(cloud: nil, ledger: ledger)
-    await sync.attach(writer: writer, storeWasSeeded: true, restartClassification: { _ in })
+    let sync = TaxonomySync(cloud: nil)
+    await sync.attach(writer: writer, restartClassification: { _ in })
     sync.setActive(true)
 
     try await writer.addFolder(label: "mine", displayName: "Mine", sortOrder: 1)
 
     #expect(!sync.isRunning)
-    #expect(ledger.editGeneration == 0)
   }
 }
 

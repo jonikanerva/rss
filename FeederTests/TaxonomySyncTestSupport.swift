@@ -1,14 +1,16 @@
 import Foundation
-import Synchronization
 
 @testable import Feeder
 
 /// iCloud key-value storage in memory. A test delivers a value of another
-/// device with `deliver(_:)`.
+/// device with `deliver(_:)`. With `refusesWrites`, a write keeps the old
+/// value, as a write over the quota does.
 @MainActor
 final class FakeTaxonomyCloudStore: TaxonomyCloudStore {
   private(set) var values: [String: Data] = [:]
+  /// Every write attempt, also a refused one.
   private(set) var writes: [Data] = []
+  var refusesWrites = false
   private(set) var synchronizeCount = 0
   private var continuations: [AsyncStream<TaxonomyCloudChange>.Continuation] = []
 
@@ -30,8 +32,8 @@ final class FakeTaxonomyCloudStore: TaxonomyCloudStore {
   func data(forKey key: String) -> Data? { values[key] }
 
   func set(_ data: Data, forKey key: String) {
-    values[key] = data
     writes.append(data)
+    if !refusesWrites { values[key] = data }
   }
 
   /// The newest written or delivered value, decoded.
@@ -51,33 +53,6 @@ final class FakeTaxonomyCloudStore: TaxonomyCloudStore {
   func notify(reason: TaxonomyCloudChangeReason, changedKeys: [String]?) {
     for continuation in continuations {
       continuation.yield(TaxonomyCloudChange(reason: reason, changedKeys: changedKeys))
-    }
-  }
-}
-
-/// The sync ledger in memory, so no test writes the accountless defaults suite.
-final class MemoryTaxonomySyncLedger: TaxonomySyncLedger {
-  private let counts = Mutex<(edit: Int, published: Int)>((0, 0))
-
-  init(edit: Int = 0, published: Int = 0) {
-    counts.withLock { $0 = (edit, published) }
-  }
-
-  var editGeneration: Int { counts.withLock { $0.edit } }
-  var publishedGeneration: Int { counts.withLock { $0.published } }
-
-  func recordEdit() {
-    counts.withLock { $0.edit += 1 }
-  }
-
-  func markPublished(through generation: Int) {
-    counts.withLock { $0.published = max($0.published, generation) }
-  }
-
-  func markWriteRefused() {
-    counts.withLock {
-      guard $0.edit > 0, $0.published >= $0.edit else { return }
-      $0.published = $0.edit - 1
     }
   }
 }

@@ -225,19 +225,20 @@ nonisolated struct UnreadCountsSnapshot: Sendable, Equatable {
 
 // MARK: - Taxonomy sync
 
-/// The taxonomy of the store and the count of user edits that it includes.
+/// The taxonomy of the store. `isEditWriteInFlight` is true while the write
+/// of a committed edit to iCloud has not ended.
 nonisolated struct TaxonomySnapshot: Sendable, Equatable {
   let value: TaxonomyValue
-  let editGeneration: Int
+  let isEditWriteInFlight: Bool
 }
 
-/// Outcome of `DataWriter.applyTaxonomy(_:)`.
+/// Outcome of `DataWriter.applyTaxonomy(_:replacing:)`.
 nonisolated enum TaxonomyApplyOutcome: Sendable, Equatable {
   /// The store already holds the value. Nothing changed.
   case unchanged
-  /// A user edit is unwritten to iCloud. Nothing changed; the caller writes
-  /// the local taxonomy instead.
-  case localEditPending
+  /// The store no longer holds the baseline: an edit committed after the
+  /// caller read it. Nothing changed.
+  case localChanged
   /// `categoriesChanged` is false when only folders changed.
   case applied(categoriesChanged: Bool)
 }

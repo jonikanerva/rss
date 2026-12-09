@@ -74,7 +74,7 @@ struct DataWriterOffMainExecutorTests {
     #expect(try await writer.iconURLsNeedingFetch(icons).isEmpty)
   }
 
-  /// The taxonomy sync runs these after each user edit and each received value.
+  /// The taxonomy sync runs these at each read of iCloud.
   @Test
   func taxonomySnapshotAndApplyRunOffMainWhenAwaitedFromMainActor() async throws {
     let container = try DataWriterTestSupport.makeInMemoryContainer()
@@ -82,7 +82,7 @@ struct DataWriterOffMainExecutorTests {
       modelContainer: container, defaultsFlagStore: InMemoryFlagStore())
 
     let snapshot = try await writer.taxonomySnapshot()
-    let outcome = try await writer.applyTaxonomy(snapshot.value)
+    let outcome = try await writer.applyTaxonomy(snapshot.value, replacing: snapshot.value)
 
     #expect(outcome == .unchanged)
   }

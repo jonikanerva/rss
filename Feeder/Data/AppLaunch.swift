@@ -101,7 +101,7 @@ enum AppLaunch {
           resume: { classificationEngine.resumeAfterAccountSwitch(writer: $0) })
       }
       await taxonomySync?.attach(
-        writer: writer, storeWasSeeded: outcome.action == .seeded,
+        writer: writer,
         restartClassification: { writer in
           guard syncEngine.account.isSignedIn else { return }
           classificationEngine?.configurationChanged(writer: writer)

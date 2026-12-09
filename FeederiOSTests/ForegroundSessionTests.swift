@@ -99,8 +99,8 @@ struct ForegroundSessionTests {
       defaults: isolatedDefaults.defaults, credentialStore: MemoryFeedbinCredentialStore(), account: .noAccount)
     let writer = try await DataWriterTestSupport.makeWriter()
     _ = try await writer.bootstrap()
-    let taxonomySync = TaxonomySync(cloud: try FakeTaxonomyCloudStore(), ledger: MemoryTaxonomySyncLedger())
-    await taxonomySync.attach(writer: writer, storeWasSeeded: true, restartClassification: { _ in })
+    let taxonomySync = TaxonomySync(cloud: try FakeTaxonomyCloudStore())
+    await taxonomySync.attach(writer: writer, restartClassification: { _ in })
     let session = ForegroundSession(
       syncEngine: engine, classificationEngine: makeClassification(),
       periodicSync: RecordingPeriodicSync().control, taxonomySync: taxonomySync)
