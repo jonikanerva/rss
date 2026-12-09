@@ -22,13 +22,11 @@ nonisolated struct CategoryDefinition: Sendable {
   let label: String
   let description: String
   let folderLabel: String?
-  let keywords: [String]
 
-  init(label: String, description: String, folderLabel: String? = nil, keywords: [String] = []) {
+  init(label: String, description: String, folderLabel: String? = nil) {
     self.label = label
     self.description = description
     self.folderLabel = folderLabel
-    self.keywords = keywords
   }
 }
 

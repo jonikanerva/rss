@@ -166,7 +166,7 @@ struct AppleFMProviderPolicyTests {
   func validateMeasuresTheInstructionsWithAnEmptyPrompt() async throws {
     let measure = InstructionMeasureRecorder(Self.fits)
     let provider = provider(AppleFMGenerateScript([.success(Self.success)]), measure: measure)
-    let categories = [CategoryDefinition(label: "tech", description: "Technology", keywords: [])]
+    let categories = [CategoryDefinition(label: "tech", description: "Technology")]
     try await provider.validate(categories: categories)
     #expect(await measure.instructions == [buildClassificationInstructions(from: categories) + "title: \nurl: \ncontent: "])
   }

@@ -60,127 +60,23 @@ struct ClassificationInstructionsTests {
 struct ConfidenceGateTests {
   @Test
   func highLLMConfidenceKeepsLabel() {
-    let result = applyConfidenceGate(label: "apple", llmConfidence: 0.8, keywordScores: [:])
-    #expect(result == "apple")
-  }
-
-  @Test
-  func lowLLMButHighKeywordKeepsLabel() {
-    let result = applyConfidenceGate(label: "apple", llmConfidence: 0.1, keywordScores: ["apple": 0.8])
-    #expect(result == "apple")
-  }
-
-  @Test
-  func bothLowDefaultsToUncategorized() {
-    let result = applyConfidenceGate(label: "apple", llmConfidence: 0.1, keywordScores: ["apple": 0.2])
-    #expect(result == uncategorizedLabel)
-  }
-
-  @Test
-  func bothHighKeepsLabel() {
-    let result = applyConfidenceGate(label: "apple", llmConfidence: 0.9, keywordScores: ["apple": 0.8])
-    #expect(result == "apple")
+    #expect(applyConfidenceGate(label: "apple", llmConfidence: 0.8) == "apple")
   }
 
   @Test
   func atThresholdKeepsLabel() {
-    let result = applyConfidenceGate(label: "gaming", llmConfidence: 0.3, keywordScores: [:])
-    #expect(result == "gaming")
+    #expect(applyConfidenceGate(label: "gaming", llmConfidence: 0.3) == "gaming")
   }
 
   @Test
   func justBelowThresholdGates() {
-    let result = applyConfidenceGate(label: "gaming", llmConfidence: 0.29, keywordScores: [:])
-    #expect(result == uncategorizedLabel)
+    #expect(applyConfidenceGate(label: "gaming", llmConfidence: 0.29) == uncategorizedLabel)
   }
 
   @Test
-  func keywordScoreForDifferentCategoryIgnored() {
-    let result = applyConfidenceGate(label: "gaming", llmConfidence: 0.1, keywordScores: ["apple": 0.9])
-    #expect(result == uncategorizedLabel)
-  }
-
-  // Keyword override tests — when LLM chose uncategorized but keywords are strong
-  @Test
-  func keywordOverridesUncategorized() {
-    let result = applyConfidenceGate(
-      label: uncategorizedLabel, llmConfidence: 0.2, keywordScores: ["apple": 0.8])
-    #expect(result == "apple")
-  }
-
-  @Test
-  func keywordDoesNotOverrideIfBelowThreshold() {
-    let result = applyConfidenceGate(
-      label: uncategorizedLabel, llmConfidence: 0.2, keywordScores: ["apple": 0.6])
-    #expect(result == uncategorizedLabel)
-  }
-
-  @Test
-  func keywordOverridePicksHighestScore() {
-    let result = applyConfidenceGate(
-      label: uncategorizedLabel, llmConfidence: 0.1,
-      keywordScores: ["apple": 0.8, "gaming": 1.0])
-    #expect(result == "gaming")
-  }
-}
-
-// MARK: - keywordMatchConfidence
-
-struct KeywordMatchConfidenceTests {
-  private let categories: [CategoryDefinition] = [
-    CategoryDefinition(
-      label: "apple", description: "Apple", folderLabel: "technology",
-      keywords: ["apple", "iphone", "macbook"]),
-    CategoryDefinition(
-      label: "gaming", description: "Gaming",
-      keywords: ["xbox", "nintendo"]),
-    CategoryDefinition(
-      label: "world_news", description: "World"),
-    CategoryDefinition(
-      label: uncategorizedLabel, description: "Uncategorized"),
-  ]
-
-  @Test
-  func titleMatchReturnsHighConfidence() {
-    let result = keywordMatchConfidence(title: "Apple announces new iPhone", body: "", categories: categories)
-    #expect(result["apple"]! >= 0.8)
-  }
-
-  @Test
-  func bodyOnlyMatchReturnsLowerConfidence() {
-    let result = keywordMatchConfidence(title: "Tech news today", body: "The new MacBook is here", categories: categories)
-    #expect(result["apple"]! >= 0.4)
-    #expect(result["apple"]! < 0.8)
-  }
-
-  @Test
-  func noMatchReturnsEmpty() {
-    let result = keywordMatchConfidence(title: "Weather forecast", body: "It will rain tomorrow", categories: categories)
-    #expect(result.isEmpty)
-  }
-
-  @Test
-  func multipleKeywordHitsIncrease() {
-    let result = keywordMatchConfidence(title: "Apple iPhone and MacBook", body: "", categories: categories)
-    #expect(result["apple"]! == 1.0)
-  }
-
-  @Test
-  func caseInsensitive() {
-    let result = keywordMatchConfidence(title: "APPLE IPHONE", body: "", categories: categories)
-    #expect(result["apple"] != nil)
-  }
-
-  @Test
-  func categoriesWithNoKeywordsSkipped() {
-    let result = keywordMatchConfidence(title: "World leaders meet", body: "Global summit", categories: categories)
-    #expect(result["world_news"] == nil)
-  }
-
-  @Test
-  func cappedAtOne() {
-    let result = keywordMatchConfidence(title: "Apple iPhone MacBook", body: "apple iphone macbook", categories: categories)
-    #expect(result["apple"]! == 1.0)
+  func uncategorizedStaysUncategorized() {
+    #expect(applyConfidenceGate(label: uncategorizedLabel, llmConfidence: 0.1) == uncategorizedLabel)
+    #expect(applyConfidenceGate(label: uncategorizedLabel, llmConfidence: 0.9) == uncategorizedLabel)
   }
 }
 

@@ -3,4 +3,4 @@ import SwiftData
 
 /// The live `Feed` is whatever the latest `VersionedSchema` declares. See
 /// `Entry.swift` for the typealias-to-latest pattern.
-typealias Feed = FeederSchemaV3.Feed
+typealias Feed = FeederSchemaV4.Feed

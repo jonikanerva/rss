@@ -6,7 +6,7 @@ import Testing
 @Suite("Vercel decision model wire and limits")
 struct VercelClassificationTests {
   private let categories = [
-    CategoryDefinition(label: "tech", description: "Technology news", folderLabel: "private-folder", keywords: ["Swift", "Apple"]),
+    CategoryDefinition(label: "tech", description: "Technology news", folderLabel: "private-folder"),
     CategoryDefinition(label: uncategorizedLabel, description: "No matching category"),
   ]
   private let success = Data(
@@ -59,9 +59,6 @@ struct VercelClassificationTests {
         ["value": uncategorizedLabel, "description": "No matching category"],
       ])
     let text = String(decoding: data, as: UTF8.self)
-    #expect(!text.contains("Keywords"))
-    #expect(!text.contains("Swift"))
-    #expect(!text.contains("Apple"))
     #expect(!text.contains("private-folder"))
     #expect(!text.contains("private.invalid"))
     #expect(!text.contains("fake-vercel-key"))

@@ -19,13 +19,21 @@ struct TaxonomyValueTests {
   @Test("The decode sorts the items by label, so the order of the bytes does not matter")
   func decodeSortsItems() throws {
     let json = """
-      {"format":1,"folders":[],"fallback":{"description":"d","keywords":[]},
+      {"format":1,"folders":[],"fallback":{"description":"d"},
        "categories":[
-        {"label":"b","displayName":"B","description":"","keywords":[],"sortOrder":0},
-        {"label":"a","displayName":"A","description":"","keywords":[],"sortOrder":1}]}
+        {"label":"b","displayName":"B","description":"","sortOrder":0},
+        {"label":"a","displayName":"A","description":"","sortOrder":1}]}
       """
     let value = try TaxonomyValue.decode(Data(json.utf8)).get()
     #expect(value.categories.map(\.label) == ["a", "b"])
+  }
+
+  @Test("A value with keywords in a category and in the fallback decodes to the same taxonomy as without them")
+  func decodeIgnoresKeywords() throws {
+    let value = Fixtures.remoteValue()
+    let data = try Fixtures.encodedWithKeywords(value)
+    #expect(String(decoding: data, as: UTF8.self).contains("\"keywords\""))
+    #expect(try TaxonomyValue.decode(data).get() == value)
   }
 
   @Test("Bytes that are not a taxonomy value, or another format, decode to a failure")
@@ -101,12 +109,13 @@ struct TaxonomyValueTests {
     let categories = try #require(object["categories"] as? [[String: Any]])
     #expect(
       categories.allSatisfy {
-        Set($0.keys).isSubset(of: ["label", "displayName", "description", "keywords", "sortOrder", "folderLabel"])
+        Set($0.keys).isSubset(of: ["label", "displayName", "description", "sortOrder", "folderLabel"])
       })
     let folders = try #require(object["folders"] as? [[String: Any]])
     #expect(folders.allSatisfy { Set($0.keys) == ["label", "displayName", "sortOrder"] })
     let fallback = try #require(object["fallback"] as? [String: Any])
-    #expect(Set(fallback.keys) == ["description", "keywords"])
+    #expect(Set(fallback.keys) == ["description"])
+    #expect(!text.contains("keywords"))
     #expect(!text.contains("Private Title"))
     #expect(!text.contains("private.example"))
   }

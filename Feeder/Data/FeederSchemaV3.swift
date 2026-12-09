@@ -1,7 +1,10 @@
 import Foundation
 import SwiftData
 
-/// Third versioned schema for the Feeder persistent store, and the live one.
+/// Third versioned schema for the Feeder persistent store.
+///
+/// V3 is frozen. A change to its nested `@Model` declarations invalidates the
+/// on-disk contract of the lightweight V3→V4 stage.
 ///
 /// V3 differs from V2 only by dropping `Entry.formattedDate`, which no view
 /// reads. The removal is structural, so `FeederMigrationPlan` uses a
@@ -10,9 +13,6 @@ import SwiftData
 /// `Feed`, `Folder`, and `Category` are unchanged, yet declared here in full:
 /// `Entry.feed` must resolve to V3's `Feed` for the model graph to stay
 /// internally consistent.
-///
-/// Live code uses the unqualified `Entry`, `Feed`, `Folder`, and `Category`
-/// typealiases in `Feeder/Models/`, which point at the nested types here.
 enum FeederSchemaV3: VersionedSchema {
   static var versionIdentifier: Schema.Version { Schema.Version(3, 0, 0) }
 
@@ -20,7 +20,7 @@ enum FeederSchemaV3: VersionedSchema {
     [Feed.self, Entry.self, Category.self, Folder.self]
   }
 
-  // MARK: - V3 models (live)
+  // MARK: - V3 models
 
   @Model
   final class Feed {

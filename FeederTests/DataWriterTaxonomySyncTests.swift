@@ -165,8 +165,8 @@ struct DataWriterTaxonomySyncTests {
     let writer = try await makeWriter()
     let value = TaxonomyValue(
       folders: [TaxonomyValue.Folder(label: "remote_folder", displayName: "Remote Folder", sortOrder: 3)],
-      categories: [Fixtures.category("remote_news", name: "Remote News", folder: "remote_folder", keywords: ["k1"])],
-      fallback: TaxonomyValue.Fallback(description: "Remote fallback", keywords: ["k2"]))
+      categories: [Fixtures.category("remote_news", name: "Remote News", folder: "remote_folder")],
+      fallback: TaxonomyValue.Fallback(description: "Remote fallback"))
 
     let seed = try await writer.taxonomySnapshot().value
     let outcome = try await writer.applyTaxonomy(value, replacing: seed)
@@ -174,7 +174,7 @@ struct DataWriterTaxonomySyncTests {
     #expect(outcome == .applied(categoriesChanged: true))
     #expect(try await writer.taxonomySnapshot().value == value)
     let definitions = try await writer.fetchCategoryDefinitions()
-    #expect(definitions.first { $0.label == "remote_news" }?.keywords == ["k1"])
+    #expect(definitions.first { $0.label == "remote_news" }?.description == "Remote News articles")
     #expect(definitions.contains { $0.label == uncategorizedLabel })
   }
 
@@ -228,8 +228,8 @@ struct DataWriterTaxonomySyncTests {
       folders: [],
       categories: current.categories.map {
         TaxonomyValue.Category(
-          label: $0.label, displayName: $0.displayName, description: $0.description, keywords: $0.keywords,
-          sortOrder: $0.sortOrder, folderLabel: nil)
+          label: $0.label, displayName: $0.displayName, description: $0.description, sortOrder: $0.sortOrder,
+          folderLabel: nil)
       },
       fallback: current.fallback)
 
