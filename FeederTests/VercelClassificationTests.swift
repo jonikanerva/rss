@@ -151,6 +151,17 @@ struct VercelClassificationTests {
     #expect(try VercelClassificationProvider.decode(fallback, categories: categories) == .choice(category: uncategorizedLabel))
   }
 
+  /// The gateway sends `confidence` and `probabilities` only when the model
+  /// returns them.
+  @Test(arguments: [
+    #"{"answers":[{"type":"choice","name":"category","choice":"tech","confidence":0.9}]}"#,
+    #"{"answers":[{"type":"choice","name":"category","choice":"tech"}]}"#,
+    #"{"answers":[{"type":"choice","name":"category","choice":"tech","probabilities":null}]}"#,
+  ])
+  func choiceWithoutProbabilitiesDecodes(_ json: String) throws {
+    #expect(try VercelClassificationProvider.decode(Data(json.utf8), categories: categories) == .choice(category: "tech"))
+  }
+
   /// The response that the gateway returned for a synthetic article, the same
   /// shape for the three decision models.
   @Test
@@ -178,15 +189,23 @@ struct VercelClassificationTests {
     #"{"answers":[{"type":"choice","name":"category","choice":"tech","probabilities":[{"value":"tech","probability":1.1}]}]}"#,
     #"{"answers":[{"type":"choice","name":"category","choice":"tech","probabilities":[{"value":"tech","probability":1e999}]}]}"#,
     #"{"answers":[{"type":"choice","name":"category","choice":"tech","probabilities":[]}]}"#,
-    #"{"answers":[{"type":"choice","name":"category","choice":"tech","confidence":0.9}]}"#,
     #"{"answers":[{"type":"choice","name":"category","choice":true,"probabilities":[{"value":true,"probability":1}]}]}"#,
     #"{"answers":{"category":{"type":"choice","choice":"tech","probabilities":{"tech":1}}}}"#,
     #"{"answers":[]}"#,
+    #"{"answers":[{"type":"choice","name":"category","choice":"tech"},{"type":"choice","name":"category","choice":"uncategorized"}]}"#,
+    #"{"answers":[{"type":"choice","name":"category","choice":"uncategorized"},{"type":"choice","name":"category","choice":"tech"}]}"#,
+    #"{"answers":[{"type":"choice","name":"category","choice":"tech","probabilities":[{"value":"tech","probability":0.9}]},{"type":"choice","name":"category","choice":"uncategorized","probabilities":[{"value":"uncategorized","probability":0.9}]}]}"#,
+    #"{"answers":[{"type":"choice","name":"category","choice":"uncategorized","probabilities":[{"value":"uncategorized","probability":0.9}]},{"type":"choice","name":"category","choice":"tech","probabilities":[{"value":"tech","probability":0.9}]}]}"#,
+    #"{"answers":[{"type":"choice","name":"category","choice":"tech"},{"type":"choice","name":"category","choice":"tech"}]}"#,
     #"{}"#,
   ])
   func malformedAnswersStopClassification(_ json: String) {
-    #expect(throws: VercelClassificationError.self) {
+    let error = #expect(throws: VercelClassificationError.self) {
       try VercelClassificationProvider.decode(Data(json.utf8), categories: categories)
+    }
+    guard case .invalidResponse? = error else {
+      Issue.record("Expected .invalidResponse, got \(String(describing: error))")
+      return
     }
   }
 

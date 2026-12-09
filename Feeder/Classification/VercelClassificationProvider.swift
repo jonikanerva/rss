@@ -135,10 +135,9 @@ nonisolated struct VercelClassificationProvider: ClassificationProvider {
   static func decode(_ data: Data, categories: [CategoryDefinition]) throws -> ProviderClassificationResult {
     let labels = Set(try makeChoices(categories).map(\.value))
     guard let response = try? JSONDecoder().decode(Response.self, from: data),
-      let answer = response.answers.first,
+      response.answers.count == 1, let answer = response.answers.first,
       answer.type == "choice", answer.name == categoryQuestionName, labels.contains(answer.choice),
-      answer.probabilities.contains(where: { $0.value == answer.choice }),
-      answer.probabilities.allSatisfy({ labels.contains($0.value) && $0.probability.isFinite && (0...1).contains($0.probability) })
+      answer.probabilities.map({ isValid($0, choice: answer.choice, labels: labels) }) ?? true
     else {
       Self.logger.error("Vercel AI Gateway response rejected: \(String(decoding: data, as: UTF8.self), privacy: .private)")
       throw VercelClassificationError.invalidResponse
@@ -147,6 +146,13 @@ nonisolated struct VercelClassificationProvider: ClassificationProvider {
   }
 
   private static let categoryQuestionName = "category"
+
+  /// Vercel sends `probabilities` only when the model returns them. Feeder
+  /// does not read the values, so it only checks that a sent array is sound.
+  private static func isValid(_ probabilities: [Answer.Probability], choice: String, labels: Set<String>) -> Bool {
+    probabilities.contains(where: { $0.value == choice })
+      && probabilities.allSatisfy({ labels.contains($0.value) && $0.probability.isFinite && (0...1).contains($0.probability) })
+  }
 
   struct Choice: Encodable, Equatable {
     let value: String
@@ -195,7 +201,7 @@ nonisolated struct VercelClassificationProvider: ClassificationProvider {
     let type: String
     let name: String?
     let choice: String
-    let probabilities: [Probability]
+    let probabilities: [Probability]?
   }
 
   /// Vercel sends two error shapes: a flat `type` next to a string `error`,
