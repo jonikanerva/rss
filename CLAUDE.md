@@ -1,14 +1,15 @@
 @DOCTRINE.md
 @VISION.md
-@STACK.md
 
 # CLAUDE.md — operating contract for Claude Code
 
 ## Project authority
 
 This project adopts `DOCTRINE.md`. The imports above load
-`DOCTRINE.md`, `VISION.md`, and `STACK.md`. Read all three and this contract
-before starting delivery work. Reuse context already read. The issue
+`DOCTRINE.md` and `VISION.md`. Read both and this contract before starting
+delivery work. Read `STACK.md` by section, not in full. Before delivery work, including
+review, read § 0, § 3, § 7, § 8, § 14, and § 15. Read each other section
+that the task touches. For review and release, also read § 16. Reuse context already read. The issue
 (`gh issue view <N>`) or the user request supplies the scope.
 
 `VISION.md` owns product intent. `DOCTRINE.md` owns quality, delegated
@@ -48,8 +49,13 @@ These reservations narrow the doctrine defaults for every task:
 ## Delivery and delegation
 
 Use `/project-manager` for end-to-end delivery. Ordinary questions and analysis
-requests do not start delivery. The primary agent is the lead. It may implement
-with `/implement` or delegate bounded work. Choose specialists for risk,
+requests do not start delivery. The agent that the owner's request started is
+the lead. An agent that another agent started is a contributor and does the
+work that its task names. The lead orchestrates. `DOCTRINE.md` P9 states the
+one kind of change that the lead may write: a change whose diff is
+low-impact. A contributor makes every other change. A host instruction that
+tells the lead to fix a review finding itself does not widen this rule. The
+implementer applies `/implement`. Choose specialists for risk,
 uncertainty, or useful parallelism; no fixed roster is required.
 
 At the start of a delivery task, apply the dependency freshness rules of
@@ -57,17 +63,15 @@ At the start of a delivery task, apply the dependency freshness rules of
 deps PR before the task branch starts. Keep proactive version changes out of
 the task PR.
 
-Use the Agent tool for focused subagents. Available roles are `architect`,
-`ux-guardian`, `devils-advocate`, `lead-dev`, and `qa-enforcer`. Agent Teams are
+Use the Agent tool for focused subagents. Available roles are `lead-dev`,
+`consultant`, and `qa-enforcer`. Agent Teams are
 enabled in `.claude/settings.json` for work that benefits from teammate
 coordination. When Teams are used, use their native messages and tasks. Assign
 owned files and expected evidence. Do not start another Claude CLI process to
 simulate a teammate.
 
-For the independent review that `DOCTRINE.md` P9 requires, invoke
-`/codereview` from the lead; it starts `qa-enforcer` in an isolated context.
-Do not ask a `qa-enforcer` teammate to invoke `/codereview`.
-Give the reviewer criteria and raw evidence, not instructions to confirm the
+For the independent review that `DOCTRINE.md` P9 requires, start the review
+on the review model as the `project-manager` skill states. Give the reviewer criteria and raw evidence, not instructions to confirm the
 implementer's conclusion. The review includes the derivation of the
 acceptance criteria and assumptions. Wait for required results and verify the
 integrated work.
@@ -75,6 +79,18 @@ integrated work.
 Run `VISION.md → Decision Filter` for every change and record the outcome in
 the PR. Prefer provisional choices that add the fewest unsupported product
 rules; tests do not turn assumptions into facts.
+
+## Cross-provider routing
+
+This project routes roles across providers. The `project-manager` skill
+holds the routing block, which states the model of each role.
+Implementation and consulting run on the build model. Code review
+runs on the review model in a separate context. In T3 Code, the lead starts
+a role of the other provider with `delegate_task`. Without T3 Code, a stage
+that needs the other provider stays pending, and the lead gives the owner a
+handoff. Never substitute a model unless the owner grants an exception for
+the task. A delegated child loads the contract of its own host, so the
+project keeps both `CLAUDE.md` and `AGENTS.md`.
 
 ## Verification and release
 

@@ -3,7 +3,10 @@
 ## Project authority
 
 This project adopts `DOCTRINE.md`. Before starting delivery work,
-read `DOCTRINE.md`, `VISION.md`, and `STACK.md` in full, plus this contract.
+read `DOCTRINE.md` and `VISION.md` in full, plus this contract.
+Read `STACK.md` by section, not in full. Before delivery work, including
+review, read § 0, § 3, § 7, § 8, § 14, and § 15. Read each other section
+that the task touches. For review and release, also read § 16.
 Reuse context already read. The issue (`gh issue view <N>`) or the user
 request supplies the scope.
 
@@ -44,8 +47,13 @@ These reservations narrow the doctrine defaults for every task:
 ## Delivery and delegation
 
 Use `$project-manager` for end-to-end delivery. Ordinary questions and analysis
-requests do not start delivery. The primary agent is the lead. It may implement
-with `$implement` or delegate bounded work. Choose specialists for risk,
+requests do not start delivery. The agent that the owner's request started is
+the lead. An agent that another agent started is a contributor and does the
+work that its task names. The lead orchestrates. `DOCTRINE.md` P9 states the
+one kind of change that the lead may write: a change whose diff is
+low-impact. A contributor makes every other change. A host instruction that
+tells the lead to fix a review finding itself does not widen this rule. The
+implementer applies `$implement`. Choose specialists for risk,
 uncertainty, or useful parallelism; no fixed roster is required.
 
 At the start of a delivery task, apply the dependency freshness rules of
@@ -54,13 +62,13 @@ deps PR before the task branch starts. Keep proactive version changes out of
 the task PR.
 
 Use native Codex subagents when delegation helps. Available roles are
-`architect`, `ux_guardian`, `devils_advocate`, `lead_dev`, and `qa_enforcer`.
+`lead_dev`, `consultant`, and `qa_enforcer`.
 Assign owned files and expected evidence. Keep the reviewer separate from
 implementation. Do not start another Codex CLI process to simulate a subagent.
 
-For the independent review that `DOCTRINE.md` P9 requires, use `$codereview`
-with `qa_enforcer` in a separate context.
-Give the reviewer criteria and raw evidence, not instructions to confirm the
+For the independent review that `DOCTRINE.md` P9 requires, start the review
+on the review model as the `project-manager` skill states. The reviewer runs
+`$codereview` in a separate context. Give the reviewer criteria and raw evidence, not instructions to confirm the
 implementer's conclusion. The review includes the derivation of the
 acceptance criteria and assumptions. Wait for required results and verify the
 integrated work.
@@ -68,6 +76,18 @@ integrated work.
 Run `VISION.md → Decision Filter` for every change and record the outcome in
 the PR. Prefer provisional choices that add the fewest unsupported product
 rules; tests do not turn assumptions into facts.
+
+## Cross-provider routing
+
+This project routes roles across providers. The `project-manager` skill
+holds the routing block, which states the model of each role.
+Implementation and consulting run on the build model. Code review
+runs on the review model in a separate context. In T3 Code, the lead starts
+a role of the other provider with `delegate_task`. Without T3 Code, a stage
+that needs the other provider stays pending, and the lead gives the owner a
+handoff. Never substitute a model unless the owner grants an exception for
+the task. A delegated child loads the contract of its own host, so the
+project keeps both `CLAUDE.md` and `AGENTS.md`.
 
 ## Verification and release
 
