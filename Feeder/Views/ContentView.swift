@@ -14,6 +14,8 @@ struct ContentView: View {
   private var classificationEngine
   @Environment(AppFontSettings.self)
   private var fontSettings
+  @Environment(ArticleWebConfiguration.self)
+  private var webConfiguration
   @Environment(\.modelContext)
   private var modelContext
   @Environment(\.scenePhase)
@@ -204,8 +206,9 @@ struct ContentView: View {
     .task(priority: .utility) {
       // WKWebView's GPU and Web processes are unstable in the sandboxed
       // headless host and crash long unattended runs. `WebKitPreheatTests`
-      // call `warmIfNeeded()` directly, so this gate keeps their coverage.
-      if !HeadlessMode.isEnabled { WebKitPreheat.warmIfNeeded() }
+      // call `warmIfNeeded(configuration:)` directly, so this gate keeps their
+      // coverage.
+      if !HeadlessMode.isEnabled { WebKitPreheat.warmIfNeeded(configuration: webConfiguration) }
     }
     .modifier(FeedbinAccountLifecycle(startSync: startSync))
     .onChange(of: selectedEntryID) { _, newID in
@@ -868,6 +871,7 @@ private struct ContentViewPreviewHost: View {
     .environment(syncEngine)
     .environment(ClassificationEngine())
     .environment(AppFontSettings())
+    .environment(ArticleWebConfiguration())
     .modelContainer(container)
     .frame(minWidth: 1200, minHeight: 760)
   }

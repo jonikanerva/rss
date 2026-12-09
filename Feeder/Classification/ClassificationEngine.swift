@@ -766,9 +766,7 @@ nonisolated func resolveClassification(
     return ClassificationResult(entryID: input.entryID, categoryLabel: category)
   case .generative(let category, let confidence):
     let label = validLabels.contains(category) ? category : uncategorizedLabel
-    let gatedLabel = applyConfidenceGate(
-      label: label, llmConfidence: confidence,
-      keywordScores: keywordMatchConfidence(title: input.title, body: input.body, categories: categories))
+    let gatedLabel = applyConfidenceGate(label: label, llmConfidence: confidence)
     return ClassificationResult(entryID: input.entryID, categoryLabel: gatedLabel)
   }
 }
@@ -804,62 +802,8 @@ nonisolated func shouldSkipClassification(title: String, body: String) -> Bool {
 /// Minimum confidence threshold for accepting a classification. Below this, assign "Uncategorized".
 nonisolated let confidenceThreshold = 0.3
 
-/// Minimum keyword confidence to override an LLM "uncategorized" result.
-nonisolated let keywordOverrideThreshold = 0.8
-
-/// Apply the confidence gate. A strong keyword match overrides an
-/// uncategorized result; a real category below the threshold falls back to
+/// Apply the confidence gate: a category below the threshold falls back to
 /// uncategorized.
-nonisolated func applyConfidenceGate(
-  label: String,
-  llmConfidence: Double,
-  keywordScores: [String: Double]
-) -> String {
-  // An uncategorized result can be overridden by keywords.
-  if label == uncategorizedLabel {
-    let bestKeyword = keywordScores.max(by: { $0.value < $1.value })
-    if let best = bestKeyword, best.value >= keywordOverrideThreshold {
-      return best.key
-    }
-    return label
-  }
-
-  // A real category passes only above the confidence threshold.
-  let keywordScore = keywordScores[label] ?? 0.0
-  let finalConfidence = max(llmConfidence, keywordScore)
-  if finalConfidence < confidenceThreshold {
-    return uncategorizedLabel
-  }
-  return label
-}
-
-/// Compute keyword match confidence per category; a title match weighs more
-/// than a body match. Returns category label → confidence in 0.0...1.0 for
-/// every category with a match.
-nonisolated func keywordMatchConfidence(
-  title: String,
-  body: String,
-  categories: [CategoryDefinition]
-) -> [String: Double] {
-  let titleLower = title.lowercased()
-  let bodyLower = body.lowercased()
-  var result: [String: Double] = [:]
-
-  for category in categories where !category.keywords.isEmpty {
-    var score = 0.0
-    for keyword in category.keywords {
-      let keywordLower = keyword.lowercased()
-      let titleHit = titleLower.contains(keywordLower)
-      let bodyHit = bodyLower.contains(keywordLower)
-      if titleHit {
-        score += 0.8
-      } else if bodyHit {
-        score += 0.4
-      }
-    }
-    if score > 0 {
-      result[category.label] = min(score, 1.0)
-    }
-  }
-  return result
+nonisolated func applyConfidenceGate(label: String, llmConfidence: Double) -> String {
+  llmConfidence < confidenceThreshold ? uncategorizedLabel : label
 }

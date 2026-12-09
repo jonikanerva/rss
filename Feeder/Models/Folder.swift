@@ -3,4 +3,4 @@ import SwiftData
 
 /// The live `Folder` is whatever the latest `VersionedSchema` declares. See
 /// `Entry.swift` for the typealias-to-latest pattern.
-typealias Folder = FeederSchemaV3.Folder
+typealias Folder = FeederSchemaV4.Folder

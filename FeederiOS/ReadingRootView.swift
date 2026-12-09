@@ -13,6 +13,8 @@ struct ReadingRootView: View {
   private var scenePhase
   @Environment(ForegroundSession.self)
   private var session
+  @Environment(ArticleWebConfiguration.self)
+  private var webConfiguration
   @Query(sort: \Folder.sortOrder)
   private var folders: [Folder]
   @Query(sort: \Category.sortOrder)
@@ -123,7 +125,7 @@ struct ReadingRootView: View {
       guard scenePhase == .active, !HeadlessMode.isEnabled else { return }
       await Task.yield()
       guard !Task.isCancelled else { return }
-      WebKitPreheat.warmIfNeeded()
+      WebKitPreheat.warmIfNeeded(configuration: webConfiguration)
     }
     // On the stack, not on a screen in it: a push must not run it. Only the
     // account gate removes the stack.
@@ -392,6 +394,7 @@ private struct ReadingRootPreviewHost: View {
     .environment(syncEngine)
     .environment(classificationEngine)
     .environment(ForegroundSession(syncEngine: syncEngine, classificationEngine: classificationEngine))
+    .environment(ArticleWebConfiguration())
     .modelContainer(container)
   }
 

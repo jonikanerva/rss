@@ -38,12 +38,12 @@ enum AppLaunch {
   /// the app. `FeederMigrationPlan` carries an older store forward with
   /// lightweight stages, so it migrates up on the first launch.
   static func makeStoreConfiguration(isStoredInMemoryOnly: Bool) -> ModelConfiguration {
-    let schema = Schema(versionedSchema: FeederSchemaV3.self)
+    let schema = Schema(versionedSchema: FeederSchemaV4.self)
     return ModelConfiguration("Feeder", schema: schema, isStoredInMemoryOnly: isStoredInMemoryOnly)
   }
 
   static func openContainer(_ configuration: ModelConfiguration) throws -> ModelContainer {
-    let schema = Schema(versionedSchema: FeederSchemaV3.self)
+    let schema = Schema(versionedSchema: FeederSchemaV4.self)
     return try ModelContainer(for: schema, migrationPlan: FeederMigrationPlan.self, configurations: configuration)
   }
 

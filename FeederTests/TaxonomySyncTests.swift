@@ -211,8 +211,8 @@ struct TaxonomySyncTests {
     #expect(harness.cloud.writes.isEmpty)
   }
 
-  @Test("A received keyword change reaches the category definitions")
-  func receivedKeywordChange() async throws {
+  @Test("A received description change reaches the category definitions")
+  func receivedDescriptionChange() async throws {
     let harness = try await start()
     try await harness.settle()
     let current = try await harness.writer.taxonomySnapshot().value
@@ -221,15 +221,15 @@ struct TaxonomySyncTests {
       categories: current.categories.map {
         guard $0.label == "apple" else { return $0 }
         return TaxonomyValue.Category(
-          label: $0.label, displayName: $0.displayName, description: $0.description, keywords: ["new keyword"],
-          sortOrder: $0.sortOrder, folderLabel: $0.folderLabel)
+          label: $0.label, displayName: $0.displayName, description: "New description", sortOrder: $0.sortOrder,
+          folderLabel: $0.folderLabel)
       },
       fallback: current.fallback)
 
     harness.cloud.deliver(try changed.encoded())
 
-    try await waitUntil("the keywords change") {
-      await (try? harness.writer.fetchCategoryDefinitions())?.first { $0.label == "apple" }?.keywords == ["new keyword"]
+    try await waitUntil("the description changes") {
+      await (try? harness.writer.fetchCategoryDefinitions())?.first { $0.label == "apple" }?.description == "New description"
     }
     #expect(harness.restarts.count == 1)
   }
@@ -286,6 +286,30 @@ struct TaxonomySyncTests {
 
     #expect(harness.restarts.count == 0)
     #expect(harness.sync.appliedVersion == 0)
+  }
+
+  @Test("A received value with keywords that otherwise equals the local taxonomy applies nothing and writes nothing")
+  func equalValueWithKeywordsChangesNothing() async throws {
+    let harness = try await start()
+    try await harness.settle()
+    let before = try await harness.writer.taxonomySnapshot()
+
+    harness.cloud.deliver(try Fixtures.encodedWithKeywords(before.value), reason: .unknown)
+    try await harness.settle()
+
+    #expect(try await harness.writer.taxonomySnapshot() == before)
+    #expect(harness.restarts.count == 0)
+    #expect(harness.sync.appliedVersion == 0)
+    #expect(harness.cloud.writes.isEmpty)
+
+    // The same value with another fallback description applies, so the read
+    // decodes a value with keywords and does not refuse it.
+    let changed = TaxonomyValue(
+      folders: before.value.folders, categories: before.value.categories,
+      fallback: TaxonomyValue.Fallback(description: "Changed fallback"))
+    harness.cloud.deliver(try Fixtures.encodedWithKeywords(changed), reason: .unknown)
+    try await harness.waitForTaxonomy(changed)
+    #expect(harness.cloud.writes.isEmpty)
   }
 
   // MARK: - Off

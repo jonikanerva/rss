@@ -9,8 +9,8 @@ nonisolated func isValidTaxonomyName(_ name: String) -> Bool {
 /// The whole taxonomy of one device: the one value that the taxonomy sync
 /// writes to iCloud key-value storage (`STACK.md § 5 → Taxonomy sync`). A
 /// folder and a category keep their `label` on every device, so the label is
-/// the identity. The fallback category travels only with its description and
-/// keywords: each device keeps its other fields. Article data, assignments,
+/// the identity. The fallback category travels only with its description:
+/// each device keeps its other fields. Article data, assignments,
 /// read state, credentials, and classification settings never go in the value.
 nonisolated struct TaxonomyValue: Codable, Equatable, Sendable {
   struct Folder: Codable, Equatable, Sendable {
@@ -23,7 +23,6 @@ nonisolated struct TaxonomyValue: Codable, Equatable, Sendable {
     let label: String
     let displayName: String
     let description: String
-    let keywords: [String]
     let sortOrder: Int
     /// `nil` is the root.
     let folderLabel: String?
@@ -31,7 +30,6 @@ nonisolated struct TaxonomyValue: Codable, Equatable, Sendable {
 
   struct Fallback: Codable, Equatable, Sendable {
     let description: String
-    let keywords: [String]
   }
 
   /// A device that reads another format applies nothing.

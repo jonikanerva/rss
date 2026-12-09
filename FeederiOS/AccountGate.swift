@@ -90,6 +90,7 @@ private struct AccountGatePreviewHost: View {
     .environment(syncEngine)
     .environment(classificationEngine)
     .environment(ForegroundSession(syncEngine: syncEngine, classificationEngine: classificationEngine))
+    .environment(ArticleWebConfiguration())
     .modelContainer(container)
   }
 }
