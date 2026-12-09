@@ -45,6 +45,17 @@ struct TaxonomyValueTests {
       ),
       (
         TaxonomyValue(
+          folders: [], categories: [Fixtures.category(" ", name: "Blank", folder: nil)], fallback: Fixtures.fallback),
+        .blankLabel
+      ),
+      (
+        TaxonomyValue(
+          folders: [TaxonomyValue.Folder(label: "\t", displayName: "Blank", sortOrder: 0)], categories: [],
+          fallback: Fixtures.fallback),
+        .blankLabel
+      ),
+      (
+        TaxonomyValue(
           folders: [],
           categories: [Fixtures.category("a", name: "A", folder: nil), Fixtures.category("a", name: "B", folder: nil)],
           fallback: Fixtures.fallback),
@@ -92,6 +103,10 @@ struct TaxonomyValueTests {
       categories.allSatisfy {
         Set($0.keys).isSubset(of: ["label", "displayName", "description", "keywords", "sortOrder", "folderLabel"])
       })
+    let folders = try #require(object["folders"] as? [[String: Any]])
+    #expect(folders.allSatisfy { Set($0.keys) == ["label", "displayName", "sortOrder"] })
+    let fallback = try #require(object["fallback"] as? [String: Any])
+    #expect(Set(fallback.keys) == ["description", "keywords"])
     #expect(!text.contains("Private Title"))
     #expect(!text.contains("private.example"))
   }

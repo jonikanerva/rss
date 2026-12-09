@@ -231,13 +231,20 @@ nonisolated struct TaxonomySnapshot: Sendable, Equatable {
   let editGeneration: Int
 }
 
-/// Outcome of `DataWriter.applyTaxonomy(_:ifEditGeneration:)`.
+/// Outcome of `DataWriter.applyTaxonomy(_:)`.
 nonisolated enum TaxonomyApplyOutcome: Sendable, Equatable {
   /// The store already holds the value. Nothing changed.
   case unchanged
-  /// A user edit committed after the caller read the edit count. Nothing
-  /// changed; the caller writes the local taxonomy instead.
+  /// A user edit is unwritten to iCloud. Nothing changed; the caller writes
+  /// the local taxonomy instead.
   case localEditPending
   /// `categoriesChanged` is false when only folders changed.
   case applied(categoriesChanged: Bool)
+}
+
+/// Why `DataWriter` refused a user edit of the taxonomy.
+nonisolated enum TaxonomyEditError: Error, Sendable, Equatable {
+  /// The destination folder is not in the store, for example after a received
+  /// taxonomy removed it while an editor was open.
+  case folderMissing
 }

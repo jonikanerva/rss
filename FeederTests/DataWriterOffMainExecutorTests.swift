@@ -82,7 +82,7 @@ struct DataWriterOffMainExecutorTests {
       modelContainer: container, defaultsFlagStore: InMemoryFlagStore())
 
     let snapshot = try await writer.taxonomySnapshot()
-    let outcome = try await writer.applyTaxonomy(snapshot.value, ifEditGeneration: snapshot.editGeneration)
+    let outcome = try await writer.applyTaxonomy(snapshot.value)
 
     #expect(outcome == .unchanged)
   }

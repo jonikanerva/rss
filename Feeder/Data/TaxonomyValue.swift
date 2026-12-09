@@ -78,7 +78,8 @@ nonisolated struct TaxonomyValue: Codable, Equatable, Sendable {
   var violation: TaxonomyValueViolation? {
     let folderLabels = folders.map(\.label)
     let categoryLabels = categories.map(\.label)
-    if folderLabels.contains(where: \.isEmpty) || categoryLabels.contains(where: \.isEmpty) { return .blankLabel }
+    let isBlank = { (label: String) in label.allSatisfy(\.isWhitespace) }
+    if folderLabels.contains(where: isBlank) || categoryLabels.contains(where: isBlank) { return .blankLabel }
     if Set(folderLabels).count != folderLabels.count || Set(categoryLabels).count != categoryLabels.count {
       return .duplicateLabel
     }

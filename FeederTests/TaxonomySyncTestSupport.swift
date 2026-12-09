@@ -40,10 +40,17 @@ final class FakeTaxonomyCloudStore: TaxonomyCloudStore {
     return try? TaxonomyValue.decode(data).get()
   }
 
-  func deliver(_ data: Data, reason: TaxonomyCloudChangeReason = .server) {
+  /// `changedKeys: nil` is a notice with no key list.
+  func deliver(
+    _ data: Data, reason: TaxonomyCloudChangeReason = .server, changedKeys: [String]? = [TaxonomySync.valueKey]
+  ) {
     values[TaxonomySync.valueKey] = data
+    notify(reason: reason, changedKeys: changedKeys)
+  }
+
+  func notify(reason: TaxonomyCloudChangeReason, changedKeys: [String]?) {
     for continuation in continuations {
-      continuation.yield(TaxonomyCloudChange(reason: reason, changedKeys: [TaxonomySync.valueKey]))
+      continuation.yield(TaxonomyCloudChange(reason: reason, changedKeys: changedKeys))
     }
   }
 }
@@ -65,6 +72,13 @@ final class MemoryTaxonomySyncLedger: TaxonomySyncLedger {
 
   func markPublished(through generation: Int) {
     counts.withLock { $0.published = max($0.published, generation) }
+  }
+
+  func markWriteRefused() {
+    counts.withLock {
+      guard $0.edit > 0, $0.published >= $0.edit else { return }
+      $0.published = $0.edit - 1
+    }
   }
 }
 

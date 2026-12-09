@@ -36,9 +36,11 @@ nonisolated protocol TaxonomySyncLedger: Sendable {
   func recordEdit()
   /// Never moves the published count down.
   func markPublished(through generation: Int)
+  /// iCloud refused the last write: the newest edit counts as unwritten again.
+  func markWriteRefused()
 }
 
-extension TaxonomySyncLedger {
+nonisolated extension TaxonomySyncLedger {
   var hasUnpublishedEdit: Bool { editGeneration > publishedGeneration }
 }
 
@@ -58,6 +60,11 @@ nonisolated struct AppDefaultsTaxonomySyncLedger: TaxonomySyncLedger {
   func markPublished(through generation: Int) {
     guard generation > publishedGeneration else { return }
     AppDefaults.current.set(generation, forKey: taxonomyPublishedGenerationUserDefaultsKey)
+  }
+
+  func markWriteRefused() {
+    guard editGeneration > 0, publishedGeneration >= editGeneration else { return }
+    AppDefaults.current.set(editGeneration - 1, forKey: taxonomyPublishedGenerationUserDefaultsKey)
   }
 }
 
@@ -223,6 +230,7 @@ final class TaxonomySync {
         case .cloudChange(let change):
           if change.reason == .quotaViolation {
             Self.logger.error("iCloud refused the taxonomy value: the store is over its quota")
+            ledger.markWriteRefused()
           }
           if change.mayChange(key: Self.valueKey) { await reconcile(writer: writer, cloud: cloud) }
         case .recheck:
@@ -248,7 +256,6 @@ final class TaxonomySync {
       await publish(writer: writer, cloud: cloud)
       return
     }
-    let generation = ledger.editGeneration
     guard let data = cloud.data(forKey: Self.valueKey) else { return }
     let value: TaxonomyValue
     switch TaxonomyValue.decode(data) {
@@ -259,7 +266,7 @@ final class TaxonomySync {
       return
     }
     do {
-      switch try await writer.applyTaxonomy(value, ifEditGeneration: generation) {
+      switch try await writer.applyTaxonomy(value) {
       case .unchanged:
         break
       case .localEditPending:
@@ -270,29 +277,32 @@ final class TaxonomySync {
         if categoriesChanged { restartClassification(writer) }
       }
     } catch {
-      Self.logger.error("Taxonomy apply failed: \(error.localizedDescription, privacy: .private)")
+      Self.logger.error("The apply of the taxonomy value from iCloud failed")
     }
   }
 
-  /// A value that fails its own check or is too large stays local. Its edit
-  /// counts as written, so later values of iCloud apply again.
+  /// A value that fails its own check or is too large stays local and its edit
+  /// stays unwritten, so no value of iCloud replaces it. The next edit, start,
+  /// or recheck writes it again.
   private func publish(writer: DataWriter, cloud: any TaxonomyCloudStore) async {
     guard ledger.hasUnpublishedEdit, !Task.isCancelled else { return }
     let snapshot: TaxonomySnapshot
     do {
       snapshot = try await writer.taxonomySnapshot()
     } catch {
-      Self.logger.error("Taxonomy read failed: \(error.localizedDescription, privacy: .private)")
+      Self.logger.error("The read of the local taxonomy failed")
       return
     }
     guard !Task.isCancelled else { return }
     if let violation = snapshot.value.violation {
       Self.logger.error("The local taxonomy is not valid: \(violation.rawValue, privacy: .public)")
-    } else if let data = try? snapshot.value.encoded(), data.count <= TaxonomyValue.maximumEncodedBytes {
-      cloud.set(data, forKey: Self.valueKey)
-    } else {
-      Self.logger.error("The local taxonomy is too large for iCloud key-value storage")
+      return
     }
+    guard let data = try? snapshot.value.encoded(), data.count <= TaxonomyValue.maximumEncodedBytes else {
+      Self.logger.error("The local taxonomy is too large for iCloud key-value storage")
+      return
+    }
+    cloud.set(data, forKey: Self.valueKey)
     ledger.markPublished(through: snapshot.editGeneration)
   }
 }

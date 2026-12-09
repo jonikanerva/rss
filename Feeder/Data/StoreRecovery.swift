@@ -74,6 +74,12 @@ enum StoreRecovery {
     defaults.removeObject(forKey: lastSyncDateUserDefaultsKey)
     defaults.removeObject(forKey: entryCoverageCursorUserDefaultsKey)
     defaults.removeObject(forKey: defaultsSeededUserDefaultsKey)
+    // An unwritten taxonomy edit belongs to the old store. The new store must
+    // never write it, also when the launch stops before the taxonomy sync
+    // starts (`STACK.md § 5 → Taxonomy sync`).
+    defaults.set(
+      defaults.integer(forKey: taxonomyEditGenerationUserDefaultsKey),
+      forKey: taxonomyPublishedGenerationUserDefaultsKey)
     let backupFolder = storeURL.deletingLastPathComponent().appending(path: backupFolderName, directoryHint: .isDirectory)
     do {
       try moveStoreFiles(of: storeURL, into: backupFolder, fileSystem: fileSystem)

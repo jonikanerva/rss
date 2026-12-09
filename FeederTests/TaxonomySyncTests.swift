@@ -145,6 +145,45 @@ struct TaxonomySyncTests {
     #expect(harness.cloud.storedValue?.folders.contains { $0.label == "mine" } == true)
   }
 
+  @Test("A value too large for iCloud stays local and unwritten, and a later valid edit is written")
+  func oversizedEditStaysUnwritten() async throws {
+    let harness = try await start(cloudValue: Fixtures.remoteValue())
+    try await waitUntil("the store holds the value of iCloud") {
+      await (try? harness.writer.taxonomySnapshot().value) == Fixtures.remoteValue()
+    }
+    let large = String(repeating: "x", count: TaxonomyValue.maximumEncodedBytes)
+
+    try await harness.writer.updateCategoryFields(label: "remote_root", displayName: "Remote Root", description: large)
+    try await harness.settle()
+    try await harness.settle()
+
+    #expect(harness.cloud.writes.isEmpty)
+    #expect(harness.ledger.hasUnpublishedEdit)
+    let kept = try await harness.writer.taxonomySnapshot().value
+    #expect(kept.categories.first { $0.label == "remote_root" }?.description == large)
+
+    try await harness.writer.updateCategoryFields(label: "remote_root", displayName: "Remote Root", description: "short")
+    try await waitUntil("the valid edit is written") { await harness.cloud.writes.count == 1 }
+    #expect(harness.cloud.storedValue?.categories.first { $0.label == "remote_root" }?.description == "short")
+    #expect(!harness.ledger.hasUnpublishedEdit)
+  }
+
+  @Test("A write that iCloud refuses over its quota is written again at the next recheck")
+  func quotaViolationWritesAgain() async throws {
+    let harness = try await start()
+    try await harness.settle()
+    try await harness.writer.addFolder(label: "mine", displayName: "Mine", sortOrder: 9)
+    try await waitUntil("the edit is written") { await harness.cloud.writes.count == 1 }
+
+    harness.cloud.notify(reason: .quotaViolation, changedKeys: nil)
+    try await waitUntil("the refused write counts as unwritten") { harness.ledger.hasUnpublishedEdit }
+    try await harness.settle()
+
+    try await waitUntil("the edit is written again") { await harness.cloud.writes.count == 2 }
+    #expect(!harness.ledger.hasUnpublishedEdit)
+    #expect(try await harness.writer.taxonomySnapshot().value.folders.contains { $0.label == "mine" })
+  }
+
   // MARK: - Received values
 
   @Test("A received value that removes a category moves its articles to the fallback and restarts classification")
@@ -194,25 +233,48 @@ struct TaxonomySyncTests {
     #expect(harness.restarts.count == 1)
   }
 
-  @Test("A received value that does not decode or is not valid changes nothing")
+  @Test("A received value that does not decode or is not valid changes no row and no assignment")
   func badValueChangesNothing() async throws {
     let harness = try await start()
     try await harness.settle()
+    _ = try await harness.writer.persistEntries([try FeedbinFixtures.entry(id: 1, title: "One")], unreadIDs: [1])
+    try await harness.writer.applyClassification(
+      entryID: 1, result: ClassificationResult(entryID: 1, categoryLabel: "apple"))
     let before = try await harness.writer.taxonomySnapshot()
     let invalid = TaxonomyValue(
       folders: [], categories: [Fixtures.category("a", name: "A", folder: "missing")], fallback: Fixtures.fallback)
+    let blankLabel = Fixtures.remoteValue(categories: [
+      Fixtures.category("remote_news", name: "Remote News", folder: "remote_folder"),
+      Fixtures.category(" ", name: "Imported", folder: nil),
+    ])
 
     harness.cloud.deliver(Data("not a taxonomy".utf8))
     try await harness.settle()
     harness.cloud.deliver(try invalid.encoded())
     try await harness.settle()
+    harness.cloud.deliver(try blankLabel.encoded())
+    try await harness.settle()
 
     #expect(try await harness.writer.taxonomySnapshot() == before)
+    #expect(try await harness.writer.countEntries(primaryCategoryLabel: "apple") == 1)
     #expect(harness.restarts.count == 0)
     #expect(harness.sync.appliedVersion == 0)
   }
 
-  @Test("An equal received value restarts nothing, and a notification without keys reads the value")
+  @Test("A notification without a key list reads the value")
+  func notificationWithoutKeysReadsValue() async throws {
+    let harness = try await start()
+    try await harness.settle()
+    let remote = Fixtures.remoteValue()
+
+    harness.cloud.deliver(try remote.encoded(), reason: .unknown, changedKeys: nil)
+
+    try await waitUntil("the store holds the received value") {
+      await (try? harness.writer.taxonomySnapshot().value) == remote
+    }
+  }
+
+  @Test("An equal received value restarts nothing")
   func equalValueRestartsNothing() async throws {
     let harness = try await start()
     try await harness.settle()

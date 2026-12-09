@@ -117,12 +117,27 @@ actor DataWriter: ModelActor {
     taxonomyEditLink = link
   }
 
-  /// Call after the commit of each user edit of a folder or a category, and of
-  /// no other write: the bootstrap seed and a received taxonomy never count.
-  private func taxonomyEdited() async {
+  /// Saves a user edit of a folder or a category. Only these writes count for
+  /// the taxonomy sync, and only when the synced value changed from `before`:
+  /// the bootstrap seed and a received taxonomy never count.
+  private func commitTaxonomyEdit(from before: TaxonomyValue) async throws {
+    try commit()
     guard let taxonomyEditLink else { return }
+    guard (try? currentTaxonomyValue()) != before else { return }
     taxonomyEditLink.ledger.recordEdit()
     await taxonomyEditLink.editCommitted()
+  }
+
+  private func currentTaxonomyValue() throws -> TaxonomyValue {
+    let folders = try modelContext.fetch(FetchDescriptor<Folder>())
+    let categories = try modelContext.fetch(FetchDescriptor<Category>())
+    return Self.taxonomyValue(folders: folders, categories: categories)
+  }
+
+  /// A category can join only a folder that the store holds.
+  private static func requireFolder(_ folderLabel: String?, in value: TaxonomyValue) throws {
+    guard let folderLabel, !value.folders.contains(where: { $0.label == folderLabel }) else { return }
+    throw TaxonomyEditError.folderMissing
   }
 
   /// The taxonomy of the store, and the edit count that it includes.
@@ -130,10 +145,8 @@ actor DataWriter: ModelActor {
     dispatchPrecondition(condition: .notOnQueue(.main))
     let signpost = perfSignposter.beginInterval(PerformanceSignpostName.taxonomySnapshot)
     defer { perfSignposter.endInterval(PerformanceSignpostName.taxonomySnapshot, signpost) }
-    let folders = try modelContext.fetch(FetchDescriptor<Folder>())
-    let categories = try modelContext.fetch(FetchDescriptor<Category>())
     return TaxonomySnapshot(
-      value: Self.taxonomyValue(folders: folders, categories: categories),
+      value: try currentTaxonomyValue(),
       editGeneration: taxonomyEditLink?.ledger.editGeneration ?? 0)
   }
 
@@ -156,9 +169,9 @@ actor DataWriter: ModelActor {
   /// commit. The articles of a removed category go to the fallback and keep
   /// their classified state. The articles of a moved category, and of a
   /// removed folder, get the new folder. A system category stays. The apply
-  /// refuses when a user edit committed after `ifEditGeneration`, so a
-  /// received value never replaces an edit that iCloud has not received.
-  func applyTaxonomy(_ value: TaxonomyValue, ifEditGeneration expected: Int) throws -> TaxonomyApplyOutcome {
+  /// refuses while a user edit is unwritten to iCloud, so a received value
+  /// never replaces an edit that iCloud has not received.
+  func applyTaxonomy(_ value: TaxonomyValue) throws -> TaxonomyApplyOutcome {
     dispatchPrecondition(condition: .notOnQueue(.main))
     let signpost = perfSignposter.beginInterval(PerformanceSignpostName.taxonomyApply)
     defer { perfSignposter.endInterval(PerformanceSignpostName.taxonomyApply, signpost) }
@@ -166,7 +179,7 @@ actor DataWriter: ModelActor {
     let categories = try modelContext.fetch(FetchDescriptor<Category>())
     let current = Self.taxonomyValue(folders: folders, categories: categories)
     guard current != value else { return .unchanged }
-    if let taxonomyEditLink, taxonomyEditLink.ledger.editGeneration != expected { return .localEditPending }
+    if taxonomyEditLink?.ledger.hasUnpublishedEdit == true { return .localEditPending }
 
     let targetFolders = Dictionary(uniqueKeysWithValues: value.folders.map { ($0.label, $0) })
     let targetCategories = Dictionary(uniqueKeysWithValues: value.categories.map { ($0.label, $0) })
@@ -750,14 +763,15 @@ actor DataWriter: ModelActor {
 
   func addFolder(label: String, displayName: String, sortOrder: Int) async throws {
     dispatchPrecondition(condition: .notOnQueue(.main))
+    let before = try currentTaxonomyValue()
     let folder = Folder(label: label, displayName: displayName, sortOrder: sortOrder)
     modelContext.insert(folder)
-    try commit()
-    await taxonomyEdited()
+    try await commitTaxonomyEdit(from: before)
   }
 
   func deleteFolder(label: String) async throws {
     dispatchPrecondition(condition: .notOnQueue(.main))
+    let before = try currentTaxonomyValue()
     let folderDescriptor = FetchDescriptor<Folder>(
       predicate: #Predicate<Folder> { $0.label == label }
     )
@@ -787,19 +801,18 @@ actor DataWriter: ModelActor {
     }
 
     modelContext.delete(folder)
-    try commit()
-    await taxonomyEdited()
+    try await commitTaxonomyEdit(from: before)
   }
 
   func updateFolderFields(label: String, displayName: String) async throws {
     dispatchPrecondition(condition: .notOnQueue(.main))
+    let before = try currentTaxonomyValue()
     let descriptor = FetchDescriptor<Folder>(
       predicate: #Predicate<Folder> { $0.label == label }
     )
     guard let folder = try modelContext.fetch(descriptor).first else { return }
     folder.displayName = displayName
-    try commit()
-    await taxonomyEdited()
+    try await commitTaxonomyEdit(from: before)
   }
 
   func fetchFolderSortOrder(label: String) throws -> Int? {
@@ -816,6 +829,7 @@ actor DataWriter: ModelActor {
   /// `Folder` crosses the actor boundary.
   func reorderFolders(orderedLabels: [String]) async throws {
     dispatchPrecondition(condition: .notOnQueue(.main))
+    let before = try currentTaxonomyValue()
     let descriptor = FetchDescriptor<Folder>(
       predicate: #Predicate<Folder> { orderedLabels.contains($0.label) }
     )
@@ -825,14 +839,15 @@ actor DataWriter: ModelActor {
       guard let folder = foldersByLabel[label] else { continue }
       folder.sortOrder = index
     }
-    try commit()
-    await taxonomyEdited()
+    try await commitTaxonomyEdit(from: before)
   }
 
   // MARK: - Category management
 
   func addCategory(label: String, displayName: String, description: String, sortOrder: Int, folderLabel: String? = nil) async throws {
     dispatchPrecondition(condition: .notOnQueue(.main))
+    let before = try currentTaxonomyValue()
+    try Self.requireFolder(folderLabel, in: before)
     let category = Category(
       label: label,
       displayName: displayName,
@@ -841,20 +856,19 @@ actor DataWriter: ModelActor {
       folderLabel: folderLabel
     )
     modelContext.insert(category)
-    try commit()
-    await taxonomyEdited()
+    try await commitTaxonomyEdit(from: before)
   }
 
   func deleteCategory(label: String) async throws {
     dispatchPrecondition(condition: .notOnQueue(.main))
+    let before = try currentTaxonomyValue()
     let descriptor = FetchDescriptor<Category>(
       predicate: #Predicate<Category> { $0.label == label }
     )
     guard let category = try modelContext.fetch(descriptor).first else { return }
     guard !category.isSystem else { return }
     modelContext.delete(category)
-    try commit()
-    await taxonomyEdited()
+    try await commitTaxonomyEdit(from: before)
   }
 
   /// Count entries assigned to a category. The management UI shows the
@@ -884,6 +898,7 @@ actor DataWriter: ModelActor {
     _ sourceLabel: String, to targetLabel: String
   ) async throws -> RecategorizeOutcome {
     dispatchPrecondition(condition: .notOnQueue(.main))
+    let before = try currentTaxonomyValue()
     guard sourceLabel != targetLabel else {
       throw CategoryReassignError.sourceEqualsTarget
     }
@@ -910,8 +925,7 @@ actor DataWriter: ModelActor {
     let affected = try modelContext.fetch(entryDescriptor)
     Self.reassign(affected, toCategory: targetLabel, folder: targetFolderLabel)
     modelContext.delete(source)
-    try commit()
-    await taxonomyEdited()
+    try await commitTaxonomyEdit(from: before)
     Self.logger.info(
       "Reassigned \(affected.count) entries from category \(sourceLabel, privacy: .public) to \(targetLabel, privacy: .public), then removed the source category."
     )
@@ -931,15 +945,16 @@ actor DataWriter: ModelActor {
 
   func moveCategoryToFolder(label: String, folderLabel: String?, sortOrder: Int) async throws {
     dispatchPrecondition(condition: .notOnQueue(.main))
+    let before = try currentTaxonomyValue()
     let descriptor = FetchDescriptor<Category>(
       predicate: #Predicate<Category> { $0.label == label }
     )
     guard let category = try modelContext.fetch(descriptor).first, !category.isSystem else { return }
+    try Self.requireFolder(folderLabel, in: before)
     try updatePrimaryFolderOnEntries(categoryLabel: label, newFolder: folderLabel ?? "")
     category.folderLabel = folderLabel
     category.sortOrder = sortOrder
-    try commit()
-    await taxonomyEdited()
+    try await commitTaxonomyEdit(from: before)
   }
 
   /// Re-assign `sortOrder` for the categories in one folder, or at root when
@@ -950,6 +965,7 @@ actor DataWriter: ModelActor {
   /// actor boundary.
   func reorderCategories(inFolder folderLabel: String?, orderedLabels: [String]) async throws {
     dispatchPrecondition(condition: .notOnQueue(.main))
+    let before = try currentTaxonomyValue()
     let descriptor = FetchDescriptor<Category>(
       predicate: #Predicate<Category> { orderedLabels.contains($0.label) }
     )
@@ -962,8 +978,7 @@ actor DataWriter: ModelActor {
       else { continue }
       category.sortOrder = index
     }
-    try commit()
-    await taxonomyEdited()
+    try await commitTaxonomyEdit(from: before)
   }
 
   func updateSystemFlag(label: String, isSystem: Bool) throws {
@@ -978,14 +993,14 @@ actor DataWriter: ModelActor {
 
   func updateCategoryFields(label: String, displayName: String, description: String) async throws {
     dispatchPrecondition(condition: .notOnQueue(.main))
+    let before = try currentTaxonomyValue()
     let descriptor = FetchDescriptor<Category>(
       predicate: #Predicate<Category> { $0.label == label }
     )
     guard let category = try modelContext.fetch(descriptor).first else { return }
     if !category.isSystem { category.displayName = displayName }
     category.categoryDescription = description
-    try commit()
-    await taxonomyEdited()
+    try await commitTaxonomyEdit(from: before)
   }
 
   func seedDefaultCategories(
