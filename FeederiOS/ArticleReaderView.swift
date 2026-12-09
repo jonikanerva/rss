@@ -310,7 +310,7 @@ struct ArticleWebReader: UIViewRepresentable {
   /// destination, and `STACK.md § 8 → Article resources` opens a link only in
   /// the default browser.
   static func makeWebView(coordinator: ArticleWebCoordinator) -> WKWebView {
-    let webView = WKWebView(frame: .zero, configuration: ArticleWebConfiguration.make())
+    let webView = WKWebView(frame: .zero, configuration: ArticleWebConfiguration.shared.make())
     webView.allowsLinkPreview = false
     webView.navigationDelegate = coordinator
     coordinator.webView = webView

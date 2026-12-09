@@ -20,7 +20,8 @@ nonisolated func loadStaticResource(_ name: String, ext: String) -> String {
 /// Loads the article HTML into the web reader of either app and enforces
 /// `articleNavigationDecision`. A load waits until `ArticleWebConfiguration`
 /// is prepared, so no request of the article can store or send a cookie, or go
-/// to an image URL with a user or a password.
+/// to an image URL with a user or a password. Without the credential rule
+/// list, the article loads with no remote image.
 final class ArticleWebCoordinator: NSObject, WKNavigationDelegate {
   private struct ArticleLoad {
     let html: String
@@ -38,6 +39,7 @@ final class ArticleWebCoordinator: NSObject, WKNavigationDelegate {
   /// Opens a link of a user click in the default browser. The decision has
   /// already checked the scheme.
   private let openLink: @MainActor (URL) -> Void
+  private let configuration: ArticleWebConfiguration
   /// True from `loadHTMLString` until its main-frame decision. Feeder starts
   /// no other load in that time, so the next main-frame decision without a
   /// user click belongs to this load. Any later one is a meta refresh or a
@@ -49,23 +51,35 @@ final class ArticleWebCoordinator: NSObject, WKNavigationDelegate {
   private var loadTask: Task<Void, Never>?
   private var queuedStartTask: Task<Void, Never>?
 
-  init(openLink: @escaping @MainActor (URL) -> Void) {
+  /// `configuration` must be the configuration of the web view.
+  init(openLink: @escaping @MainActor (URL) -> Void, configuration: ArticleWebConfiguration = .shared) {
     self.openLink = openLink
+    self.configuration = configuration
   }
 
   func load(_ html: String, baseURL: URL?) {
     loadTask?.cancel()
     loadTask = nil
-    let load = ArticleLoad(html: html, baseURL: baseURL)
-    guard ArticleWebConfiguration.isPrepared else {
+    guard let imageRule = configuration.preparedImageRule else {
       loadTask = Task {
-        await ArticleWebConfiguration.prepare()
+        let imageRule = await configuration.prepare()
         guard !Task.isCancelled else { return }
-        request(load)
+        request(Self.articleLoad(html, baseURL: baseURL, imageRule: imageRule))
       }
       return
     }
-    request(load)
+    request(Self.articleLoad(html, baseURL: baseURL, imageRule: imageRule))
+  }
+
+  private static func articleLoad(
+    _ html: String, baseURL: URL?, imageRule: ArticleWebConfiguration.ImageRule
+  ) -> ArticleLoad {
+    switch imageRule {
+    case .credentialRuleList:
+      ArticleLoad(html: html, baseURL: baseURL)
+    case .noRemoteImages:
+      ArticleLoad(html: ArticleResourcePolicy.htmlWithoutRemoteImages(html), baseURL: baseURL)
+    }
   }
 
   private func request(_ load: ArticleLoad) {
@@ -146,60 +160,89 @@ final class ArticleWebCoordinator: NSObject, WKNavigationDelegate {
 /// The web view configuration that the article readers and `WebKitPreheat`
 /// share (`STACK.md § 8`): JavaScript off, one in-memory website data store
 /// that refuses cookies, and one user content controller with the credential
-/// image rule of `ArticleResourcePolicy`.
+/// image rule of `ArticleResourcePolicy`. Production uses `shared`. A test
+/// makes its own instance to control the rule list compile.
 @MainActor
-enum ArticleWebConfiguration {
+final class ArticleWebConfiguration {
+  /// How the article loads keep image requests away from a URL with a user or
+  /// a password.
+  enum ImageRule: Equatable {
+    /// The credential rule list is in `userContentController`.
+    case credentialRuleList
+    /// The rule list is not available, so an article loads with no remote
+    /// image.
+    case noRemoteImages
+  }
+
+  /// Returns the compiled credential rule list, or `nil` when no rule list
+  /// store is available.
+  typealias CompileRuleList = @MainActor () async throws -> WKContentRuleList?
+
+  static let shared = ArticleWebConfiguration(compileRuleList: compileCredentialRuleList)
   static let dataStore = WKWebsiteDataStore.nonPersistent()
-  static let userContentController = WKUserContentController()
   private static let credentialRuleListIdentifier = "article-image-credentials"
-  private(set) static var isPrepared = false
-  private static var preparationTask: Task<Void, Never>?
   private static let logger = Logger(subsystem: "com.calmdonut.feeder", category: "ArticleWebConfiguration")
 
-  static func make() -> WKWebViewConfiguration {
+  let userContentController = WKUserContentController()
+  /// The image rule after the preparation, or `nil` before its end.
+  private(set) var preparedImageRule: ImageRule?
+  private let compileRuleList: CompileRuleList
+  private var preparationTask: Task<ImageRule, Never>?
+
+  init(compileRuleList: @escaping CompileRuleList) {
+    self.compileRuleList = compileRuleList
+  }
+
+  func make() -> WKWebViewConfiguration {
     let config = WKWebViewConfiguration()
     config.defaultWebpagePreferences.allowsContentJavaScript = false
-    config.websiteDataStore = dataStore
+    config.websiteDataStore = Self.dataStore
     config.userContentController = userContentController
     startPreparation()
     return config
   }
 
   /// Returns when the cookie policy of `dataStore` is `.disallow` and the
-  /// credential rule list is in `userContentController`. A rule list that
-  /// does not compile is logged, and the articles load without it.
-  static func prepare() async {
+  /// image rule is known. The preparation runs once for each instance.
+  @discardableResult
+  func prepare() async -> ImageRule {
     await startPreparation().value
   }
 
   @discardableResult
-  private static func startPreparation() -> Task<Void, Never> {
+  private func startPreparation() -> Task<ImageRule, Never> {
     if let preparationTask { return preparationTask }
     let task = Task {
-      await dataStore.httpCookieStore.setCookiePolicy(.disallow)
-      await addCredentialRuleList()
-      isPrepared = true
+      await Self.dataStore.httpCookieStore.setCookiePolicy(.disallow)
+      let imageRule = await addCredentialRuleList()
+      preparedImageRule = imageRule
+      return imageRule
     }
     preparationTask = task
     return task
   }
 
-  /// The store is in the temporary folder: the rule list compiles again at
-  /// each launch, so no compiled copy needs to persist.
-  private static func addCredentialRuleList() async {
-    let folder = URL.temporaryDirectory.appending(path: "ArticleContentRuleLists", directoryHint: .isDirectory)
+  private func addCredentialRuleList() async -> ImageRule {
     do {
-      guard let store = WKContentRuleListStore(url: folder),
-        let ruleList = try await store.compileContentRuleList(
-          forIdentifier: credentialRuleListIdentifier,
-          encodedContentRuleList: ArticleResourcePolicy.credentialImageRuleList)
-      else {
-        logger.error("Article content rule list is not available")
-        return
+      guard let ruleList = try await compileRuleList() else {
+        Self.logger.error("Article content rule list store is not available, so remote images are off")
+        return .noRemoteImages
       }
       userContentController.add(ruleList)
+      return .credentialRuleList
     } catch {
-      logger.error("Article content rule list did not compile: \(String(describing: error), privacy: .public)")
+      Self.logger.error("Article content rule list did not compile, so remote images are off")
+      return .noRemoteImages
     }
+  }
+
+  /// The store is in the temporary folder: the rule list compiles again at
+  /// each launch, so no compiled copy needs to persist.
+  static func compileCredentialRuleList() async throws -> WKContentRuleList? {
+    let folder = URL.temporaryDirectory.appending(path: "ArticleContentRuleLists", directoryHint: .isDirectory)
+    guard let store = WKContentRuleListStore(url: folder) else { return nil }
+    return try await store.compileContentRuleList(
+      forIdentifier: credentialRuleListIdentifier,
+      encodedContentRuleList: ArticleResourcePolicy.credentialImageRuleList)
   }
 }

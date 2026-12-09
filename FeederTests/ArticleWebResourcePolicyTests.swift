@@ -69,14 +69,40 @@ private enum ArticleWebPolicyFixture {
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=")
     ?? Data()
   static let testPolicy = ArticleResourcePolicy.contentSecurityPolicy(imageSources: ["https:", "\(scheme):"])
+
+  /// Images with a user or a password in every image element, and controls
+  /// with an `@` in the path or the query, which is not a credential.
+  static let credentialImagesBody = """
+    <p>Credential images</p>
+    <img src="feeder-fixture://user:secret@images.example/user-password.png" alt="">
+    <img src="feeder-fixture://user@images.example/user-only.png" alt="">
+    <img src="feeder-fixture://:secret@images.example/password-only.png" alt="">
+    <img srcset="feeder-fixture://user:secret@images.example/srcset.png 1x" alt="">
+    <picture><source srcset="feeder-fixture://user:secret@images.example/source.png"><img alt=""></picture>
+    <img src="feeder-fixture://%FF@images.example/encoded-user.png" alt="">
+    <img src="feeder-fixture://:%FF@images.example/encoded-password.png" alt="">
+    <img src="feeder-fixture://a%40b@images.example/encoded-at.png" alt="">
+    <img src="feeder-fixture://a%3Ab@images.example/encoded-colon.png" alt="">
+    <img src="feeder-fixture://@images.example/empty-user.png" alt="">
+    <img src="feeder-fixture://:@images.example/empty-user-password.png" alt="">
+    <img src="feeder-fixture://images.example/at@path.png" alt="">
+    <img src="feeder-fixture://images.example/query.png?a=b@c" alt="">
+    <img src="feeder-fixture://images.example/control.png" alt="">
+    """
+  static let credentialImagePaths: Set<String> = [
+    "/user-password.png", "/user-only.png", "/password-only.png", "/srcset.png", "/source.png",
+    "/encoded-user.png", "/encoded-password.png", "/encoded-at.png", "/encoded-colon.png",
+  ]
+  static let emptyUserInfoPaths: Set<String> = ["/empty-user.png", "/empty-user-password.png"]
+  static let controlImagePaths: Set<String> = ["/control.png", "/at@path.png", "/query.png"]
 }
 
 // MARK: - Harness
 
-/// One web view with the production configuration and coordinator, the fixture
-/// scheme handlers, and a recording navigation delegate. With
-/// `attachesDelegate: false`, WebKit allows every navigation and the
-/// coordinator gets no decision until `attachDelegate()`.
+/// One web view with the production coordinator, the shared configuration or
+/// a test instance, the fixture scheme handlers, and a recording navigation
+/// delegate. With `attachesDelegate: false`, WebKit allows every navigation
+/// and the coordinator gets no decision until `attachDelegate()`.
 @MainActor
 private struct Harness {
   let webView: WKWebView
@@ -85,13 +111,13 @@ private struct Harness {
 
   var coordinator: ArticleWebCoordinator { delegate.coordinator }
 
-  init(attachesDelegate: Bool = true) {
-    let config = ArticleWebConfiguration.make()
+  init(attachesDelegate: Bool = true, configuration: ArticleWebConfiguration = .shared) {
+    let config = configuration.make()
     let handler = RecordingSchemeHandler()
     config.setURLSchemeHandler(handler, forURLScheme: ArticleWebPolicyFixture.scheme)
     config.setURLSchemeHandler(handler, forURLScheme: ArticleWebPolicyFixture.blockedScheme)
     let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 800, height: 600), configuration: config)
-    let coordinator = ArticleWebCoordinator(openLink: { _ in })
+    let coordinator = ArticleWebCoordinator(openLink: { _ in }, configuration: configuration)
     coordinator.webView = webView
     let delegate = RecordingNavigationDelegate(coordinator: coordinator)
     if attachesDelegate { webView.navigationDelegate = delegate }
@@ -107,6 +133,10 @@ private struct Harness {
   func loadAndFinish(_ html: String, baseURL: URL? = ArticleWebPolicyFixture.baseURL) async throws {
     let finishedBefore = delegate.finishedLoads
     coordinator.load(html, baseURL: baseURL)
+    try await waitForFinish(after: finishedBefore)
+  }
+
+  func waitForFinish(after finishedBefore: Int) async throws {
     let delegate = delegate
     try await waitUntil("the fixture load finishes") {
       await MainActor.run { delegate.finishedLoads > finishedBefore }
@@ -153,10 +183,10 @@ struct ArticleWebResourcePolicyTests {
 
   @Test
   func dataStoreIsInMemoryAndRefusesCookies() async {
-    let config = ArticleWebConfiguration.make()
-    await ArticleWebConfiguration.prepare()
+    let config = ArticleWebConfiguration.shared.make()
+    await ArticleWebConfiguration.shared.prepare()
     #expect(config.websiteDataStore === ArticleWebConfiguration.dataStore)
-    #expect(config.userContentController === ArticleWebConfiguration.userContentController)
+    #expect(config.userContentController === ArticleWebConfiguration.shared.userContentController)
     #expect(config.websiteDataStore.isPersistent == false)
     #expect(config.defaultWebpagePreferences.allowsContentJavaScript == false)
     #expect(await config.websiteDataStore.httpCookieStore.cookiePolicy == .disallow)
@@ -207,30 +237,69 @@ struct ArticleWebResourcePolicyTests {
 
   /// The CSP does not check the user and the password of a URL, so the
   /// credential rule list must block such an image in every image element.
-  /// An `@` in the path or the query is not a credential.
+  /// WebKit drops an empty user and password from the URL, so such a request
+  /// carries no credential.
   @Test
   func imageURLWithCredentialsSendsNoRequest() async throws {
     let harness = Harness()
-    let body = """
-      <img src="feeder-fixture://user:secret@images.example/user-password.png" alt="">
-      <img src="feeder-fixture://user@images.example/user-only.png" alt="">
-      <img src="feeder-fixture://:secret@images.example/password-only.png" alt="">
-      <img srcset="feeder-fixture://user:secret@images.example/srcset.png 1x" alt="">
-      <picture><source srcset="feeder-fixture://user:secret@images.example/source.png"><img alt=""></picture>
-      <img src="feeder-fixture://images.example/at@path.png" alt="">
-      <img src="feeder-fixture://images.example/query.png?a=b@c" alt="">
-      <img src="feeder-fixture://images.example/control.png" alt="">
-      """
-    try await harness.loadAndFinish(render(body, policy: ArticleWebPolicyFixture.testPolicy))
-    let handler = harness.handler
+    try await harness.loadAndFinish(
+      render(ArticleWebPolicyFixture.credentialImagesBody, policy: ArticleWebPolicyFixture.testPolicy))
+    try await expectOnlyImagesWithoutCredentials(harness.handler)
+  }
+
+  /// A web view can exist before the rule list is in its user content
+  /// controller. The load waits for the preparation, and the rule list then
+  /// applies to the web view.
+  @Test
+  func ruleListAddedAfterTheWebViewExistsBlocksCredentialImages() async throws {
+    let gate = AsyncGate()
+    let configuration = ArticleWebConfiguration {
+      await gate.wait()
+      return try await ArticleWebConfiguration.compileCredentialRuleList()
+    }
+    let harness = Harness(configuration: configuration)
+    let finishedBefore = harness.delegate.finishedLoads
+    harness.coordinator.load(
+      render(ArticleWebPolicyFixture.credentialImagesBody, policy: ArticleWebPolicyFixture.testPolicy),
+      baseURL: ArticleWebPolicyFixture.baseURL)
+    await Task.yield()
+    #expect(configuration.preparedImageRule == nil)
+    #expect(harness.delegate.decisions.isEmpty)
+    gate.open()
+    try await harness.waitForFinish(after: finishedBefore)
+    #expect(configuration.preparedImageRule == .credentialRuleList)
+    try await expectOnlyImagesWithoutCredentials(harness.handler)
+  }
+
+  /// Without the rule list, the article text shows and no remote image loads,
+  /// also an image that the CSP allows. This holds for the first article and
+  /// for a later one.
+  @Test(arguments: [true, false])
+  func missingRuleListLoadsTextWithNoRemoteImage(compileThrows: Bool) async throws {
+    let configuration = ArticleWebConfiguration {
+      if compileThrows { throw CocoaError(.featureUnsupported) }
+      return nil
+    }
+    let harness = Harness(configuration: configuration)
+    let first = ArticleWebPolicyFixture.credentialImagesBody
+    try await harness.loadAndFinish(render(first, policy: ArticleWebPolicyFixture.testPolicy))
+    #expect(configuration.preparedImageRule == .noRemoteImages)
+    #expect(try await harness.bodyText()?.contains("Credential images") == true)
+    let later = #"<p>Later article</p><img src="feeder-fixture://images.example/later.png" alt="">"#
+    try await harness.loadAndFinish(render(later, policy: ArticleWebPolicyFixture.testPolicy))
+    #expect(try await harness.bodyText()?.contains("Later article") == true)
+    #expect(harness.handler.requestedURLs.isEmpty, "Sent: \(harness.handler.requestedURLs)")
+  }
+
+  private func expectOnlyImagesWithoutCredentials(_ handler: RecordingSchemeHandler) async throws {
     try await waitUntil("the control images load") {
-      await MainActor.run { handler.paths().isSuperset(of: ["/control.png", "/at@path.png", "/query.png"]) }
+      await MainActor.run { handler.paths().isSuperset(of: ArticleWebPolicyFixture.controlImagePaths) }
     }
-    let withCredentials = handler.requestedURLs.filter {
-      let components = URLComponents(url: $0, resolvingAgainstBaseURL: false)
-      return components?.user != nil || components?.password != nil
-    }
-    #expect(withCredentials.isEmpty, "Sent: \(withCredentials)")
+    let paths = handler.paths()
+    let sentWithCredentials = paths.intersection(ArticleWebPolicyFixture.credentialImagePaths)
+    #expect(sentWithCredentials.isEmpty, "Sent: \(sentWithCredentials)")
+    let emptyUserInfo = handler.requestedURLs.filter { ArticleWebPolicyFixture.emptyUserInfoPaths.contains($0.path) }
+    #expect(emptyUserInfo.allSatisfy { !$0.absoluteString.contains("@") }, "Sent: \(emptyUserInfo)")
   }
 
   /// Raw HTML bypasses the renderer, so these frames, styles, and refreshes
@@ -286,7 +355,7 @@ struct ArticleWebLoadQueueTests {
   /// newest article, on a new web view with a cold web content process.
   @Test
   func overlappingLoadsShowTheNewestArticle() async throws {
-    await ArticleWebConfiguration.prepare()
+    await ArticleWebConfiguration.shared.prepare()
     let harness = Harness()
     let urls = try ["a", "b", "c"].map(Self.url)
     for (index, url) in urls.enumerated() {
@@ -307,7 +376,7 @@ struct ArticleWebLoadQueueTests {
   /// A load after a finished load gets its own decision.
   @Test
   func eachProgrammaticLoadIsAllowed() async throws {
-    await ArticleWebConfiguration.prepare()
+    await ArticleWebConfiguration.shared.prepare()
     let harness = Harness()
     let urls = try ["one", "two"].map(Self.url)
     try await harness.loadAndFinish(render("<p>One</p>"), baseURL: urls[0])
@@ -320,7 +389,7 @@ struct ArticleWebLoadQueueTests {
   /// The next article load then gets the only new decision.
   @Test
   func terminationAfterAFinishedLoadStartsNoLoad() async throws {
-    await ArticleWebConfiguration.prepare()
+    await ArticleWebConfiguration.shared.prepare()
     let harness = Harness()
     let urls = try ["first", "next"].map(Self.url)
     try await harness.loadAndFinish(render("<p>First</p>"), baseURL: urls[0])
@@ -336,7 +405,7 @@ struct ArticleWebLoadQueueTests {
   /// still waits for its decision when the second load queues.
   @Test
   func terminationBeforeTheDecisionStartsTheWaitingLoad() async throws {
-    await ArticleWebConfiguration.prepare()
+    await ArticleWebConfiguration.shared.prepare()
     let harness = Harness(attachesDelegate: false)
     let urls = try ["terminated", "waiting"].map(Self.url)
     let webView = harness.webView

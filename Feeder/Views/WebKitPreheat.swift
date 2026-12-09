@@ -45,7 +45,7 @@ enum WebKitPreheat {
     phase = .warming
     logger.info("WebKit preheat starting")
 
-    let webView = WKWebView(frame: .zero, configuration: ArticleWebConfiguration.make())
+    let webView = WKWebView(frame: .zero, configuration: ArticleWebConfiguration.shared.make())
     primingWebView = webView
     // Just enough HTML to force a parse and paint cycle, so the Web Content
     // Process is fully resident and not merely spawned. A `nil` base URL keeps

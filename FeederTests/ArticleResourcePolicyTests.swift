@@ -26,9 +26,13 @@ struct ArticleResourcePolicyTests {
     #expect(ArticleResourcePolicy.imageURL(source) == nil)
   }
 
+  /// `%FF` does not decode, so Foundation gives no decoded user for it. The
+  /// rule must still see the user.
   @Test(arguments: [
     "https://user@images.example/a.png", "https://:secret@images.example/a.png",
     "https://user:secret@images.example/a.png", "http://user:secret@images.example/a.png",
+    "https://%FF@images.example/a.png", "https://:%FF@images.example/a.png", "https://@images.example/a.png",
+    "https://:@images.example/a.png", "https://a%40b@images.example/a.png", "https://a%3Ab@images.example/a.png",
   ])
   func imageURLBlocksAUserOrAPassword(source: String) {
     #expect(ArticleResourcePolicy.imageURL(source) == nil)
@@ -38,6 +42,16 @@ struct ArticleResourcePolicyTests {
   func imageURLAllowsAnAtSignInThePathAndTheQuery() {
     let source = "https://images.example/at@path.png?a=b@c"
     #expect(ArticleResourcePolicy.imageURL(source)?.absoluteString == source)
+  }
+
+  @Test
+  func htmlWithoutRemoteImagesAddsTheImagePolicyToTheHead() {
+    let template = "<!DOCTYPE html>\n<html>\n<HEAD>\n  <meta charset=\"utf-8\">\n</HEAD><body><p>A</p></body></html>"
+    let meta = #"<meta http-equiv="Content-Security-Policy" content="img-src data:">"#
+    #expect(
+      ArticleResourcePolicy.htmlWithoutRemoteImages(template)
+        == "<!DOCTYPE html>\n<html>\n<HEAD>\(meta)\n  <meta charset=\"utf-8\">\n</HEAD><body><p>A</p></body></html>")
+    #expect(ArticleResourcePolicy.htmlWithoutRemoteImages("<p>A</p>") == meta + "<p>A</p>")
   }
 
   @Test(arguments: [
@@ -151,6 +165,8 @@ nonisolated private final class RecordingImageProtocol: URLProtocol {
       redirect(to: "http://images.example/redirected.png", from: url, client: client)
     case "/redirect-to-credentials.png":
       redirect(to: "https://user:secret@images.example/redirected.png", from: url, client: client)
+    case "/redirect-to-encoded-user.png":
+      redirect(to: "https://%FF@images.example/redirected.png", from: url, client: client)
     case "/redirect-to-https.png":
       redirect(to: "https://images.example/redirected.png", from: url, client: client)
     case "/missing.png":
@@ -226,6 +242,7 @@ struct ArticleImageSessionTests {
   @Test(arguments: [
     "/relative.png", "file:///etc/hosts", "ftp://images.example/a.png", "data:image/png;base64,AAAA",
     "javascript:alert(1)", "https://user:secret@images.example/a.png", "http://user@images.example/a.png",
+    "https://%FF@images.example/a.png",
   ])
   func blockedSourceSendsNoRequest(source: String) async {
     let session = makeSession()
@@ -240,11 +257,13 @@ struct ArticleImageSessionTests {
     #expect(RecordingImageProtocol.recordedURLs() == ["https://images.example/redirect-to-http.png"])
   }
 
-  @Test
-  func redirectToCredentialsIsNotFollowed() async {
+  @Test(arguments: [
+    "https://images.example/redirect-to-credentials.png", "https://images.example/redirect-to-encoded-user.png",
+  ])
+  func redirectToCredentialsIsNotFollowed(source: String) async {
     let session = makeSession()
-    #expect(await session.imageData(from: "https://images.example/redirect-to-credentials.png") == nil)
-    #expect(RecordingImageProtocol.recordedURLs() == ["https://images.example/redirect-to-credentials.png"])
+    #expect(await session.imageData(from: source) == nil)
+    #expect(RecordingImageProtocol.recordedURLs() == [source])
   }
 
   @Test
@@ -266,6 +285,7 @@ struct ArticleImageSessionTests {
   @Test(arguments: [
     "http://images.example/a.png", "file:///a.png", "ftp://images.example/a.png",
     "https://user@images.example/a.png", "https://:secret@images.example/a.png",
+    "https://%FF@images.example/a.png", "https://@images.example/a.png",
   ])
   func redirectGuardRefusesTargetsOutsideTheImageRule(target: String) throws {
     let request = URLRequest(url: try #require(URL(string: target)))

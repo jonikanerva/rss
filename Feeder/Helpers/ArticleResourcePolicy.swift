@@ -25,12 +25,13 @@ nonisolated enum ArticleResourcePolicy {
   }
 
   /// The image rule for a request URL and each redirect target: https, and no
-  /// user or password.
+  /// user or password. The check reads the percent-encoded parts: the decoded
+  /// user is `nil` when its encoding is not valid UTF-8.
   static func allowsImageURL(_ url: URL) -> Bool {
     guard let scheme = url.scheme?.lowercased(), imageSchemes.contains(scheme),
       let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
     else { return false }
-    return components.user == nil && components.password == nil
+    return components.percentEncodedUser == nil && components.percentEncodedPassword == nil
   }
 
   /// The content rule list of the web reader. It blocks each image request to
@@ -38,6 +39,17 @@ nonisolated enum ArticleResourcePolicy {
   static let credentialImageRuleList = #"""
     [{"trigger":{"url-filter":"^[^:/]+://[^/?#]*@","resource-type":["image"]},"action":{"type":"block"}}]
     """#
+
+  /// The article HTML with a second CSP that allows only `data:` images. The
+  /// web reader loads this HTML when the credential rule list is not
+  /// available. A resource must pass every CSP of the page, so no remote image
+  /// loads. A meta CSP acts only in the head, so the policy goes directly
+  /// after the first `<head>` tag, or before the HTML when it has none.
+  static func htmlWithoutRemoteImages(_ html: String) -> String {
+    let meta = #"<meta http-equiv="Content-Security-Policy" content="img-src data:">"#
+    guard let head = html.range(of: "<head>", options: .caseInsensitive) else { return meta + html }
+    return html.replacingCharacters(in: head, with: html[head] + meta)
+  }
 
   static func allowsLinkOpen(_ url: URL) -> Bool {
     guard let scheme = url.scheme?.lowercased() else { return false }
