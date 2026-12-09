@@ -13,6 +13,8 @@ struct FeederiOSApp: App {
   @State
   private var classificationEngine: ClassificationEngine
   @State
+  private var taxonomySync: TaxonomySync
+  @State
   private var session: ForegroundSession
   @State
   private var backgroundRefresh: BackgroundRefresh
@@ -26,6 +28,7 @@ struct FeederiOSApp: App {
     storeConfiguration = configuration
     let engine = AppLaunch.makeSyncEngine(environment: environment)
     let classification = ClassificationEngine.make(environment: environment)
+    let taxonomySync = TaxonomySync.make(environment: environment)
     let launch = StoreLaunch(
       configuration: configuration,
       protectedData: useInMemoryStore ? .alwaysAvailable : .live(storeURL: configuration.url),
@@ -34,14 +37,15 @@ struct FeederiOSApp: App {
         // the first unlock. The bootstrap runs after the protected-data check.
         engine.refreshArticleCutoff()
         return await AppLaunch.bootstrap(
-          container: container, syncEngine: engine, classificationEngine: classification)
+          container: container, syncEngine: engine, classificationEngine: classification, taxonomySync: taxonomySync)
       })
     let session = ForegroundSession(
       syncEngine: engine, classificationEngine: classification,
-      backgroundRefreshSchedule: useInMemoryStore ? .none : .live())
+      backgroundRefreshSchedule: useInMemoryStore ? .none : .live(), taxonomySync: taxonomySync)
     _launch = State(initialValue: launch)
     _syncEngine = State(initialValue: engine)
     _classificationEngine = State(initialValue: classification)
+    _taxonomySync = State(initialValue: taxonomySync)
     _session = State(initialValue: session)
     _backgroundRefresh = State(
       initialValue: BackgroundRefresh(launch: launch, syncEngine: engine, session: session))
@@ -54,6 +58,7 @@ struct FeederiOSApp: App {
       storeGate
         .environment(syncEngine)
         .environment(classificationEngine)
+        .environment(taxonomySync)
         .environment(session)
         .defaultAppStorage(AppDefaults.current)
     }

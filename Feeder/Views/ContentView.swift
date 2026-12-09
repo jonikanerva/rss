@@ -297,6 +297,12 @@ struct ContentView: View {
         onChange: { timeline.categoryFoldersChanged() }
       )
     )
+    .background(
+      TaxonomyApplySignalRouter {
+        revalidateSelection()
+        timeline.categoryFoldersChanged()
+      }
+    )
     // Escape and Tab stay at `NavigationSplitView` level so `List`
     // type-to-select cannot consume them.
     .onKeyPress(.escape) {

@@ -93,6 +93,33 @@ struct ForegroundSessionTests {
     session.sceneChanged(to: .background)
   }
 
+  @Test("The taxonomy sync runs from each activation to the background, also with no signed-in account")
+  func taxonomySyncFollowsTheScene() async throws {
+    let engine = SyncEngine(
+      defaults: isolatedDefaults.defaults, credentialStore: MemoryFeedbinCredentialStore(), account: .noAccount)
+    let writer = try await DataWriterTestSupport.makeWriter()
+    _ = try await writer.bootstrap()
+    let taxonomySync = TaxonomySync(cloud: try FakeTaxonomyCloudStore())
+    await taxonomySync.attach(writer: writer, restartClassification: { _ in })
+    let session = ForegroundSession(
+      syncEngine: engine, classificationEngine: makeClassification(),
+      periodicSync: RecordingPeriodicSync().control, taxonomySync: taxonomySync)
+    #expect(!taxonomySync.isRunning)
+
+    session.sceneChanged(to: .active)
+    #expect(taxonomySync.isRunning)
+
+    session.sceneChanged(to: .inactive)
+    #expect(taxonomySync.isRunning)
+
+    session.sceneChanged(to: .background)
+    #expect(!taxonomySync.isRunning)
+
+    session.sceneChanged(to: .active)
+    #expect(taxonomySync.isRunning)
+    session.sceneChanged(to: .background)
+  }
+
   @Test("A sign-in starts the periodic sync only in an active scene")
   func signInStartsTheSyncWhileActive() async throws {
     let (engine, _) = try await makeEngine(client: FakeFeedbinClient())

@@ -73,4 +73,37 @@ struct DataWriterOffMainExecutorTests {
     #expect(needed == ["https://icons.example/a.png"])
     #expect(try await writer.iconURLsNeedingFetch(icons).isEmpty)
   }
+
+  /// The taxonomy sync runs these at each read of iCloud.
+  @Test
+  func taxonomySnapshotAndApplyRunOffMainWhenAwaitedFromMainActor() async throws {
+    let container = try DataWriterTestSupport.makeInMemoryContainer()
+    let writer = await DataWriter.makeDetached(
+      modelContainer: container, defaultsFlagStore: InMemoryFlagStore())
+
+    let snapshot = try await writer.taxonomySnapshot()
+    let outcome = try await writer.applyTaxonomy(snapshot.value, replacing: snapshot.value)
+
+    #expect(outcome == .unchanged)
+  }
+
+  /// A user edit of the taxonomy reads the taxonomy before the edit and, with
+  /// the sync on, after the commit.
+  @Test
+  func taxonomyEditReadsRunOffMainWhenAwaitedFromMainActor() async throws {
+    let container = try DataWriterTestSupport.makeInMemoryContainer()
+    let writer = await DataWriter.makeDetached(
+      modelContainer: container, defaultsFlagStore: InMemoryFlagStore())
+    let written = TaxonomyValueBox()
+    await writer.attachTaxonomyEditLink(TaxonomyEditLink(editCommitted: { value, _ in written.value = value }))
+
+    try await writer.addFolder(label: "tech", displayName: "Tech", sortOrder: 0)
+
+    #expect(written.value?.folders.map(\.label) == ["tech"])
+  }
+}
+
+@MainActor
+private final class TaxonomyValueBox {
+  var value: TaxonomyValue?
 }

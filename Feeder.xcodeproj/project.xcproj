@@ -73,6 +73,7 @@
           ],
         },
         { "path": "Feeder.entitlements" },
+        { "path": "FeederICloud.entitlements" },
         { "path": "FeederApp.swift", "target-membership": [ "Feeder/compile-sources" ] },
         {
           "path": "HeadlessMode.swift",
@@ -104,6 +105,7 @@
         {
           "target": "FeederiOS",
           "exclusions": [
+            "FeederiOS.entitlements",
             "Info.plist",
           ],
         },
@@ -198,6 +200,7 @@
         "PRODUCT_NAME": "$(TARGET_NAME)",
         "REGISTER_APP_GROUPS": "YES",
         "STRING_CATALOG_GENERATE_SYMBOLS": "YES",
+        "SWIFT_ACTIVE_COMPILATION_CONDITIONS": "$(inherited) $(FEEDER_ICLOUD_SYNC_CONDITION)",
         "SWIFT_APPROACHABLE_CONCURRENCY": "YES",
         "SWIFT_DEFAULT_ACTOR_ISOLATION": "MainActor",
         "SWIFT_EMIT_LOC_STRINGS": "YES",
@@ -281,10 +284,12 @@
       "build-settings": {
         "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
         "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME": "AccentColor",
+        "CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]": "FeederiOS/FeederiOS.entitlements",
         "CODE_SIGN_STYLE": "Automatic",
         "CURRENT_PROJECT_VERSION": "1",
         "DEVELOPMENT_TEAM": "5J8WF2S8XK",
         "ENABLE_PREVIEWS": "YES",
+        "FEEDER_ICLOUD_SYNC_CONDITION[sdk=iphoneos*]": "FEEDER_ICLOUD_SYNC",
         "GENERATE_INFOPLIST_FILE": "YES",
         "INFOPLIST_FILE": "FeederiOS/Info.plist",
         "INFOPLIST_KEY_CFBundleDisplayName": "Feeder",
@@ -305,6 +310,7 @@
         "SUPPORTS_MACCATALYST": "NO",
         "SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD": "NO",
         "SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD": "NO",
+        "SWIFT_ACTIVE_COMPILATION_CONDITIONS": "$(inherited) $(FEEDER_ICLOUD_SYNC_CONDITION)",
         "SWIFT_APPROACHABLE_CONCURRENCY": "YES",
         "SWIFT_DEFAULT_ACTOR_ISOLATION": "MainActor",
         "SWIFT_EMIT_LOC_STRINGS": "YES",

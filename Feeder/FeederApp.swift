@@ -14,6 +14,8 @@ struct FeederApp: App {
   @State
   private var classificationEngine = ClassificationEngine.make(environment: ProcessInfo.processInfo.environment)
   @State
+  private var taxonomySync = TaxonomySync.make(environment: ProcessInfo.processInfo.environment)
+  @State
   private var bootstrapPhase: BootstrapPhase = .pending
   /// A reopen during `.pending`, from the Dock or from Window → Feeder, creates
   /// a new window and a new bootstrap task. This flag keeps one bootstrap run
@@ -85,6 +87,7 @@ struct FeederApp: App {
       mainWindowContent
       .environment(syncEngine)
       .environment(classificationEngine)
+      .environment(taxonomySync)
       .environment(fontSettings)
       .defaultAppStorage(AppDefaults.current)
   }
@@ -172,21 +175,26 @@ struct FeederApp: App {
     defer { isBootstrapRunning = false }
     appDelegate.syncEngine = syncEngine
     appDelegate.classificationEngine = classificationEngine
+    appDelegate.taxonomySync = taxonomySync
+    taxonomySync.setActive(true)
     bootstrapPhase = await AppLaunch.bootstrap(
-      container: container, syncEngine: syncEngine, classificationEngine: classificationEngine)
+      container: container, syncEngine: syncEngine, classificationEngine: classificationEngine,
+      taxonomySync: taxonomySync)
   }
 }
 
 // MARK: - App delegate
 
 /// The app's `NSApplicationDelegate`. At activation it starts the read-state
-/// routine and lets the classification engine end a loop wait. At quit it
+/// routine, lets the classification engine end a loop wait, and reads the
+/// taxonomy of iCloud again. At quit it
 /// records the reads that no window wrote to the store yet. It adds no UI and
 /// never calls `exit()`.
 final class FeederAppDelegate: NSObject, NSApplicationDelegate {
   /// `FeederApp` owns the engines and sets these references in its bootstrap.
   weak var syncEngine: SyncEngine?
   weak var classificationEngine: ClassificationEngine?
+  weak var taxonomySync: TaxonomySync?
 
   // MARK: - Launch
 
@@ -201,6 +209,7 @@ final class FeederAppDelegate: NSObject, NSApplicationDelegate {
   func applicationDidBecomeActive(_ notification: Notification) {
     syncEngine?.refreshReadState()
     classificationEngine?.applicationDidBecomeActive()
+    taxonomySync?.applicationDidBecomeActive()
   }
 
   // MARK: - Quit

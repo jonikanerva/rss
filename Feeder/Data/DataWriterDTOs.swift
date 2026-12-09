@@ -222,3 +222,30 @@ nonisolated struct UnreadCountsSnapshot: Sendable, Equatable {
     totalUnread: 0
   )
 }
+
+// MARK: - Taxonomy sync
+
+/// The taxonomy of the store. `isEditWriteInFlight` is true while the write
+/// of a committed edit to iCloud has not ended.
+nonisolated struct TaxonomySnapshot: Sendable, Equatable {
+  let value: TaxonomyValue
+  let isEditWriteInFlight: Bool
+}
+
+/// Outcome of `DataWriter.applyTaxonomy(_:replacing:)`.
+nonisolated enum TaxonomyApplyOutcome: Sendable, Equatable {
+  /// The store already holds the value. Nothing changed.
+  case unchanged
+  /// The store no longer holds the baseline: an edit committed after the
+  /// caller read it. Nothing changed.
+  case localChanged
+  /// `categoriesChanged` is false when only folders changed.
+  case applied(categoriesChanged: Bool)
+}
+
+/// Why `DataWriter` refused a user edit of the taxonomy.
+nonisolated enum TaxonomyEditError: Error, Sendable, Equatable {
+  /// The destination folder is not in the store, for example after a received
+  /// taxonomy removed it while an editor was open.
+  case folderMissing
+}

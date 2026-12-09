@@ -76,9 +76,11 @@ enum AppLaunch {
   /// actor, then inject the writer into `SyncEngine`. Schema migration runs
   /// inside the container open; bootstrap only seeds taxonomy on a freshly
   /// created store. Without a classification engine, an account switch pauses
-  /// no classification.
+  /// no classification. A received taxonomy restarts classification only for
+  /// a signed-in account, as `STACK.md § 9` requires on the iPhone.
   static func bootstrap(
-    container: ModelContainer, syncEngine: SyncEngine, classificationEngine: ClassificationEngine?
+    container: ModelContainer, syncEngine: SyncEngine, classificationEngine: ClassificationEngine?,
+    taxonomySync: TaxonomySync? = nil
   ) async -> BootstrapPhase {
     let writer = await DataWriter.makeDetached(modelContainer: container)
     do {
@@ -98,6 +100,12 @@ enum AppLaunch {
           pause: { await classificationEngine.pauseForAccountSwitch() },
           resume: { classificationEngine.resumeAfterAccountSwitch(writer: $0) })
       }
+      await taxonomySync?.attach(
+        writer: writer,
+        restartClassification: { writer in
+          guard syncEngine.account.isSignedIn else { return }
+          classificationEngine?.configurationChanged(writer: writer)
+        })
       // Keep this after `attachWriter` and before `.ready`, so that the first
       // list render and the first sidebar counts show the queued reads as read.
       await syncEngine.applyQueuedReads()

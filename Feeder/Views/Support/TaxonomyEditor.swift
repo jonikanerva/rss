@@ -12,7 +12,7 @@ struct TaxonomyEditor {
 
   /// True when `name` holds a character other than a space or a tab.
   nonisolated static func isValidName(_ name: String) -> Bool {
-    !trimmed(name).isEmpty
+    isValidTaxonomyName(name)
   }
 
   /// The sort order of a category that joins `folderLabel` (`nil` is the
@@ -76,22 +76,40 @@ struct TaxonomyEditor {
     )
   }
 
-  /// Two writes when the folder changes. When the folder move fails after the
-  /// field update, the fields stay saved; a retry repeats both writes, and the
-  /// field update is idempotent.
+  /// The fields of a category form: as the form loaded them, or as the user
+  /// left them.
+  struct CategoryFields: Equatable {
+    let name: String
+    let description: String
+    let folderLabel: String?
+  }
+
+  /// Writes only the parts that differ from `loaded`, so an untouched field
+  /// never writes back a value that the taxonomy sync changed while the form
+  /// was open. An untouched form writes nothing. When the folder move fails
+  /// after the field update, the fields stay saved; a retry repeats both
+  /// writes, and the field update is idempotent.
   func updateCategory(
-    label: String, name: String, description: String, currentFolderLabel: String?, folderLabel: String?,
-    sortOrder: Int, restarting classification: ClassificationEngine, onSuccess: @escaping () -> Void
+    label: String, fields: CategoryFields, loaded: CategoryFields, sortOrder: Int,
+    restarting classification: ClassificationEngine, onSuccess: @escaping () -> Void
   ) {
+    let displayName = Self.trimmed(fields.name)
+    let description = Self.trimmed(fields.description)
+    let changesFields = displayName != Self.trimmed(loaded.name) || description != Self.trimmed(loaded.description)
+    let movesFolder = fields.folderLabel != loaded.folderLabel
+    guard changesFields || movesFolder else {
+      onSuccess()
+      return
+    }
     let onCommit = definitionsChanged(classification, then: onSuccess)
-    let displayName = Self.trimmed(name)
-    let description = Self.trimmed(description)
-    let movesFolder = currentFolderLabel != folderLabel
+    let folderLabel = fields.folderLabel
     let writer = writer
     operation.submit(
       failure: .save("category"),
       work: {
-        try await writer.updateCategoryFields(label: label, displayName: displayName, description: description)
+        if changesFields {
+          try await writer.updateCategoryFields(label: label, displayName: displayName, description: description)
+        }
         if movesFolder {
           try await writer.moveCategoryToFolder(label: label, folderLabel: folderLabel, sortOrder: sortOrder)
         }
@@ -179,8 +197,14 @@ struct TaxonomyEditor {
     )
   }
 
-  func renameFolder(label: String, name: String, onSuccess: @escaping () -> Void) {
+  /// A name equal to `loadedName`, the name that the form loaded, writes
+  /// nothing.
+  func renameFolder(label: String, name: String, loadedName: String, onSuccess: @escaping () -> Void) {
     let displayName = Self.trimmed(name)
+    guard displayName != Self.trimmed(loadedName) else {
+      onSuccess()
+      return
+    }
     let writer = writer
     operation.submit(
       failure: .save("folder"),
