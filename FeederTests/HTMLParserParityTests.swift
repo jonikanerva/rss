@@ -18,7 +18,7 @@ nonisolated struct KnownParityDivergence: Sendable {
 }
 
 /// Compares the libxml2 front end with the macOS output for every golden
-/// fixture. Runs on the main thread, as the deepest fixture needs a large stack.
+/// fixture.
 /// The macOS output here comes from the tidy of the running macOS, and the
 /// libxml2 output from its libxml2, so a macOS update can fail this suite and
 /// the per-tag suite without a code change.
@@ -31,14 +31,6 @@ struct HTMLParserParityTests {
     "pre with tabs": KnownParityDivergence(
       libXMLBlocks: [.codeBlock(code: "\tfunc main() {\n\t\treturn\n\t}\nab\tc\n")],
       keepsWords: true
-    ),
-    "nesting past the libxml2 depth limit": KnownParityDivergence(
-      libXMLBlocks: [.paragraph(text: "Before Deep paragraph After")],
-      keepsWords: true
-    ),
-    "nesting past the walker depth limit": KnownParityDivergence(
-      libXMLBlocks: [.paragraph(text: "Before café Deep link After")],
-      keepsWords: false
     ),
     "newline at the start of an inline element": KnownParityDivergence(
       libXMLBlocks: [.paragraph(text: "alpha **beta** gamma")],

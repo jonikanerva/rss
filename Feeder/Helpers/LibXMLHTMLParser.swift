@@ -26,13 +26,14 @@ nonisolated func parseHTMLTreeWithLibXML(_ html: String) -> HTMLElement? {
     releaseLevelByLevel(consume tree)
     return nil
   }
-  guard treeDepth <= LibXML.maximumDepth else {
+  guard treeDepth <= maximumBlockWalkerDepth else {
     let flatBody = plainTextBody(of: tree)
     releaseLevelByLevel(consume tree)
     return flatBody
   }
+  // The normalisation can add list levels, so check the depth again.
   let normalized = normalizedElement(tree)
-  guard elementDepth(of: normalized) <= LibXML.maximumDepth else {
+  guard elementDepth(of: normalized) <= maximumBlockWalkerDepth else {
     let flatBody = plainTextBody(of: tree)
     releaseLevelByLevel(consume tree)
     releaseLevelByLevel(consume normalized)
@@ -52,12 +53,6 @@ nonisolated private enum LibXML {
     HTML_PARSE_RECOVER.rawValue | HTML_PARSE_NOERROR.rawValue | HTML_PARSE_NOWARNING.rawValue
       | HTML_PARSE_NONET.rawValue
   )
-
-  /// The deepest element level below the body that the block walker gets,
-  /// before and after the normalisation adds list levels. Keep it below the
-  /// depth at which the recursive walker overflows a 512 KB thread stack in
-  /// a Debug build.
-  static let maximumDepth = 127
 
   /// libxml2 drops all input after 256 levels below the document root, which
   /// is this level below the body. A tree that reaches it can be incomplete.
@@ -154,19 +149,6 @@ nonisolated private func makeHTMLElement(_ root: xmlNodePtr) -> HTMLElement {
       break
     }
   }
-}
-
-/// The deepest element level below `root`. Iterative.
-nonisolated private func elementDepth(of root: HTMLElement) -> Int {
-  var deepest = 0
-  var pending: [(HTMLElement, Int)] = [(root, 0)]
-  while let (element, level) = pending.popLast() {
-    deepest = max(deepest, level)
-    for case .element(let child) in element.children {
-      pending.append((child, level + 1))
-    }
-  }
-  return deepest
 }
 
 nonisolated private struct LibXMLElementBuilder {

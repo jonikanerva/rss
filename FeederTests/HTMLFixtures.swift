@@ -18,16 +18,15 @@ nonisolated enum HTMLFixtures {
   static let nestedDivs =
     String(repeating: "<div>", count: 40) + "<p>Deep paragraph</p>" + String(repeating: "</div>", count: 40)
 
-  /// Deeper than the libxml2 front end gives to the block walker, but within
-  /// the depth that libxml2 parses.
+  /// Deeper than each front end gives to the block walker, but within the
+  /// depth that libxml2 parses.
   static let walkerDeepDivs =
     "<p>Before caf&eacute;</p>" + String(repeating: "<div>", count: 150)
     + "<p>Deep <a href=\"https://example.com/deep\">link</a></p><script>var hidden = 1;</script>"
     + String(repeating: "</div>", count: 150) + "<p>After</p>"
 
-  /// Deeper than libxml2 parses. The walker recurses once for each level, so
-  /// test this input only on a thread with a large stack, such as the main
-  /// thread.
+  /// Deeper than libxml2 parses, and deeper than the macOS front end gives to
+  /// `XMLDocument`.
   static let deepDivs =
     "<p>Before</p>" + String(repeating: "<div>", count: 300) + "<p>Deep paragraph</p>"
     + String(repeating: "</div>", count: 300) + "<p>After</p>"
@@ -630,18 +629,14 @@ nonisolated enum HTMLFixtures {
       name: "nesting past the libxml2 depth limit",
       html: deepDivs,
       expected: [
-        .paragraph(text: "Before"),
-        .paragraph(text: "Deep paragraph"),
-        .paragraph(text: "After"),
+        .paragraph(text: "Before Deep paragraph After")
       ]
     ),
     HTMLFixture(
       name: "nesting past the walker depth limit",
       html: walkerDeepDivs,
       expected: [
-        .paragraph(text: "Before café"),
-        .paragraph(text: "Deep [link](https://example.com/deep)"),
-        .paragraph(text: "After"),
+        .paragraph(text: "Before café Deep link After")
       ]
     ),
     HTMLFixture(

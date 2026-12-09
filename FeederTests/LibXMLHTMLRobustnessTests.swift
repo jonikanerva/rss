@@ -3,8 +3,9 @@ import Testing
 
 @testable import Feeder
 
-/// Runs the libxml2 front end on hostile input, on a thread with the 512 KB
-/// stack of a dispatch worker thread, where `DataWriter` parses. A stack
+/// Runs the libxml2 front end, and the stored parser of each platform, on
+/// hostile input, on a thread with the 512 KB stack of a dispatch worker
+/// thread, where `DataWriter` parses. A stack
 /// overflow stops the whole test host; it does not fail one test.
 @MainActor
 @Suite("libxml2 HTML robustness")
@@ -76,6 +77,27 @@ struct LibXMLHTMLRobustnessTests {
     #expect(blocks == [.paragraph(text: "Café boldly Deep After")])
   }
 
+  /// The stored parser of each platform. Tidy on macOS opens each open inline
+  /// element again inside each new block, so `<font><iframe>` nests faster
+  /// than the source.
+  @Test(arguments: ["<div>", "<span>", "<blockquote><li>", "<td><li>", "<font><iframe>x"], [5_000, 100_000])
+  func deepNestingGivesOneParagraphWithTheText(unit: String, count: Int) async throws {
+    let html = "<p>Before</p>" + String(repeating: unit, count: count) + "<p>Deep</p>"
+    let blocks = try #require(await Self.onSmallStack { parseHTMLToBlocks(html) })
+    let words = Set(blocks.classificationText.split(separator: " "))
+    #expect(blocks.count == 1)
+    #expect(words.isSuperset(of: ["Before", "Deep"]))
+  }
+
+  /// The stored parser of each platform, on random tag sequences that nest to
+  /// several depths.
+  @Test
+  func randomDeepNestingParsesOnASmallStack() async throws {
+    let inputs = Self.randomNestingInputs(count: 200, seed: 355)
+    let results = try #require(await Self.onSmallStack { inputs.map(parseHTMLToBlocks) })
+    #expect(results.count == inputs.count)
+  }
+
   @Test
   func randomMalformedInputGivesTheSameBlocksEachTime() async throws {
     let inputs = Self.randomMalformedInputs(count: 500, seed: 351)
@@ -87,12 +109,12 @@ struct LibXMLHTMLRobustnessTests {
 
   // MARK: - Helpers
 
-  private static func nested(_ tag: String, _ depth: Int, around content: String) -> String {
+  static func nested(_ tag: String, _ depth: Int, around content: String) -> String {
     String(repeating: "<\(tag)>", count: depth) + content + String(repeating: "</\(tag)>", count: depth)
   }
 
   /// Run `work` on a new thread with a 512 KB stack, and return its result.
-  nonisolated private static func onSmallStack<Result: Sendable>(
+  nonisolated static func onSmallStack<Result: Sendable>(
     _ work: @escaping @Sendable () -> Result
   ) async -> Result? {
     let (results, continuation) = AsyncStream.makeStream(of: Result.self)
@@ -106,6 +128,27 @@ struct LibXMLHTMLRobustnessTests {
       return result
     }
     return nil
+  }
+
+  /// Short runs of start and end tags, each repeated to one of several
+  /// depths, so a failure reproduces from the seed.
+  private static func randomNestingInputs(count: Int, seed: UInt64) -> [String] {
+    let tags = [
+      "a", "b", "big", "blockquote", "button", "center", "code", "dd", "dir", "div", "dl", "dt", "em", "fieldset",
+      "font", "form", "h2", "i", "iframe", "label", "li", "map", "menu", "nobr", "object", "ol", "p", "pre", "q",
+      "section", "select", "small", "span", "strong", "table", "td", "th", "tr", "tt", "u", "ul",
+    ]
+    let repeats = [60, 130, 254, 2_000]
+    var generator = SplitMix64(state: seed)
+    return (0..<count).map { index in
+      let length = Int.random(in: 1...6, using: &generator)
+      let unit =
+        (0..<length).map { _ in
+          let tag = tags[Int.random(in: 0..<tags.count, using: &generator)]
+          return Int.random(in: 0..<4, using: &generator) == 0 ? "</\(tag)>" : "<\(tag)>"
+        }.joined() + "x"
+      return "<p>Before</p>" + String(repeating: unit, count: repeats[index % repeats.count]) + "<p>Deep</p>"
+    }
   }
 
   /// Fragments of broken markup, joined in a fixed pseudo-random order, so a

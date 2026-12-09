@@ -43,6 +43,25 @@ nonisolated func parseHTMLToBlocks(_ html: String) -> [ArticleBlock] {
   #endif
 }
 
+/// The deepest element level below the body that the block walker gets. Each
+/// front end gives a deeper body as one text node (`plainTextBody`). Keep it
+/// below the depth at which the recursive walker overflows a 512 KB thread
+/// stack in a Debug build.
+nonisolated let maximumBlockWalkerDepth = 127
+
+/// The deepest element level below `root`. Iterative.
+nonisolated func elementDepth(of root: HTMLElement) -> Int {
+  var deepest = 0
+  var pending: [(HTMLElement, Int)] = [(root, 0)]
+  while let (element, level) = pending.popLast() {
+    deepest = max(deepest, level)
+    for case .element(let child) in element.children {
+      pending.append((child, level + 1))
+    }
+  }
+  return deepest
+}
+
 /// Walk a parsed body into blocks, and free the body. `html` is the source of
 /// the fallback.
 nonisolated func makeArticleBlocks(fromBody body: consuming HTMLElement?, html: String) -> [ArticleBlock] {
