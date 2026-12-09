@@ -24,7 +24,7 @@ struct CloudSessionTests {
   /// test.
   @Test
   func responseReadsRetryAfterCaseInsensitively() throws {
-    let url = try #require(URL(string: "https://ai-gateway.vercel.sh/v1/evaluate"))
+    let url = try #require(URL(string: "https://ai-gateway.vercel.sh/v1/decisions"))
     let data = Data("body".utf8)
     let http = try #require(
       HTTPURLResponse(url: url, statusCode: 429, httpVersion: "HTTP/2", headerFields: ["retry-after": "120"]))

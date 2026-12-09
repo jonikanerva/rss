@@ -10,7 +10,22 @@ struct VercelClassificationTests {
     CategoryDefinition(label: uncategorizedLabel, description: "No matching category"),
   ]
   private let success = Data(
-    #"{"answers":{"category":{"type":"choice","choice":"tech","probabilities":{"tech":0.1,"uncategorized":0.1}}}}"#.utf8)
+    #"{"answers":[{"type":"choice","name":"category","choice":"tech","probabilities":[{"value":"tech","probability":0.1},{"value":"uncategorized","probability":0.1}]}]}"#
+      .utf8)
+
+  /// Returns the one `input_json` object of the one user message, and fails
+  /// when the input has any other part.
+  private func article(in root: [String: Any]) throws -> [String: String] {
+    let input = try #require(root["input"] as? [[String: Any]])
+    try #require(input.count == 1)
+    #expect(Set(input[0].keys) == ["role", "content"])
+    #expect(input[0]["role"] as? String == "user")
+    let content = try #require(input[0]["content"] as? [[String: Any]])
+    try #require(content.count == 1)
+    #expect(Set(content[0].keys) == ["type", "data"])
+    #expect(content[0]["type"] as? String == "input_json")
+    return try #require(content[0]["data"] as? [String: String])
+  }
 
   @Test
   func exactWireUsesOwnKeyAndOnlyAllowedData() async throws {
@@ -20,7 +35,7 @@ struct VercelClassificationTests {
       title: "Title", body: "Article text", url: "https://private.invalid/read-history", categories: categories)
     #expect(result == .choice(category: "tech"))
     let request = try #require(await recorder.requests.first)
-    #expect(request.url?.absoluteString == "https://ai-gateway.vercel.sh/v1/evaluate")
+    #expect(request.url?.absoluteString == "https://ai-gateway.vercel.sh/v1/decisions")
     #expect(request.httpMethod == "POST")
     #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer fake-vercel-key")
     #expect(request.value(forHTTPHeaderField: "Content-Type") == "application/json")
@@ -28,16 +43,21 @@ struct VercelClassificationTests {
     #expect(request.cachePolicy == .reloadIgnoringLocalCacheData)
     let data = try #require(request.httpBody)
     let root = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
-    #expect(Set(root.keys) == ["model", "state", "questions"])
+    #expect(Set(root.keys) == ["model", "input", "questions"])
     #expect(root["model"] as? String == "typesafe-ai/jev")
-    let state = try #require(root["state"] as? [String: String])
-    #expect(state == ["title": "Title", "content": "Article text"])
-    let questions = try #require(root["questions"] as? [String: [String: Any]])
-    #expect(Set(questions.keys) == ["category"])
-    #expect(questions["category"]?["type"] as? String == "choice")
-    let criteria = try #require(questions["category"]?["criteria"] as? [String: String])
-    #expect(criteria.count == 2)
-    #expect(criteria["tech"] == "Technology news")
+    #expect(try article(in: root) == ["title": "Title", "content": "Article text"])
+    let questions = try #require(root["questions"] as? [[String: Any]])
+    try #require(questions.count == 1)
+    #expect(Set(questions[0].keys) == ["type", "name", "instructions", "choices"])
+    #expect(questions[0]["type"] as? String == "choice")
+    #expect(questions[0]["name"] as? String == "category")
+    #expect((questions[0]["instructions"] as? String)?.isEmpty == false)
+    let choices = try #require(questions[0]["choices"] as? [[String: String]])
+    #expect(
+      choices == [
+        ["value": "tech", "description": "Technology news"],
+        ["value": uncategorizedLabel, "description": "No matching category"],
+      ])
     let text = String(decoding: data, as: UTF8.self)
     #expect(!text.contains("Keywords"))
     #expect(!text.contains("Swift"))
@@ -47,22 +67,20 @@ struct VercelClassificationTests {
     #expect(!text.contains("fake-vercel-key"))
   }
 
-  @Test
-  func microsoftDecisionPickSendsItsModelIDAndTheSameAllowedData() async throws {
+  @Test(arguments: VercelDecisionModel.allCases)
+  func everyModelPickSendsItsModelIDAndTheSameAllowedData(model: VercelDecisionModel) async throws {
     let recorder = ClassificationTransportRecorder(data: success)
-    let provider = VercelClassificationProvider(
-      apiKey: "fake-vercel-key", model: .microsoftDecision, send: { try await recorder.send($0) })
+    let provider = VercelClassificationProvider(apiKey: "fake-vercel-key", model: model, send: { try await recorder.send($0) })
     let result = try await provider.classify(
       title: "Title", body: "Article text", url: "https://private.invalid/read-history", categories: categories)
     #expect(result == .choice(category: "tech"))
     let request = try #require(await recorder.requests.first)
-    #expect(request.url?.absoluteString == "https://ai-gateway.vercel.sh/v1/evaluate")
+    #expect(request.url?.absoluteString == "https://ai-gateway.vercel.sh/v1/decisions")
     let data = try #require(request.httpBody)
     let root = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
-    #expect(Set(root.keys) == ["model", "state", "questions"])
-    #expect(root["model"] as? String == "microsoft/decision-1.1")
-    let state = try #require(root["state"] as? [String: String])
-    #expect(state == ["title": "Title", "content": "Article text"])
+    #expect(Set(root.keys) == ["model", "input", "questions"])
+    #expect(root["model"] as? String == model.rawValue)
+    #expect(try article(in: root) == ["title": "Title", "content": "Article text"])
     let text = String(decoding: data, as: UTF8.self)
     #expect(!text.contains("private-folder"))
     #expect(!text.contains("private.invalid"))
@@ -70,12 +88,26 @@ struct VercelClassificationTests {
   }
 
   @Test
+  func choicesKeepTheCategoryOrderAndAddTheFallbackLast() throws {
+    let b = CategoryDefinition(label: "b", description: "B")
+    let a = CategoryDefinition(label: "a", description: "A")
+    #expect(
+      try VercelClassificationProvider.makeChoices([b, a]).map(\.value) == ["b", "a", uncategorizedLabel])
+    #expect(
+      try VercelClassificationProvider.makeChoices([b, categories[1], a])
+        == [
+          .init(value: "b", description: "B"), .init(value: uncategorizedLabel, description: "No matching category"),
+          .init(value: "a", description: "A"),
+        ])
+  }
+
+  @Test
   func choiceLimitIncludesOneFallback() throws {
     let definitions = (0..<254).map { CategoryDefinition(label: "c\($0)", description: "Category \($0)") }
-    #expect(try VercelClassificationProvider.makeCriteria(definitions).count == 255)
-    #expect(try VercelClassificationProvider.makeCriteria(definitions + [categories[1]]).count == 255)
+    #expect(try VercelClassificationProvider.makeChoices(definitions).count == 255)
+    #expect(try VercelClassificationProvider.makeChoices(definitions + [categories[1]]).count == 255)
     #expect(throws: VercelClassificationError.self) {
-      try VercelClassificationProvider.makeCriteria(definitions + [CategoryDefinition(label: "extra", description: "Extra")])
+      try VercelClassificationProvider.makeChoices(definitions + [CategoryDefinition(label: "extra", description: "Extra")])
     }
   }
 
@@ -84,7 +116,7 @@ struct VercelClassificationTests {
     for definitions in [
       [categories[0], categories[0]], [CategoryDefinition(label: " \n", description: "Empty")], [categories[1], categories[1]],
     ] {
-      #expect(throws: VercelClassificationError.self) { try VercelClassificationProvider.makeCriteria(definitions) }
+      #expect(throws: VercelClassificationError.self) { try VercelClassificationProvider.makeChoices(definitions) }
     }
   }
 
@@ -96,9 +128,9 @@ struct VercelClassificationTests {
     #expect(data.count <= VercelClassificationProvider.maximumRequestBytes)
     #expect(data.count > 23_900)
     let root = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
-    let state = try #require(root["state"] as? [String: String])
-    #expect(state["title"]?.count == 512)
-    #expect(body.hasPrefix(try #require(state["content"])))
+    let fitted = try article(in: root)
+    #expect(fitted["title"]?.count == 512)
+    #expect(body.hasPrefix(try #require(fitted["content"])))
     #expect(!String(decoding: data, as: UTF8.self).contains("�"))
   }
 
@@ -114,24 +146,66 @@ struct VercelClassificationTests {
   func lowProbabilityAndTiedChoiceRemainValid() throws {
     #expect(try VercelClassificationProvider.decode(success, categories: categories) == .choice(category: "tech"))
     let fallback = Data(
-      #"{"answers":{"category":{"type":"choice","choice":"uncategorized","probabilities":{"tech":0.9,"uncategorized":0.1}}}}"#.utf8)
+      #"{"answers":[{"type":"choice","name":"category","choice":"uncategorized","probabilities":[{"value":"tech","probability":0.9},{"value":"uncategorized","probability":0.1}]}]}"#
+        .utf8)
     #expect(try VercelClassificationProvider.decode(fallback, categories: categories) == .choice(category: uncategorizedLabel))
   }
 
+  /// The gateway sends `confidence` and `probabilities` only when the model
+  /// returns them.
   @Test(arguments: [
-    #"{"answers":{"other":{"type":"choice","choice":"tech","probabilities":{"tech":1}}}}"#,
-    #"{"answers":{"category":{"type":"boolean","choice":"tech","probabilities":{"tech":1}}}}"#,
-    #"{"answers":{"category":{"type":"choice","choice":"unknown","probabilities":{"tech":1}}}}"#,
-    #"{"answers":{"category":{"type":"choice","choice":"tech","probabilities":{"unknown":1}}}}"#,
-    #"{"answers":{"category":{"type":"choice","choice":"tech","probabilities":{"tech":-0.1}}}}"#,
-    #"{"answers":{"category":{"type":"choice","choice":"tech","probabilities":{"tech":1.1}}}}"#,
-    #"{"answers":{"category":{"type":"choice","choice":"tech","probabilities":{}}}}"#,
-    #"{"answers":{"category":{"type":"choice","choice":"tech","probabilities":{"tech":1e999}}}}"#,
+    #"{"answers":[{"type":"choice","name":"category","choice":"tech","confidence":0.9}]}"#,
+    #"{"answers":[{"type":"choice","name":"category","choice":"tech"}]}"#,
+    #"{"answers":[{"type":"choice","name":"category","choice":"tech","probabilities":null}]}"#,
+  ])
+  func choiceWithoutProbabilitiesDecodes(_ json: String) throws {
+    #expect(try VercelClassificationProvider.decode(Data(json.utf8), categories: categories) == .choice(category: "tech"))
+  }
+
+  /// The response that the gateway returned for a synthetic article, the same
+  /// shape for the three decision models.
+  @Test
+  func observedLiveResponseDecodes() throws {
+    let live = Data(
+      #"{"answers":[{"type":"choice","name":"category","choice":"photography","confidence":0.978,"probabilities":[{"value":"photography","probability":0.985},{"value":"gaming","probability":0.0004},{"value":"uncategorized","probability":0.014}]}],"model":"microsoft/decision-1.1","provider_metadata":{"gateway":{"routing":{"originalModelId":"microsoft/decision-1.1","canonicalSlug":"microsoft/decision-1.1","finalProvider":"azure"}}},"usage":{"input_tokens":107,"output_tokens":1,"total_tokens":108}}"#
+        .utf8)
+    let liveCategories = [
+      CategoryDefinition(label: "photography", description: "Cameras and photos"),
+      CategoryDefinition(label: "gaming", description: "Video games"),
+    ]
+    #expect(try VercelClassificationProvider.decode(live, categories: liveCategories) == .choice(category: "photography"))
+  }
+
+  @Test(arguments: [
+    #"{"answers":[{"type":"choice","name":"other","choice":"tech","probabilities":[{"value":"tech","probability":1}]}]}"#,
+    #"{"answers":[{"type":"choice","name":null,"choice":"tech","probabilities":[{"value":"tech","probability":1}]}]}"#,
+    #"{"answers":[{"type":"predicate","name":"category","choice":"tech","probabilities":[{"value":"tech","probability":1}]}]}"#,
+    #"{"answers":[{"type":"refusal","name":"category"}]}"#,
+    #"{"answers":[{"type":"choice","name":"category","choice":"unknown","probabilities":[{"value":"tech","probability":1}]}]}"#,
+    #"{"answers":[{"type":"choice","name":"category","choice":"tech","probabilities":[{"value":"unknown","probability":1}]}]}"#,
+    #"{"answers":[{"type":"choice","name":"category","choice":"tech","probabilities":[{"value":"tech","probability":1},{"value":"unknown","probability":0}]}]}"#,
+    #"{"answers":[{"type":"choice","name":"category","choice":"tech","probabilities":[{"value":"uncategorized","probability":1}]}]}"#,
+    #"{"answers":[{"type":"choice","name":"category","choice":"tech","probabilities":[{"value":"tech","probability":-0.1}]}]}"#,
+    #"{"answers":[{"type":"choice","name":"category","choice":"tech","probabilities":[{"value":"tech","probability":1.1}]}]}"#,
+    #"{"answers":[{"type":"choice","name":"category","choice":"tech","probabilities":[{"value":"tech","probability":1e999}]}]}"#,
+    #"{"answers":[{"type":"choice","name":"category","choice":"tech","probabilities":[]}]}"#,
+    #"{"answers":[{"type":"choice","name":"category","choice":true,"probabilities":[{"value":true,"probability":1}]}]}"#,
+    #"{"answers":{"category":{"type":"choice","choice":"tech","probabilities":{"tech":1}}}}"#,
+    #"{"answers":[]}"#,
+    #"{"answers":[{"type":"choice","name":"category","choice":"tech"},{"type":"choice","name":"category","choice":"uncategorized"}]}"#,
+    #"{"answers":[{"type":"choice","name":"category","choice":"uncategorized"},{"type":"choice","name":"category","choice":"tech"}]}"#,
+    #"{"answers":[{"type":"choice","name":"category","choice":"tech","probabilities":[{"value":"tech","probability":0.9}]},{"type":"choice","name":"category","choice":"uncategorized","probabilities":[{"value":"uncategorized","probability":0.9}]}]}"#,
+    #"{"answers":[{"type":"choice","name":"category","choice":"uncategorized","probabilities":[{"value":"uncategorized","probability":0.9}]},{"type":"choice","name":"category","choice":"tech","probabilities":[{"value":"tech","probability":0.9}]}]}"#,
+    #"{"answers":[{"type":"choice","name":"category","choice":"tech"},{"type":"choice","name":"category","choice":"tech"}]}"#,
     #"{}"#,
   ])
   func malformedAnswersStopClassification(_ json: String) {
-    #expect(throws: VercelClassificationError.self) {
+    let error = #expect(throws: VercelClassificationError.self) {
       try VercelClassificationProvider.decode(Data(json.utf8), categories: categories)
+    }
+    guard case .invalidResponse? = error else {
+      Issue.record("Expected .invalidResponse, got \(String(describing: error))")
+      return
     }
   }
 
@@ -188,10 +262,7 @@ struct VercelClassificationTests {
     #expect(await clock.delays.isEmpty)
   }
 
-  @Test(
-    arguments: VercelErrorBodies.forbiddenBilling.map { ($0, ClassificationAbortReason.quotaExhausted) }
-      + VercelErrorBodies.modelBlocked.map { ($0, .modelRejected) }
-      + VercelErrorBodies.otherForbidden.map { ($0, .keyRejected) })
+  @Test(arguments: DecisionErrorBodies.forbiddenCases)
   func forbiddenBodyNamesItsCause(body: String, reason: ClassificationAbortReason) async {
     let recorder = ClassificationTransportRecorder(data: Data(body.utf8), status: 403, retryAfter: "120")
     let clock = ClassificationSleepRecorder(immediateDelays: .max)
@@ -215,6 +286,21 @@ struct VercelClassificationTests {
         statusCode: status, retryAfter: nil, body: Data(body.utf8), now: Date(timeIntervalSince1970: 0))
       #expect(error.batchAbort == VercelClassificationError.http(status, retryAfter: nil).batchAbort)
     }
+  }
+
+  @Test
+  func observedRejectedKeyIsAKeyProblem() async {
+    let recorder = ClassificationTransportRecorder(data: Data(DecisionErrorBodies.authenticationFailed.utf8), status: 401)
+    let clock = ClassificationSleepRecorder(immediateDelays: .max)
+    let provider = VercelClassificationProvider(
+      apiKey: "fake", send: { try await recorder.send($0) }, sleep: { try await clock.sleep($0) })
+    let error = await #expect(throws: VercelClassificationError.self) {
+      try await provider.classify(title: "Title", body: "Body", url: "", categories: categories)
+    }
+    #expect(error?.batchAbort == .keyRejected)
+    #expect(error?.retryDisposition == .blocked)
+    #expect(await recorder.requests.count == 1)
+    #expect(await clock.delays.isEmpty)
   }
 
   @Test
@@ -292,6 +378,36 @@ struct VercelClassificationTests {
     let plain = ClassificationInput(entryID: 1, title: "Unrelated", body: "Unrelated", url: "")
     let generative = try resolveClassification(.generative(category: "tech", confidence: 0.1), input: plain, categories: categories)
     #expect(generative.categoryLabel == uncategorizedLabel)
+  }
+}
+
+/// Error bodies in the documented `/v1/decisions` formats: an `error` object
+/// with `code`, and a `param` that is a string, null, or an object.
+private enum DecisionErrorBodies {
+  static let authenticationFailed =
+    #"{"error":{"message":"Authentication failed","type":"authentication_error","param":null,"code":"authentication_error"}}"#
+  static let forbiddenBilling = [
+    #"{"error":{"message":"A valid payment method is required to use free credits.","type":"customer_verification_required","param":"model","code":"customer_verification_required"}}"#,
+    #"{"error":{"message":"This model is not in the Free Tier.","type":"forbidden","param":{"modelId":"typesafe-ai/jev"},"code":"forbidden"}}"#,
+  ]
+  static let modelBlocked = [
+    #"{"error":{"message":"Request denied by a routing rule.","type":"forbidden","param":{"ruleId":"rule_123","modelId":"typesafe-ai/jev"},"code":"forbidden"}}"#,
+    #"{"error":{"message":"No providers available.","type":"no_providers_available","param":"model","code":"no_providers_available"}}"#,
+  ]
+  static let otherForbidden = [
+    authenticationFailed,
+    #"{"error":{"message":"Forbidden","type":"forbidden","param":"model","code":"forbidden"}}"#,
+    #"{"error":{"message":"Forbidden","type":"forbidden","param":{"modelId":"typesafe-ai/jev"},"code":"forbidden"}}"#,
+  ]
+  /// Each HTTP 403 body of both formats with the abort reason that it maps to.
+  static var forbiddenCases: [(String, ClassificationAbortReason)] {
+    let billing: [String] = VercelErrorBodies.forbiddenBilling + forbiddenBilling
+    let blocked: [String] = VercelErrorBodies.modelBlocked + modelBlocked
+    let other: [String] = VercelErrorBodies.otherForbidden + otherForbidden
+    let billingCases: [(String, ClassificationAbortReason)] = billing.map { ($0, .quotaExhausted) }
+    let blockedCases: [(String, ClassificationAbortReason)] = blocked.map { ($0, .modelRejected) }
+    let otherCases: [(String, ClassificationAbortReason)] = other.map { ($0, .keyRejected) }
+    return billingCases + blockedCases + otherCases
   }
 }
 
