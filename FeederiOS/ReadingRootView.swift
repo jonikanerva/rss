@@ -97,6 +97,7 @@ struct ReadingRootView: View {
       CategoryFolderChangeTrigger(
         categoryFolderLabels: allCategories.map(\.folderLabel), onChange: { timeline.categoryFoldersChanged() })
     )
+    .background(TaxonomyApplySignalRouter { timeline.categoryFoldersChanged() })
     .alert("Mark All as Read", isPresented: isMarkAllReadAlertPresented, presenting: markAllReadTarget) { target in
       Button("Mark All as Read") { markAllAsRead(target) }
       Button("Cancel", role: .cancel) {}

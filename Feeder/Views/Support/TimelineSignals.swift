@@ -52,6 +52,22 @@ struct TimelineClassificationSignalRouter: View {
   }
 }
 
+/// Runs `onApplied` after each apply of a taxonomy value from iCloud. One
+/// value can remove a category and add another, so the category count alone
+/// does not show the change. The rule of `TimelineSyncSignalRouter` applies.
+struct TaxonomyApplySignalRouter: View {
+  @Environment(TaxonomySync.self)
+  private var taxonomySync: TaxonomySync?
+  let onApplied: () -> Void
+
+  var body: some View {
+    Color.clear
+      .frame(width: 0, height: 0)
+      .accessibilityHidden(true)
+      .onChange(of: taxonomySync?.appliedVersion) { onApplied() }
+  }
+}
+
 /// Mounts both routers as invisible background siblings.
 struct TimelineSignalRouterModifier: ViewModifier {
   let timeline: TimelineState

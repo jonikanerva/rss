@@ -73,4 +73,17 @@ struct DataWriterOffMainExecutorTests {
     #expect(needed == ["https://icons.example/a.png"])
     #expect(try await writer.iconURLsNeedingFetch(icons).isEmpty)
   }
+
+  /// The taxonomy sync runs these after each user edit and each received value.
+  @Test
+  func taxonomySnapshotAndApplyRunOffMainWhenAwaitedFromMainActor() async throws {
+    let container = try DataWriterTestSupport.makeInMemoryContainer()
+    let writer = await DataWriter.makeDetached(
+      modelContainer: container, defaultsFlagStore: InMemoryFlagStore())
+
+    let snapshot = try await writer.taxonomySnapshot()
+    let outcome = try await writer.applyTaxonomy(snapshot.value, ifEditGeneration: snapshot.editGeneration)
+
+    #expect(outcome == .unchanged)
+  }
 }

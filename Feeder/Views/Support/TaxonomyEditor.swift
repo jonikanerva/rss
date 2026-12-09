@@ -12,7 +12,7 @@ struct TaxonomyEditor {
 
   /// True when `name` holds a character other than a space or a tab.
   nonisolated static func isValidName(_ name: String) -> Bool {
-    !trimmed(name).isEmpty
+    isValidTaxonomyName(name)
   }
 
   /// The sort order of a category that joins `folderLabel` (`nil` is the

@@ -222,3 +222,22 @@ nonisolated struct UnreadCountsSnapshot: Sendable, Equatable {
     totalUnread: 0
   )
 }
+
+// MARK: - Taxonomy sync
+
+/// The taxonomy of the store and the count of user edits that it includes.
+nonisolated struct TaxonomySnapshot: Sendable, Equatable {
+  let value: TaxonomyValue
+  let editGeneration: Int
+}
+
+/// Outcome of `DataWriter.applyTaxonomy(_:ifEditGeneration:)`.
+nonisolated enum TaxonomyApplyOutcome: Sendable, Equatable {
+  /// The store already holds the value. Nothing changed.
+  case unchanged
+  /// A user edit committed after the caller read the edit count. Nothing
+  /// changed; the caller writes the local taxonomy instead.
+  case localEditPending
+  /// `categoriesChanged` is false when only folders changed.
+  case applied(categoriesChanged: Bool)
+}

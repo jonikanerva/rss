@@ -61,6 +61,8 @@ final class ForegroundSession {
   @ObservationIgnored
   private let backgroundRefreshSchedule: BackgroundRefreshSchedule
   @ObservationIgnored
+  private let taxonomySync: TaxonomySync?
+  @ObservationIgnored
   private var scenePhase: ScenePhase?
   /// The task of pull to refresh, Try Again, or a new sign-in (`requestSync()`).
   @ObservationIgnored
@@ -79,23 +81,27 @@ final class ForegroundSession {
 
   init(
     syncEngine: SyncEngine, classificationEngine: ClassificationEngine, periodicSync: PeriodicSyncControl? = nil,
-    backgroundRefreshSchedule: BackgroundRefreshSchedule = .none
+    backgroundRefreshSchedule: BackgroundRefreshSchedule = .none, taxonomySync: TaxonomySync? = nil
   ) {
     self.syncEngine = syncEngine
     self.classificationEngine = classificationEngine
     self.periodicSync = periodicSync ?? .live(syncEngine)
     self.backgroundRefreshSchedule = backgroundRefreshSchedule
+    self.taxonomySync = taxonomySync
   }
 
   // MARK: - Scene and sign-in
 
   /// Each activation runs the read-state routine first. A periodic sync that
-  /// starts in the same step waits for the routine before its first sync.
+  /// starts in the same step waits for the routine before its first sync. The
+  /// taxonomy sync runs from each activation to the background, also with no
+  /// signed-in account, so the setup shows the taxonomy of iCloud.
   func sceneChanged(to phase: ScenePhase) {
     let previous = scenePhase
     scenePhase = phase
     switch phase {
     case .active where previous != .active:
+      taxonomySync?.setActive(true)
       startReadStateRoutine()
       applyForegroundSync()
       resumeClassification()
@@ -137,6 +143,7 @@ final class ForegroundSession {
   /// are already queued, so the next activation or background refresh pushes
   /// them.
   private func enterBackground() {
+    taxonomySync?.setActive(false)
     userSync?.cancel()
     userSync = nil
     userSyncID = nil
