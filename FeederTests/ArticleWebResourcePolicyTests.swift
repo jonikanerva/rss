@@ -58,6 +58,12 @@ private final class RecordingNavigationDelegate: NSObject, WKNavigationDelegate 
   }
 }
 
+/// Set when the injected rule list compile starts.
+@MainActor
+private final class CompileStart {
+  var hasStarted = false
+}
+
 private enum ArticleWebPolicyFixture {
   static let scheme = "feeder-fixture"
   static let blockedScheme = "feeder-blocked"
@@ -97,27 +103,62 @@ private enum ArticleWebPolicyFixture {
   static let controlImagePaths: Set<String> = ["/control.png", "/at@path.png", "/query.png"]
 }
 
+// MARK: - Test configuration
+
+/// Compiles the production rule list into a new temporary store, so no test
+/// shares a compiled rule list with the app or with another test.
+func compileCredentialRuleListInTestStore() async throws -> WKContentRuleList? {
+  let folder = URL.temporaryDirectory.appending(
+    path: "ArticleContentRuleListTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+  return try await ArticleWebConfiguration.compileCredentialRuleList(in: folder)
+}
+
+extension ArticleWebConfiguration {
+  /// A configuration with the production rules in its own rule list store.
+  static func makeForTesting() -> ArticleWebConfiguration {
+    ArticleWebConfiguration { try await compileCredentialRuleListInTestStore() }
+  }
+}
+
 // MARK: - Harness
 
-/// One web view with the production coordinator, the shared configuration or
-/// a test instance, the fixture scheme handlers, and a recording navigation
-/// delegate. With `attachesDelegate: false`, WebKit allows every navigation
-/// and the coordinator gets no decision until `attachDelegate()`.
+/// Records the image rule of `articleConfiguration` at each `loadHTMLString`
+/// call, so a test sees whether the coordinator submits a load before the
+/// preparation ends.
+@MainActor
+private final class RecordingWebView: WKWebView {
+  var articleConfiguration: ArticleWebConfiguration?
+  private(set) var submittedImageRules: [ArticleWebConfiguration.ImageRule?] = []
+
+  @discardableResult
+  override func loadHTMLString(_ string: String, baseURL: URL?) -> WKNavigation? {
+    submittedImageRules.append(articleConfiguration?.preparedImageRule)
+    return super.loadHTMLString(string, baseURL: baseURL)
+  }
+}
+
+/// One web view with the production coordinator, a test configuration, the
+/// fixture scheme handlers, and a recording navigation delegate. The web view
+/// comes from the configuration of the coordinator, as in both readers. With
+/// `attachesDelegate: false`, WebKit allows every navigation and the
+/// coordinator gets no decision until `attachDelegate()`.
 @MainActor
 private struct Harness {
-  let webView: WKWebView
+  let webView: RecordingWebView
   let handler: RecordingSchemeHandler
   let delegate: RecordingNavigationDelegate
 
   var coordinator: ArticleWebCoordinator { delegate.coordinator }
+  var configuration: ArticleWebConfiguration { coordinator.configuration }
 
-  init(attachesDelegate: Bool = true, configuration: ArticleWebConfiguration = .shared) {
-    let config = configuration.make()
+  init(attachesDelegate: Bool = true, configuration: ArticleWebConfiguration = .makeForTesting()) {
+    let coordinator = ArticleWebCoordinator(openLink: { _ in }, configuration: configuration)
+    let config = coordinator.configuration.make()
     let handler = RecordingSchemeHandler()
     config.setURLSchemeHandler(handler, forURLScheme: ArticleWebPolicyFixture.scheme)
     config.setURLSchemeHandler(handler, forURLScheme: ArticleWebPolicyFixture.blockedScheme)
-    let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 800, height: 600), configuration: config)
-    let coordinator = ArticleWebCoordinator(openLink: { _ in }, configuration: configuration)
+    let webView = RecordingWebView(frame: CGRect(x: 0, y: 0, width: 800, height: 600), configuration: config)
+    webView.articleConfiguration = configuration
     coordinator.webView = webView
     let delegate = RecordingNavigationDelegate(coordinator: coordinator)
     if attachesDelegate { webView.navigationDelegate = delegate }
@@ -166,7 +207,7 @@ private func render(_ body: String, policy: String = ArticleResourcePolicy.conte
 
 // MARK: - Web reader behaviour
 
-/// Loads controlled fixtures through the production configuration and
+/// Loads controlled fixtures through the production configuration type and
 /// coordinator, and records which requests WebKit sends.
 @MainActor
 @Suite(.serialized)
@@ -183,10 +224,11 @@ struct ArticleWebResourcePolicyTests {
 
   @Test
   func dataStoreIsInMemoryAndRefusesCookies() async {
-    let config = ArticleWebConfiguration.shared.make()
-    await ArticleWebConfiguration.shared.prepare()
-    #expect(config.websiteDataStore === ArticleWebConfiguration.dataStore)
-    #expect(config.userContentController === ArticleWebConfiguration.shared.userContentController)
+    let configuration = ArticleWebConfiguration.makeForTesting()
+    let config = configuration.make()
+    #expect(await configuration.prepare() == .credentialRuleList)
+    #expect(config.websiteDataStore === configuration.dataStore)
+    #expect(config.userContentController === configuration.userContentController)
     #expect(config.websiteDataStore.isPersistent == false)
     #expect(config.defaultWebpagePreferences.allowsContentJavaScript == false)
     #expect(await config.websiteDataStore.httpCookieStore.cookiePolicy == .disallow)
@@ -248,26 +290,30 @@ struct ArticleWebResourcePolicyTests {
   }
 
   /// A web view can exist before the rule list is in its user content
-  /// controller. The load waits for the preparation, and the rule list then
-  /// applies to the web view.
+  /// controller. The coordinator submits the load only after the preparation
+  /// ends, and the rule list then applies to the web view. The compile starts
+  /// after the load call, so a submission ahead of the preparation shows in
+  /// the web view before the gate opens.
   @Test
   func ruleListAddedAfterTheWebViewExistsBlocksCredentialImages() async throws {
     let gate = AsyncGate()
+    let compile = CompileStart()
     let configuration = ArticleWebConfiguration {
+      compile.hasStarted = true
       await gate.wait()
-      return try await ArticleWebConfiguration.compileCredentialRuleList()
+      return try await compileCredentialRuleListInTestStore()
     }
     let harness = Harness(configuration: configuration)
     let finishedBefore = harness.delegate.finishedLoads
     harness.coordinator.load(
       render(ArticleWebPolicyFixture.credentialImagesBody, policy: ArticleWebPolicyFixture.testPolicy),
       baseURL: ArticleWebPolicyFixture.baseURL)
-    await Task.yield()
+    try await waitUntil("the rule list compile starts") { await MainActor.run { compile.hasStarted } }
     #expect(configuration.preparedImageRule == nil)
-    #expect(harness.delegate.decisions.isEmpty)
+    #expect(harness.webView.submittedImageRules.isEmpty)
     gate.open()
     try await harness.waitForFinish(after: finishedBefore)
-    #expect(configuration.preparedImageRule == .credentialRuleList)
+    #expect(harness.webView.submittedImageRules == [.credentialRuleList])
     try await expectOnlyImagesWithoutCredentials(harness.handler)
   }
 
@@ -337,9 +383,8 @@ struct ArticleWebResourcePolicyTests {
 
 // MARK: - Load queue
 
-/// A test can run before any other test prepares the configuration. A load
-/// that waits for the preparation replaces the previous waiting load and would
-/// hide an overlap, so each test prepares the configuration first.
+/// A load that waits for the preparation replaces the previous waiting load
+/// and would hide an overlap, so each test prepares its configuration first.
 @MainActor
 @Suite(.serialized)
 struct ArticleWebLoadQueueTests {
@@ -355,8 +400,8 @@ struct ArticleWebLoadQueueTests {
   /// newest article, on a new web view with a cold web content process.
   @Test
   func overlappingLoadsShowTheNewestArticle() async throws {
-    await ArticleWebConfiguration.shared.prepare()
     let harness = Harness()
+    await harness.configuration.prepare()
     let urls = try ["a", "b", "c"].map(Self.url)
     for (index, url) in urls.enumerated() {
       harness.coordinator.load(render("<p>Article \(index)</p>"), baseURL: url)
@@ -376,8 +421,8 @@ struct ArticleWebLoadQueueTests {
   /// A load after a finished load gets its own decision.
   @Test
   func eachProgrammaticLoadIsAllowed() async throws {
-    await ArticleWebConfiguration.shared.prepare()
     let harness = Harness()
+    await harness.configuration.prepare()
     let urls = try ["one", "two"].map(Self.url)
     try await harness.loadAndFinish(render("<p>One</p>"), baseURL: urls[0])
     try await harness.loadAndFinish(render("<p>Two</p>"), baseURL: urls[1])
@@ -389,8 +434,8 @@ struct ArticleWebLoadQueueTests {
   /// The next article load then gets the only new decision.
   @Test
   func terminationAfterAFinishedLoadStartsNoLoad() async throws {
-    await ArticleWebConfiguration.shared.prepare()
     let harness = Harness()
+    await harness.configuration.prepare()
     let urls = try ["first", "next"].map(Self.url)
     try await harness.loadAndFinish(render("<p>First</p>"), baseURL: urls[0])
     harness.coordinator.webViewWebContentProcessDidTerminate(harness.webView)
@@ -405,8 +450,8 @@ struct ArticleWebLoadQueueTests {
   /// still waits for its decision when the second load queues.
   @Test
   func terminationBeforeTheDecisionStartsTheWaitingLoad() async throws {
-    await ArticleWebConfiguration.shared.prepare()
     let harness = Harness(attachesDelegate: false)
+    await harness.configuration.prepare()
     let urls = try ["terminated", "waiting"].map(Self.url)
     let webView = harness.webView
     harness.coordinator.load(render("<p>Terminated</p>"), baseURL: urls[0])

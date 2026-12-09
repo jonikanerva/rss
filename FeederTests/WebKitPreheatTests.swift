@@ -11,6 +11,8 @@ import WebKit
 
 @MainActor
 struct WebKitPreheatTests {
+  private let configuration = ArticleWebConfiguration.makeForTesting()
+
   /// Every test starts here. The preheat state is global, so a test resets it
   /// and requires the cold phase with no web view, as in a fresh process.
   private func reset() throws {
@@ -22,7 +24,7 @@ struct WebKitPreheatTests {
   @Test
   func warmIfNeededTransitionsToWarmAndRetainsPrimingWebView() throws {
     try reset()
-    WebKitPreheat.warmIfNeeded()
+    WebKitPreheat.warmIfNeeded(configuration: configuration)
     #expect(WebKitPreheat.phase == .warm)
     #expect(WebKitPreheat.primingWebView != nil)
   }
@@ -32,14 +34,14 @@ struct WebKitPreheatTests {
   @Test
   func warmIfNeededIsIdempotent() throws {
     try reset()
-    WebKitPreheat.warmIfNeeded()
+    WebKitPreheat.warmIfNeeded(configuration: configuration)
     guard let firstWebView = WebKitPreheat.primingWebView else {
       Issue.record("Expected priming web view to be retained after first warm")
       return
     }
     let firstIdentity = ObjectIdentifier(firstWebView)
 
-    WebKitPreheat.warmIfNeeded()
+    WebKitPreheat.warmIfNeeded(configuration: configuration)
     guard let secondWebView = WebKitPreheat.primingWebView else {
       Issue.record("Priming web view unexpectedly cleared between idempotent warms")
       return

@@ -86,14 +86,15 @@ struct ReadingStackTests {
   /// app, so the reader must turn it off (`STACK.md § 8`).
   @Test("The web reader turns off the link preview and uses the shared policy")
   func webReaderSetup() {
-    let coordinator = ArticleWebCoordinator(openLink: { _ in })
+    let configuration = ArticleWebConfiguration.makeForTesting()
+    let coordinator = ArticleWebCoordinator(openLink: { _ in }, configuration: configuration)
     let webView = ArticleWebReader.makeWebView(coordinator: coordinator)
 
     #expect(webView.allowsLinkPreview == false)
     #expect(webView.navigationDelegate === coordinator)
     #expect(coordinator.webView === webView)
-    #expect(webView.configuration.websiteDataStore === ArticleWebConfiguration.dataStore)
-    #expect(webView.configuration.userContentController === ArticleWebConfiguration.shared.userContentController)
+    #expect(webView.configuration.websiteDataStore === configuration.dataStore)
+    #expect(webView.configuration.userContentController === configuration.userContentController)
     #expect(webView.configuration.defaultWebpagePreferences.allowsContentJavaScript == false)
   }
 
@@ -101,8 +102,9 @@ struct ReadingStackTests {
   /// so a missing call keeps the article hidden.
   @Test("The web reader reports that its article committed")
   func webReaderReportsTheCommit() async throws {
-    await ArticleWebConfiguration.shared.prepare()
-    let coordinator = ArticleWebCoordinator(openLink: { _ in })
+    let configuration = ArticleWebConfiguration.makeForTesting()
+    await configuration.prepare()
+    let coordinator = ArticleWebCoordinator(openLink: { _ in }, configuration: configuration)
     let webView = ArticleWebReader.makeWebView(coordinator: coordinator)
     let commits = LoadEndCount()
     coordinator.onLoadEnded = { commits.value += 1 }
@@ -117,7 +119,7 @@ struct ReadingStackTests {
   /// header and its spinner on screen.
   @Test("The web reader reports the end of a load whose web content process ended")
   func webReaderReportsATerminatedLoad() {
-    let coordinator = ArticleWebCoordinator(openLink: { _ in })
+    let coordinator = ArticleWebCoordinator(openLink: { _ in }, configuration: .makeForTesting())
     let webView = ArticleWebReader.makeWebView(coordinator: coordinator)
     let ends = LoadEndCount()
     coordinator.onLoadEnded = { ends.value += 1 }

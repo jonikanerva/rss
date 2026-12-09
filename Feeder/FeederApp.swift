@@ -27,6 +27,9 @@ struct FeederApp: App {
   /// selection, focus, and scroll anchor survive it.
   @State
   private var fontSettings = AppFontSettings()
+  /// The one web view configuration of the article readers and the preheat.
+  @State
+  private var articleWebConfiguration = ArticleWebConfiguration()
   /// Declare no second adaptor: SwiftUI allows one per app, so every app
   /// delegate hook belongs in `FeederAppDelegate`.
   @NSApplicationDelegateAdaptor(FeederAppDelegate.self)
@@ -89,6 +92,7 @@ struct FeederApp: App {
       .environment(classificationEngine)
       .environment(taxonomySync)
       .environment(fontSettings)
+      .environment(articleWebConfiguration)
       .defaultAppStorage(AppDefaults.current)
   }
 

@@ -305,12 +305,14 @@ struct ArticleWebReader: UIViewRepresentable {
   let baseURL: String
   let renderedHTML: String
   var onLoadEnded: (() -> Void)?
+  @Environment(ArticleWebConfiguration.self)
+  private var webConfiguration
 
   /// The link preview stays off: a long press would show the link
   /// destination, and `STACK.md § 8 → Article resources` opens a link only in
   /// the default browser.
   static func makeWebView(coordinator: ArticleWebCoordinator) -> WKWebView {
-    let webView = WKWebView(frame: .zero, configuration: ArticleWebConfiguration.shared.make())
+    let webView = WKWebView(frame: .zero, configuration: coordinator.configuration.make())
     webView.allowsLinkPreview = false
     webView.navigationDelegate = coordinator
     coordinator.webView = webView
@@ -318,7 +320,7 @@ struct ArticleWebReader: UIViewRepresentable {
   }
 
   func makeCoordinator() -> ArticleWebCoordinator {
-    ArticleWebCoordinator(openLink: { UIApplication.shared.open($0) })
+    ArticleWebCoordinator(openLink: { UIApplication.shared.open($0) }, configuration: webConfiguration)
   }
 
   func makeUIView(context: Context) -> WKWebView {
@@ -423,6 +425,7 @@ private func readerPreview(
       row: row, isRead: isRead, onToggleRead: {}, read: { _ in try await read(article) }, mode: mode,
       rendersWebArticle: rendersWebArticle)
   }
+  .environment(ArticleWebConfiguration())
 }
 
 /// Inline HTML only: a preview must not load a remote resource.

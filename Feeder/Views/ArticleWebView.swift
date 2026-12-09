@@ -85,13 +85,15 @@ struct ArticleWebView: NSViewRepresentable {
   /// responder.
   @Environment(\.bareKeyActions)
   private var bareKeyActions
+  @Environment(ArticleWebConfiguration.self)
+  private var webConfiguration
 
   func makeCoordinator() -> Coordinator {
-    Coordinator(openLink: { NSWorkspace.shared.open($0) })
+    Coordinator(openLink: { NSWorkspace.shared.open($0) }, configuration: webConfiguration)
   }
 
   func makeNSView(context: Context) -> WKWebView {
-    let config = ArticleWebConfiguration.shared.make()
+    let config = context.coordinator.configuration.make()
     let webView = BareKeyForwardingWebView(frame: .zero, configuration: config)
     // The link preview stays off: `STACK.md § 8 → Article resources`.
     webView.allowsLinkPreview = false
