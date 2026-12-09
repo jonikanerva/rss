@@ -135,8 +135,9 @@ struct TaxonomyEditorTests {
     defer { engine.stopContinuousClassification() }
 
     editor.updateCategory(
-      label: "apple", name: " Apple Inc ", description: "New", currentFolderLabel: nil, folderLabel: "tech",
-      sortOrder: 4, restarting: engine, onSuccess: { recorder.calls.append("done, \(restartState(of: engine))") })
+      label: "apple", fields: .init(name: " Apple Inc ", description: "New", folderLabel: "tech"),
+      loaded: .init(name: "Apple", description: "Old", folderLabel: nil), sortOrder: 4, restarting: engine,
+      onSuccess: { recorder.calls.append("done, \(restartState(of: engine))") })
     try await waitForCall("done, restarted", in: recorder)
 
     #expect(
@@ -155,8 +156,9 @@ struct TaxonomyEditorTests {
     defer { engine.stopContinuousClassification() }
 
     editor.updateCategory(
-      label: "apple", name: "Apple", description: "New", currentFolderLabel: nil, folderLabel: nil, sortOrder: 9,
-      restarting: engine, onSuccess: { recorder.calls.append("done") })
+      label: "apple", fields: .init(name: "Apple", description: "New", folderLabel: nil),
+      loaded: .init(name: "Apple", description: "Old", folderLabel: nil), sortOrder: 9, restarting: engine,
+      onSuccess: { recorder.calls.append("done") })
     try await waitForCall("done", in: recorder)
 
     #expect(try await categories(writer).first?.sortOrder == 2)
@@ -272,7 +274,7 @@ struct TaxonomyEditorTests {
     try await waitForSettled(editor)
     #expect(try await writer.testFolderRows().map(\.label) == ["games", tech.label])
 
-    editor.renameFolder(label: "games", name: "  Gaming", onSuccess: { recorder.calls.append("renamed") })
+    editor.renameFolder(label: "games", name: "  Gaming", loadedName: "Games", onSuccess: { recorder.calls.append("renamed") })
     try await waitForCall("renamed", in: recorder)
     #expect(try await writer.testFolderRows().first?.displayName == "Gaming")
 
@@ -281,6 +283,69 @@ struct TaxonomyEditorTests {
     try await waitForCall("removed", in: recorder)
     #expect(try await writer.testFolderRows().map(\.label) == [tech.label])
     #expect(try await categories(writer).first?.folderLabel == nil)
+  }
+
+  // MARK: - Untouched forms
+
+  /// A store that took `remote` from iCloud, then a rename of the other device.
+  private func startSync(renaming remote: TaxonomyValue, to renamed: TaxonomyValue) async throws -> (
+    TaxonomyEditor, DataWriter, FakeTaxonomyCloudStore, TaxonomySync
+  ) {
+    let (editor, writer) = try await makeEditor()
+    _ = try await writer.bootstrap()
+    let cloud = try FakeTaxonomyCloudStore(value: remote)
+    let sync = TaxonomySync(cloud: cloud)
+    await sync.attach(writer: writer, restartClassification: { _ in })
+    sync.setActive(true)
+    try await waitUntil("the first value applies") { await sync.appliedVersion == 1 }
+    cloud.deliver(try renamed.encoded())
+    try await waitUntil("the rename applies") { await sync.appliedVersion == 2 }
+    return (editor, writer, cloud, sync)
+  }
+
+  @Test
+  func untouchedFolderFormKeepsARemoteRename() async throws {
+    let remote = TaxonomySyncFixtures.remoteValue()
+    let folder = try #require(remote.folders.first)
+    let renamed = TaxonomySyncFixtures.remoteValue(folders: [
+      .init(label: folder.label, displayName: "Renamed", sortOrder: folder.sortOrder)
+    ])
+    let (editor, writer, cloud, sync) = try await startSync(renaming: remote, to: renamed)
+    defer { sync.setActive(false) }
+    let recorder = Recorder()
+
+    editor.renameFolder(
+      label: folder.label, name: folder.displayName, loadedName: folder.displayName,
+      onSuccess: { recorder.calls.append("saved") })
+    try await waitForCall("saved", in: recorder)
+
+    #expect(cloud.writes.isEmpty)
+    #expect(try await writer.taxonomySnapshot().value == renamed)
+  }
+
+  @Test
+  func untouchedCategoryFormKeepsARemoteRename() async throws {
+    let remote = TaxonomySyncFixtures.remoteValue()
+    let category = try #require(remote.categories.first { $0.label == "remote_news" })
+    let renamed = TaxonomySyncFixtures.remoteValue(categories: [
+      TaxonomySyncFixtures.category("remote_news", name: "Renamed", folder: "remote_folder"),
+      TaxonomySyncFixtures.category("remote_root", name: "Remote Root", folder: nil),
+    ])
+    let (editor, writer, cloud, sync) = try await startSync(renaming: remote, to: renamed)
+    defer { sync.setActive(false) }
+    let loaded = TaxonomyEditor.CategoryFields(
+      name: category.displayName, description: category.description, folderLabel: category.folderLabel)
+    let engine = makeBlockedEngine()
+    defer { engine.stopContinuousClassification() }
+    let recorder = Recorder()
+
+    editor.updateCategory(
+      label: category.label, fields: loaded, loaded: loaded, sortOrder: 0, restarting: engine,
+      onSuccess: { recorder.calls.append("saved") })
+    try await waitForCall("saved", in: recorder)
+
+    #expect(cloud.writes.isEmpty)
+    #expect(try await writer.taxonomySnapshot().value == renamed)
   }
 }
 

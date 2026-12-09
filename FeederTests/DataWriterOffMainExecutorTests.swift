@@ -86,4 +86,24 @@ struct DataWriterOffMainExecutorTests {
 
     #expect(outcome == .unchanged)
   }
+
+  /// A user edit of the taxonomy reads the taxonomy before the edit and, with
+  /// the sync on, after the commit.
+  @Test
+  func taxonomyEditReadsRunOffMainWhenAwaitedFromMainActor() async throws {
+    let container = try DataWriterTestSupport.makeInMemoryContainer()
+    let writer = await DataWriter.makeDetached(
+      modelContainer: container, defaultsFlagStore: InMemoryFlagStore())
+    let written = TaxonomyValueBox()
+    await writer.attachTaxonomyEditLink(TaxonomyEditLink(editCommitted: { value, _ in written.value = value }))
+
+    try await writer.addFolder(label: "tech", displayName: "Tech", sortOrder: 0)
+
+    #expect(written.value?.folders.map(\.label) == ["tech"])
+  }
+}
+
+@MainActor
+private final class TaxonomyValueBox {
+  var value: TaxonomyValue?
 }

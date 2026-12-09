@@ -32,7 +32,7 @@ struct DataWriterTaxonomySyncTests {
   /// A writer with the default taxonomy, one feed, and a recording edit link.
   private func makeLinkedWriter(recorder: EditRecorder) async throws -> DataWriter {
     let writer = try await makeWriter()
-    await writer.attachTaxonomyEditLink(TaxonomyEditLink(editCommitted: { await recorder.record($0, $1) }))
+    await writer.attachTaxonomyEditLink(TaxonomyEditLink(editCommitted: { recorder.record($0, $1) }))
     return writer
   }
 
@@ -45,7 +45,7 @@ struct DataWriterTaxonomySyncTests {
 
   @Test("Each committed user edit hands the new taxonomy to the sync once, in order")
   func userEditsAreHandedOver() async throws {
-    let recorder = await EditRecorder()
+    let recorder = EditRecorder()
     let writer = try await makeLinkedWriter(recorder: recorder)
 
     try await writer.addFolder(label: "f1", displayName: "F1", sortOrder: 9)
@@ -66,7 +66,7 @@ struct DataWriterTaxonomySyncTests {
 
   @Test("A save or a reorder that changes no synced field hands nothing to the sync")
   func unchangedEditsAreNotHandedOver() async throws {
-    let recorder = await EditRecorder()
+    let recorder = EditRecorder()
     let writer = try await makeLinkedWriter(recorder: recorder)
     let value = try await writer.taxonomySnapshot().value
     let category = try #require(value.categories.first { $0.label == "apple" })
@@ -89,7 +89,7 @@ struct DataWriterTaxonomySyncTests {
 
   @Test("A create or a move into a folder that the store does not hold fails and changes nothing")
   func missingFolderRefusesEdit() async throws {
-    let recorder = await EditRecorder()
+    let recorder = EditRecorder()
     let writer = try await makeLinkedWriter(recorder: recorder)
     let seed = try await writer.taxonomySnapshot().value
     _ = try await writer.applyTaxonomy(Fixtures.remoteValue(), replacing: seed)
@@ -110,9 +110,9 @@ struct DataWriterTaxonomySyncTests {
 
   @Test("The bootstrap seed, a classification, and a received value hand nothing to the sync")
   func otherWritesAreNotHandedOver() async throws {
-    let recorder = await EditRecorder()
+    let recorder = EditRecorder()
     let writer = try await DataWriterTestSupport.makeWriter()
-    await writer.attachTaxonomyEditLink(TaxonomyEditLink(editCommitted: { await recorder.record($0, $1) }))
+    await writer.attachTaxonomyEditLink(TaxonomyEditLink(editCommitted: { recorder.record($0, $1) }))
     #expect(try await writer.bootstrap().action == .seeded)
     try await writer.syncFeeds([try FeedbinFixtures.subscription(id: 1, feedId: 100)])
     try await classifiedEntry(1, as: "apple", in: writer)
@@ -128,7 +128,7 @@ struct DataWriterTaxonomySyncTests {
   func snapshotReportsWriteInFlight() async throws {
     @MainActor
     final class Seen { var inFlight: [Bool] = [] }
-    let seen = await Seen()
+    let seen = Seen()
     let writer = try await makeWriter()
     await writer.attachTaxonomyEditLink(
       TaxonomyEditLink(editCommitted: { _, _ in
@@ -145,7 +145,7 @@ struct DataWriterTaxonomySyncTests {
 
   @Test("An apply refuses when an edit committed after the caller read the local taxonomy")
   func applyRefusesAfterLocalEdit() async throws {
-    let recorder = await EditRecorder()
+    let recorder = EditRecorder()
     let writer = try await makeLinkedWriter(recorder: recorder)
     let baseline = try await writer.taxonomySnapshot().value
     try await writer.addFolder(label: "mine", displayName: "Mine", sortOrder: 9)

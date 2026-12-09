@@ -25,6 +25,9 @@ struct CategoryEditScreen: View {
   private var description: String
   @State
   private var folderLabel: String?
+  /// The fields at the open of the screen. Save writes only what differs.
+  @State
+  private var loadedFields: TaxonomyEditor.CategoryFields
   @State
   private var articleCount = 0
   @State
@@ -43,6 +46,10 @@ struct CategoryEditScreen: View {
     _name = State(initialValue: category?.displayName ?? "")
     _description = State(initialValue: category?.categoryDescription ?? "")
     _folderLabel = State(initialValue: category?.folderLabel)
+    _loadedFields = State(
+      initialValue: TaxonomyEditor.CategoryFields(
+        name: category?.displayName ?? "", description: category?.categoryDescription ?? "",
+        folderLabel: category?.folderLabel))
     _operation = State(initialValue: operation)
   }
 
@@ -114,8 +121,9 @@ struct CategoryEditScreen: View {
     let sortOrder = TaxonomyEditor.appendedSortOrder(inFolder: folderLabel, among: allCategories)
     if let category {
       editor.updateCategory(
-        label: category.label, name: name, description: description, currentFolderLabel: category.folderLabel,
-        folderLabel: folderLabel, sortOrder: sortOrder, restarting: classificationEngine, onSuccess: { dismiss() })
+        label: category.label,
+        fields: TaxonomyEditor.CategoryFields(name: name, description: description, folderLabel: folderLabel),
+        loaded: loadedFields, sortOrder: sortOrder, restarting: classificationEngine, onSuccess: { dismiss() })
     } else {
       editor.createCategory(
         name: name, description: description, folderLabel: folderLabel, sortOrder: sortOrder,
@@ -209,6 +217,9 @@ struct FolderEditScreen: View {
 
   @State
   private var name: String
+  /// The name at the open of the screen. Save with this name writes nothing.
+  @State
+  private var loadedName: String
   @State
   private var isDeleteConfirmationPresented = false
   @State
@@ -217,6 +228,7 @@ struct FolderEditScreen: View {
   init(folder: Folder?, operation: TaxonomyOperation = TaxonomyOperation()) {
     self.folder = folder
     _name = State(initialValue: folder?.displayName ?? "")
+    _loadedName = State(initialValue: folder?.displayName ?? "")
     _operation = State(initialValue: operation)
   }
 
@@ -266,7 +278,7 @@ struct FolderEditScreen: View {
     guard let writer = syncEngine.writer else { return }
     let editor = TaxonomyEditor(writer: writer, operation: operation)
     if let folder {
-      editor.renameFolder(label: folder.label, name: name, onSuccess: { dismiss() })
+      editor.renameFolder(label: folder.label, name: name, loadedName: loadedName, onSuccess: { dismiss() })
     } else {
       editor.createFolder(name: name, sortOrder: allFolders.count, onSuccess: { dismiss() })
     }

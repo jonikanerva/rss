@@ -22,6 +22,9 @@ struct CategoryEditSheet: View {
   private var description: String = ""
   @State
   private var selectedFolderLabel: String?
+  /// The fields at the open of the sheet. Save writes only what differs.
+  @State
+  private var loadedFields: TaxonomyEditor.CategoryFields?
   /// Entries carrying this category, or `nil` while the count fetch is in
   /// flight. Resolved off MainActor before the destructive flow opens: a zero
   /// count skips the sheet, because the HIG says not to interrupt the user with
@@ -65,6 +68,8 @@ struct CategoryEditSheet: View {
         name = category.displayName
         description = category.categoryDescription
         selectedFolderLabel = category.folderLabel
+        loadedFields = TaxonomyEditor.CategoryFields(
+          name: category.displayName, description: category.categoryDescription, folderLabel: category.folderLabel)
       }
     }
     // A sheet, not a `confirmationDialog`: the dialog truncates past the
@@ -185,10 +190,11 @@ struct CategoryEditSheet: View {
     let editor = TaxonomyEditor(writer: writer, operation: operation)
     let folder = selectedFolderLabel
     let sortOrder = TaxonomyEditor.appendedSortOrder(inFolder: folder, among: allCategories)
-    if let category {
+    if let category, let loadedFields {
       editor.updateCategory(
-        label: category.label, name: name, description: description, currentFolderLabel: category.folderLabel,
-        folderLabel: folder, sortOrder: sortOrder, restarting: classificationEngine, onSuccess: { dismiss() })
+        label: category.label,
+        fields: TaxonomyEditor.CategoryFields(name: name, description: description, folderLabel: folder),
+        loaded: loadedFields, sortOrder: sortOrder, restarting: classificationEngine, onSuccess: { dismiss() })
     } else {
       editor.createCategory(
         name: name, description: description, folderLabel: folder, sortOrder: sortOrder,

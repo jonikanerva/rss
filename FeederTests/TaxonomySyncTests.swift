@@ -18,11 +18,14 @@ struct TaxonomySyncTests {
     let writer: DataWriter
     let restarts: RestartRecorder
 
-    /// Returns when the run has handled every event before this call.
+    /// Returns when the run has handled every event before this call and
+    /// one more full read. The run handles its events in order, so the second
+    /// recheck starts only after the read of the first recheck ends.
     func settle() async throws {
       let count = cloud.synchronizeCount
       sync.applicationDidBecomeActive()
-      try await waitUntil("the run handles a recheck") { await cloud.synchronizeCount > count }
+      sync.applicationDidBecomeActive()
+      try await waitUntil("the run handles a recheck") { await cloud.synchronizeCount >= count + 2 }
     }
 
     func waitForTaxonomy(_ value: TaxonomyValue) async throws {
@@ -71,6 +74,21 @@ struct TaxonomySyncTests {
 
     #expect(!harness.sync.isRunning)
     #expect(harness.cloud.synchronizeCount == 0)
+  }
+
+  @Test("A second activation of a running sync reads iCloud again")
+  func reactivationReadsAgain() async throws {
+    let harness = try await start(cloudValue: Fixtures.remoteValue())
+    try await waitUntil("the first read applies the value") { await harness.sync.appliedVersion == 1 }
+    let synchronizeCount = harness.cloud.synchronizeCount
+    let newer = Fixtures.remoteValue(categories: [], folders: [])
+
+    harness.cloud.set(try newer.encoded(), forKey: TaxonomySync.valueKey)
+    harness.sync.setActive(true)
+
+    try await waitUntil("the second activation applies the value") { await harness.sync.appliedVersion == 2 }
+    #expect(try await harness.writer.taxonomySnapshot().value == newer)
+    #expect(harness.cloud.synchronizeCount == synchronizeCount + 1)
   }
 
   // MARK: - Local edits

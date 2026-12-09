@@ -129,9 +129,11 @@ final class TaxonomySync {
 
   /// The Mac app is active for its whole life. The iPhone scene is active
   /// from `.active` to `.background`: a background run never reads iCloud.
+  /// An activation of a running sync reads iCloud again.
   func setActive(_ active: Bool) {
     isActive = active
-    if active { startIfEligible() } else { stop() }
+    guard active else { return stop() }
+    if isRunning { applicationDidBecomeActive() } else { startIfEligible() }
   }
 
   /// The Mac app became active: read iCloud again.
@@ -194,8 +196,8 @@ final class TaxonomySync {
 
   /// The value of iCloud replaces the local taxonomy when the two differ. No
   /// value in iCloud changes nothing. The read takes the local taxonomy before
-  /// it reads iCloud, and the apply refuses when the local taxonomy changed
-  /// since then, so a read never undoes an edit that commits during it.
+  /// it reads iCloud, and the apply refuses when the local taxonomy differs
+  /// from the taxonomy that the read took.
   private func read(writer: DataWriter, cloud: any TaxonomyCloudStore) async {
     guard !Task.isCancelled else { return }
     let baseline: TaxonomySnapshot

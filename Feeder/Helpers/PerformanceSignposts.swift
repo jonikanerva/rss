@@ -96,7 +96,8 @@ nonisolated enum PerformanceSignpostName {
   static let faviconReload: StaticString = "favicon-reload"
   /// The first load of new favicons into one favicon cache.
   static let faviconLoad: StaticString = "favicon-load"
-  /// The read of the local taxonomy before a read of iCloud, on the writer actor.
+  /// A read of the local taxonomy on the writer actor: before a read of
+  /// iCloud, and before and after a user edit of the taxonomy.
   static let taxonomySnapshot: StaticString = "taxonomy-snapshot"
   /// The apply of a taxonomy value from iCloud on the writer actor.
   static let taxonomyApply: StaticString = "taxonomy-apply"

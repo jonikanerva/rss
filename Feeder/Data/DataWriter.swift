@@ -142,7 +142,12 @@ actor DataWriter: ModelActor {
     await taxonomyEditLink.editCommitted(after, taxonomyEditSequence)
   }
 
+  /// Each user edit of the taxonomy reads it before and after the edit, and
+  /// each read of iCloud reads it once (`STACK.md § 4 → Signposts`).
   private func currentTaxonomyValue() throws -> TaxonomyValue {
+    dispatchPrecondition(condition: .notOnQueue(.main))
+    let signpost = perfSignposter.beginInterval(PerformanceSignpostName.taxonomySnapshot)
+    defer { perfSignposter.endInterval(PerformanceSignpostName.taxonomySnapshot, signpost) }
     let folders = try modelContext.fetch(FetchDescriptor<Folder>())
     let categories = try modelContext.fetch(FetchDescriptor<Category>())
     return Self.taxonomyValue(folders: folders, categories: categories)
@@ -157,10 +162,7 @@ actor DataWriter: ModelActor {
   /// The taxonomy of the store, and whether the write of an edit to iCloud
   /// has not ended yet.
   func taxonomySnapshot() throws -> TaxonomySnapshot {
-    dispatchPrecondition(condition: .notOnQueue(.main))
-    let signpost = perfSignposter.beginInterval(PerformanceSignpostName.taxonomySnapshot)
-    defer { perfSignposter.endInterval(PerformanceSignpostName.taxonomySnapshot, signpost) }
-    return TaxonomySnapshot(value: try currentTaxonomyValue(), isEditWriteInFlight: taxonomyEditWritesInFlight > 0)
+    TaxonomySnapshot(value: try currentTaxonomyValue(), isEditWriteInFlight: taxonomyEditWritesInFlight > 0)
   }
 
   private static func taxonomyValue(folders: [Folder], categories: [Category]) -> TaxonomyValue {

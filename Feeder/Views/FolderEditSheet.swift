@@ -15,6 +15,9 @@ struct FolderEditSheet: View {
 
   @State
   private var name: String = ""
+  /// The name at the open of the sheet. Save with this name writes nothing.
+  @State
+  private var loadedName: String = ""
   @State
   private var showDeleteConfirmation = false
   /// Owns the one writer call that the sheet waits for. A running call
@@ -42,6 +45,7 @@ struct FolderEditSheet: View {
     .onAppear {
       if let folder {
         name = folder.displayName
+        loadedName = folder.displayName
       }
     }
     .alert("Delete Folder?", isPresented: $showDeleteConfirmation) {
@@ -116,7 +120,7 @@ struct FolderEditSheet: View {
     guard let writer = syncEngine.writer else { return }
     let editor = TaxonomyEditor(writer: writer, operation: operation)
     if let folder {
-      editor.renameFolder(label: folder.label, name: name, onSuccess: { dismiss() })
+      editor.renameFolder(label: folder.label, name: name, loadedName: loadedName, onSuccess: { dismiss() })
     } else {
       editor.createFolder(name: name, sortOrder: allFolders.count, onSuccess: { dismiss() })
     }
