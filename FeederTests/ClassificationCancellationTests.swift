@@ -278,7 +278,8 @@ struct ClassificationCancellationTests {
   func categoryFixEndsTheBlockedDefinitionWait(_ broken: BrokenDefinition) async throws {
     let writer = try await fixture()
     try await broken.apply(writer)
-    let answer = #"{"answers":{"category":{"type":"choice","choice":"tech","probabilities":{"tech":0.9,"uncategorized":0.1}}}}"#
+    let answer =
+      #"{"answers":[{"type":"choice","name":"category","choice":"tech","probabilities":[{"value":"tech","probability":0.9},{"value":"uncategorized","probability":0.1}]}]}"#
     let transport = ClassificationTransportRecorder(data: Data(answer.utf8))
     let provider = VercelClassificationProvider(apiKey: "fake", send: { try await transport.send($0) })
     let clock = ClassificationSleepRecorder()
@@ -796,7 +797,10 @@ struct ClassificationCancellationTests {
 
 enum VercelFixture {
   static let success = ClassificationHTTPResponse.status(
-    200, data: Data(#"{"answers":{"category":{"type":"choice","choice":"tech","probabilities":{"tech":0.9,"uncategorized":0.1}}}}"#.utf8))
+    200,
+    data: Data(
+      #"{"answers":[{"type":"choice","name":"category","choice":"tech","probabilities":[{"value":"tech","probability":0.9},{"value":"uncategorized","probability":0.1}]}]}"#
+        .utf8))
 }
 
 extension ClassificationBatchOutcome {

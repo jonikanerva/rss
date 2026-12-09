@@ -40,7 +40,7 @@ nonisolated struct VercelClassificationProvider: ClassificationProvider {
   ) async throws -> ProviderClassificationResult {
     try await validate(categories: categories)
     try Task.checkCancellation()
-    guard let endpoint = URL(string: "https://ai-gateway.vercel.sh/v1/evaluate") else {
+    guard let endpoint = URL(string: "https://ai-gateway.vercel.sh/v1/decisions") else {
       throw VercelClassificationError.invalidResponse
     }
     var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: Self.requestTimeout)
@@ -61,14 +61,16 @@ nonisolated struct VercelClassificationProvider: ClassificationProvider {
   static func requestBody(
     model: VercelDecisionModel, title: String, body: String, categories: [CategoryDefinition]
   ) throws -> Data {
-    let criteria = try makeCriteria(categories)
     let question = Question(
       type: "choice",
+      name: categoryQuestionName,
       instructions: "Choose the single best category for this article. Choose uncategorized when no category matches.",
-      criteria: criteria)
+      choices: try makeChoices(categories))
     let encoder = JSONEncoder()
     func encode(_ title: String, _ body: String) throws -> Data {
-      try encoder.encode(Request(model: model.rawValue, state: .init(title: title, content: body), questions: ["category": question]))
+      let article = Message.Part(type: "input_json", data: .init(title: title, content: body))
+      return try encoder.encode(
+        Request(model: model.rawValue, input: [Message(role: "user", content: [article])], questions: [question]))
     }
     guard try encode("", "").count <= maximumRequestBytes else {
       throw VercelClassificationError.inputTooLarge
@@ -112,28 +114,31 @@ nonisolated struct VercelClassificationProvider: ClassificationProvider {
     return .http(statusCode, retryAfter: retryAfterDelay(retryAfter, now: now))
   }
 
-  static func makeCriteria(_ categories: [CategoryDefinition]) throws -> [String: String] {
-    var criteria: [String: String] = [:]
+  /// The choices keep the order of `categories`. The fallback is last when
+  /// `categories` lacks it.
+  static func makeChoices(_ categories: [CategoryDefinition]) throws -> [Choice] {
+    var choices: [Choice] = []
+    var labels: Set<String> = []
     for category in categories {
       guard !category.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-        criteria[category.label] == nil
+        labels.insert(category.label).inserted
       else { throw VercelClassificationError.invalidCategories }
-      criteria[category.label] = category.description
+      choices.append(Choice(value: category.label, description: category.description))
     }
-    if criteria[uncategorizedLabel] == nil {
-      criteria[uncategorizedLabel] = "No other category matches this article."
+    if !labels.contains(uncategorizedLabel) {
+      choices.append(Choice(value: uncategorizedLabel, description: "No other category matches this article."))
     }
-    guard criteria.count <= 255 else { throw VercelClassificationError.invalidCategories }
-    return criteria
+    guard choices.count <= 255 else { throw VercelClassificationError.invalidCategories }
+    return choices
   }
 
   static func decode(_ data: Data, categories: [CategoryDefinition]) throws -> ProviderClassificationResult {
-    let labels = Set(try makeCriteria(categories).keys)
+    let labels = Set(try makeChoices(categories).map(\.value))
     guard let response = try? JSONDecoder().decode(Response.self, from: data),
-      let answer = response.answers["category"],
-      answer.type == "choice", labels.contains(answer.choice),
-      !answer.probabilities.isEmpty, answer.probabilities[answer.choice] != nil,
-      answer.probabilities.allSatisfy({ labels.contains($0.key) && $0.value.isFinite && (0...1).contains($0.value) })
+      let answer = response.answers.first,
+      answer.type == "choice", answer.name == categoryQuestionName, labels.contains(answer.choice),
+      answer.probabilities.contains(where: { $0.value == answer.choice }),
+      answer.probabilities.allSatisfy({ labels.contains($0.value) && $0.probability.isFinite && (0...1).contains($0.probability) })
     else {
       Self.logger.error("Vercel AI Gateway response rejected: \(String(decoding: data, as: UTF8.self), privacy: .private)")
       throw VercelClassificationError.invalidResponse
@@ -141,35 +146,61 @@ nonisolated struct VercelClassificationProvider: ClassificationProvider {
     return .choice(category: answer.choice)
   }
 
-  private struct Request: Encodable {
-    let model: String
-    let state: State
-    let questions: [String: Question]
+  private static let categoryQuestionName = "category"
+
+  struct Choice: Encodable, Equatable {
+    let value: String
+    let description: String
   }
 
-  private struct State: Encodable {
-    let title: String
-    let content: String
+  private struct Request: Encodable {
+    let model: String
+    let input: [Message]
+    let questions: [Question]
+  }
+
+  private struct Message: Encodable {
+    struct Part: Encodable {
+      struct Article: Encodable {
+        let title: String
+        let content: String
+      }
+
+      let type: String
+      let data: Article
+    }
+
+    let role: String
+    let content: [Part]
   }
 
   private struct Question: Encodable {
     let type: String
+    let name: String
     let instructions: String
-    let criteria: [String: String]
+    let choices: [Choice]
   }
 
   private struct Response: Decodable {
-    let answers: [String: Answer]
+    let answers: [Answer]
   }
 
+  /// A refusal answer has no `choice`, so it fails to decode.
   private struct Answer: Decodable {
+    struct Probability: Decodable {
+      let value: String
+      let probability: Double
+    }
+
     let type: String
+    let name: String?
     let choice: String
-    let probabilities: [String: Double]
+    let probabilities: [Probability]
   }
 
   /// Vercel sends two error shapes: a flat `type` next to a string `error`,
-  /// and an `error` object that holds `type` and `param`.
+  /// and an `error` object that holds `type` and `param`. Only an object
+  /// `param` can hold a `ruleId`; a string or null `param` reads as none.
   private struct ErrorBody {
     let type: String?
     let message: String?
@@ -204,6 +235,17 @@ nonisolated struct VercelClassificationProvider: ClassificationProvider {
         let type: String?
         let message: String?
         let param: Param?
+
+        private enum CodingKeys: String, CodingKey {
+          case type, message, param
+        }
+
+        init(from decoder: any Decoder) throws {
+          let container = try decoder.container(keyedBy: CodingKeys.self)
+          type = try container.decodeIfPresent(String.self, forKey: .type)
+          message = try container.decodeIfPresent(String.self, forKey: .message)
+          param = try? container.decodeIfPresent(Param.self, forKey: .param)
+        }
       }
 
       let error: Failure
