@@ -89,8 +89,17 @@ struct LibXMLHTMLRobustnessTests {
     #expect(words.isSuperset(of: ["Before", "Deep"]))
   }
 
-  /// The stored parser of each platform, on random tag sequences that nest to
-  /// several depths.
+  /// Tidy nests each `optgroup` without an end tag in the open `optgroup`
+  /// of one `select`.
+  @Test
+  func optgroupsWithoutEndTagsGiveOneParagraph() async throws {
+    let html = "<p>Before</p><select>" + String(repeating: "<optgroup><option>x", count: 5_000) + "</select><p>Deep</p>"
+    let blocks = try #require(await Self.onSmallStack { parseHTMLToBlocks(html) })
+    #expect(blocks == [.paragraph(text: "Before " + String(repeating: "x ", count: 5_000) + "Deep")])
+  }
+
+  /// A survival test: the stored parser of each platform, on random tag
+  /// sequences that nest to several depths, returns on a 512 KB stack.
   @Test
   func randomDeepNestingParsesOnASmallStack() async throws {
     let inputs = Self.randomNestingInputs(count: 200, seed: 355)
@@ -171,7 +180,7 @@ struct LibXMLHTMLRobustnessTests {
 }
 
 /// A fixed-seed generator, so the random inputs are the same in every run.
-nonisolated private struct SplitMix64: RandomNumberGenerator {
+nonisolated struct SplitMix64: RandomNumberGenerator {
   var state: UInt64
 
   mutating func next() -> UInt64 {

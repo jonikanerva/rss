@@ -10,6 +10,12 @@
   /// (`STACK.md` § 5).
   nonisolated func parseHTMLTreeWithXMLDocument(_ html: String) -> HTMLElement? {
     guard sourceNesting(of: html, staysBelow: XMLDocumentLimit.sourceDepth) else { return nil }
+    return parseHTMLTreeWithTidy(html)
+  }
+
+  /// `parseHTMLTreeWithXMLDocument` without the source scan. Call it only on
+  /// source that the scan accepts, or on a thread with a large stack.
+  nonisolated func parseHTMLTreeWithTidy(_ html: String) -> HTMLElement? {
     guard
       let document = try? XMLDocument(xmlString: html, options: [.documentTidyHTML, .nodeLoadExternalEntitiesNever]),
       let body = (try? document.nodes(forXPath: "//body").first as? XMLElement) ?? document.rootElement()
@@ -25,8 +31,8 @@
 
   nonisolated private enum XMLDocumentLimit {
     /// The tidy parse, and the release of its document, recurse once for each
-    /// level of the tree and overflow a 512 KB thread stack. A source whose
-    /// scan cost stays below this limit gives a tidy tree far below that depth.
+    /// level of the tree and overflow a 512 KB thread stack on a deep tree.
+    /// The scan cost estimates the tidy depth and proves no bound on it.
     static let sourceDepth = 255
 
     /// Elements that hold no content.
@@ -57,13 +63,15 @@
     static let tableScopeTags: Set<String> = ["html", "table", "template"]
 
     /// For each element whose end tag valid HTML can leave out, the open
-    /// elements that its start tag closes.
+    /// elements that its start tag closes. An end tag of an element that
+    /// holds one of them closes it too. `optgroup` is not here: tidy nests an
+    /// `optgroup` in an open `optgroup` and keeps it open past `</select>`.
     static let closedByStartTag: [String: Set<String>] = [
       "p": ["p"], "li": ["li"], "dt": ["dt", "dd"], "dd": ["dt", "dd"],
       "td": ["td", "th"], "th": ["td", "th"], "tr": ["tr", "td", "th"],
       "thead": ["thead", "tbody", "tfoot", "tr", "td", "th"], "tbody": ["thead", "tbody", "tfoot", "tr", "td", "th"],
       "tfoot": ["thead", "tbody", "tfoot", "tr", "td", "th"], "colgroup": ["colgroup"], "caption": ["caption"],
-      "option": ["option"], "optgroup": ["optgroup", "option"],
+      "option": ["option"],
     ]
   }
 
@@ -129,6 +137,9 @@
     /// leave out, and keeps the inline elements open. An end tag closes
     /// nothing past an open scope element or another element.
     mutating func close(_ name: String) {
+      if name == "ruby", isRubyAnnotationOpen {
+        removeLast()
+      }
       let scope = XMLDocumentLimit.tableTags.contains(name) ? XMLDocumentLimit.tableScopeTags : XMLDocumentLimit.scopeTags
       guard let match = entries.lastIndex(where: { $0.name == name }),
         entries[(match + 1)...].allSatisfy({ entry in
@@ -149,6 +160,13 @@
       for entry in keptInline {
         append(entry)
       }
+    }
+
+    /// True when the last open element is an `rt` or an `rp` in a `ruby`.
+    /// Tidy closes only such an annotation at `</ruby>`.
+    private var isRubyAnnotationOpen: Bool {
+      entries.count >= 2 && entries[entries.count - 2].name == "ruby"
+        && ["rp", "rt"].contains(entries[entries.count - 1].name)
     }
 
     private mutating func append(_ entry: (name: String, cost: Int)) {
