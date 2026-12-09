@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 
 @testable import Feeder
@@ -7,7 +8,8 @@ import Testing
 //
 // These tests exercise the engine's orchestration — its state machine, error
 // handling, and race guard — against a fake client. The HTTP, JSON and
-// Link-header layer is a different test scope and is not covered here.
+// Link-header layer is a different test scope. Only the answers of a read push
+// (7f) also run through the real client over a fake transport.
 
 @MainActor
 @Suite("SyncEngine")
@@ -654,6 +656,83 @@ struct SyncEngineTests {
     await engine.pushPendingReads()
 
     #expect(queuedUnreadIDs == [3])
+  }
+
+  // MARK: - 7f. Read-push answers through the real client
+
+  /// An engine whose real client sends each unread-entries request to
+  /// `answer`: the request number, from 1, and the IDs of the batch give the
+  /// HTTP status and the returned IDs, or `nil` for a lost connection.
+  private func makeEngine(answering answer: @escaping UnreadEntriesTransport.Answer) async throws -> SyncEngine {
+    let transport = UnreadEntriesTransport(answer: answer)
+    let client = FeedbinClient(
+      username: "reader@example.com", password: "fake-password", send: { try await transport.send($0) })
+    return makeEngine(writer: try await DataWriterTestSupport.makeWriter(), client: client)
+  }
+
+  /// Feedbin answers a successful batch with HTTP 200, also when it applies no
+  /// ID. The answered batch drops its left-out unread IDs.
+  @Test
+  func emptyHTTP200UnreadAnswerDropsTheBatch() async throws {
+    let engine = try await makeEngine { _, _ in (200, []) }
+    engine.queueUnreadIDs([1, 2])
+
+    await engine.pushPendingReads()
+
+    #expect(queuedUnreadIDs.isEmpty)
+  }
+
+  /// An answer with a status other than 200 does not show that Feedbin
+  /// processed the batch, so every ID of the batch stays queued.
+  @Test
+  func unreadAnswerThatIsNotHTTP200KeepsTheBatchQueued() async throws {
+    let engine = try await makeEngine { _, _ in (202, []) }
+    engine.queueUnreadIDs([1, 2])
+
+    await engine.pushPendingReads()
+
+    #expect(queuedUnreadIDs == [1, 2])
+  }
+
+  /// The answer of the first batch lists an ID of the second batch, and the
+  /// second batch fails. The first answer does not match the contract, so no
+  /// ID leaves the queue.
+  @Test
+  func unreadAnswerWithAnIDOfAnotherBatchKeepsEveryIDQueued() async throws {
+    let queued = Set(1...1001)
+    let engine = try await makeEngine { request, batch in
+      guard request == 1, let other = queued.subtracting(batch).first else { return nil }
+      return (200, [other])
+    }
+    engine.queueUnreadIDs(queued)
+
+    await engine.pushPendingReads()
+
+    #expect(queuedUnreadIDs == queued)
+  }
+
+  /// The first batch gets a valid answer, and the answer of the second batch
+  /// does not match the contract. The first batch takes effect; the IDs of the
+  /// second batch stay queued.
+  @Test(arguments: [(status: 202, foreignID: false), (status: 200, foreignID: true)])
+  func nonConformingLaterAnswerKeepsOnlyItsBatchQueued(second: (status: Int, foreignID: Bool)) async throws {
+    let queued = Set(1...1001)
+    let firstBatch = Mutex<Set<Int>>([])
+    let engine = try await makeEngine { request, batch in
+      guard request == 2 else {
+        firstBatch.withLock { $0 = Set(batch) }
+        return (200, Array(batch.prefix(1)))
+      }
+      let foreign = queued.subtracting(batch).first.map { [$0] } ?? []
+      return (second.status, second.foreignID ? foreign : [])
+    }
+    engine.queueUnreadIDs(queued)
+
+    await engine.pushPendingReads()
+
+    let answered = firstBatch.withLock { $0 }
+    #expect(answered.count == 1000)
+    #expect(queuedUnreadIDs == queued.subtracting(answered))
   }
 
   // MARK: - 7d. Read-state routine
@@ -1310,5 +1389,30 @@ struct SyncEngineTests {
 
     try await waitUntil("the new entry is written") { await (try? Self.pendingExtractIDs(in: writer)) == [] }
     #expect(await Self.requestCount(1, on: client) == 1)
+  }
+}
+
+/// Answers each unread-entries request of the real client with the result of
+/// `answer`, which gets the request number, from 1, and the IDs of the batch.
+/// A `nil` result fails the request with a lost connection.
+private actor UnreadEntriesTransport {
+  typealias Answer = @Sendable (_ request: Int, _ batch: [Int]) -> (status: Int, ids: [Int])?
+
+  private var requestCount = 0
+  private let answer: Answer
+
+  init(answer: @escaping Answer) {
+    self.answer = answer
+  }
+
+  func send(_ request: URLRequest) throws -> (Data, URLResponse) {
+    requestCount += 1
+    let body = try JSONDecoder().decode([String: [Int]].self, from: request.httpBody ?? Data())
+    guard let url = request.url, let result = answer(requestCount, body["unread_entries"] ?? []) else {
+      throw URLError(.networkConnectionLost)
+    }
+    guard let response = HTTPURLResponse(url: url, statusCode: result.status, httpVersion: "HTTP/1.1", headerFields: nil)
+    else { throw URLError(.badURL) }
+    return (try JSONEncoder().encode(result.ids), response)
   }
 }

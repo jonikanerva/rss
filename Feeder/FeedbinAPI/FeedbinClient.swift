@@ -126,10 +126,10 @@ actor FeedbinClient {
     return applied
   }
 
-  /// A response body that is not a list of IDs throws, so the caller keeps
-  /// the IDs of that batch queued. A failure after a batch that Feedbin
-  /// answered throws `PartialReadStatePush`, so the caller can act on the IDs
-  /// of the answered batches.
+  /// Feedbin answers a batch with HTTP 200 and the IDs of that batch that it
+  /// applied. Any other answer throws, so the caller keeps the IDs of that
+  /// batch and of each later batch queued. A failure after an answered batch
+  /// throws `PartialReadStatePush`, so the caller can act on the answered IDs.
   private func sendUnreadEntries(_ ids: [Int], method: String) async throws -> [Int] {
     guard !ids.isEmpty else { return [] }
     var request = try apiRequest(path: "unread_entries.json")
@@ -145,7 +145,12 @@ actor FeedbinClient {
         request.httpBody = try JSONSerialization.data(withJSONObject: ["unread_entries": batch])
         let (data, response) = try await send(request)
         try checkResponse(response)
-        applied += try decoder.decode([Int].self, from: data)
+        if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+          throw FeedbinError.httpError(statusCode: http.statusCode)
+        }
+        let batchApplied = try decoder.decode([Int].self, from: data)
+        guard Set(batchApplied).isSubset(of: batch) else { throw FeedbinError.invalidResponse }
+        applied += batchApplied
         answered += batch
       } catch {
         guard !answered.isEmpty else { throw error }

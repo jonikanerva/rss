@@ -38,41 +38,51 @@ nonisolated struct ExtractedContentCase: Sendable, CustomTestStringConvertible {
   }
 }
 
-/// Answers every request with HTTP 200 and `body`.
+/// Answers every request with `status` and `body`.
 private actor FeedbinRequestRecorder {
   private(set) var requests: [URLRequest] = []
+  private let status: Int
   private let body: Data
 
-  init(body: String) {
+  init(body: String, status: Int = 200) {
+    self.status = status
     self.body = Data(body.utf8)
   }
 
   func send(_ request: URLRequest) throws -> (Data, URLResponse) {
     requests.append(request)
     guard let url = request.url,
-      let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)
+      let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)
     else { throw URLError(.badURL) }
     return (body, response)
   }
 }
 
-/// Answers the first request with HTTP 200 and `firstBody`, and fails every
-/// later request with a lost connection.
+/// Answers the first request with HTTP 200 and `firstBody`, and the second
+/// request with `second`. Without `second`, every later request fails with a
+/// lost connection.
 private actor BatchAnswers {
   private(set) var requestCount = 0
-  private let firstBody: Data
+  private let firstBody: String
+  private let second: (status: Int, body: String)?
 
-  init(firstBody: String) {
-    self.firstBody = Data(firstBody.utf8)
+  init(firstBody: String, second: (status: Int, body: String)? = nil) {
+    self.firstBody = firstBody
+    self.second = second
   }
 
   func send(_ request: URLRequest) throws -> (Data, URLResponse) {
     requestCount += 1
-    guard requestCount == 1 else { throw URLError(.networkConnectionLost) }
+    let answer: (status: Int, body: String)
+    switch (requestCount, second) {
+    case (1, _): answer = (200, firstBody)
+    case (2, let second?): answer = second
+    default: throw URLError(.networkConnectionLost)
+    }
     guard let url = request.url,
-      let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)
+      let response = HTTPURLResponse(url: url, statusCode: answer.status, httpVersion: "HTTP/1.1", headerFields: nil)
     else { throw URLError(.badURL) }
-    return (firstBody, response)
+    return (Data(answer.body.utf8), response)
   }
 }
 
@@ -260,6 +270,60 @@ struct FeedbinClientRequestTests {
     } catch let partial as PartialReadStatePush {
       #expect(partial.appliedIDs.isEmpty)
       #expect(partial.answeredIDs == Array(1...1000))
+    }
+  }
+
+  /// Feedbin answers a successful request with HTTP 200. Any other status
+  /// throws, so no ID of the batch retires or drops.
+  @Test(arguments: ["DELETE", "POST"])
+  func readStatePushRejectsAnAnswerThatIsNotHTTP200(method: String) async {
+    let client = Self.client(sendingTo: FeedbinRequestRecorder(body: "[1]", status: 202))
+
+    do {
+      _ = method == "DELETE" ? try await client.deleteUnreadEntries([1, 2]) : try await client.createUnreadEntries([1, 2])
+      Issue.record("The push must throw")
+    } catch FeedbinError.httpError(let statusCode) {
+      #expect(statusCode == 202)
+    } catch {
+      Issue.record("Unexpected error: \(error)")
+    }
+  }
+
+  /// Feedbin answers a batch only with IDs of that batch. An answer with
+  /// another ID throws, so no ID of the batch retires or drops.
+  @Test(arguments: ["DELETE", "POST"])
+  func readStatePushRejectsAnIDOutsideTheBatch(method: String) async {
+    let client = Self.client(sendingTo: FeedbinRequestRecorder(body: "[1,3]"))
+
+    do {
+      _ = method == "DELETE" ? try await client.deleteUnreadEntries([1, 2]) : try await client.createUnreadEntries([1, 2])
+      Issue.record("The push must throw")
+    } catch FeedbinError.invalidResponse {
+    } catch {
+      Issue.record("Unexpected error: \(error)")
+    }
+  }
+
+  /// The answer of the second batch does not match the contract. The error
+  /// names only the first batch as answered, so the IDs of the second batch
+  /// stay queued.
+  @Test(arguments: ["DELETE", "POST"], [(status: 202, body: "[1001]"), (status: 200, body: "[1]")])
+  func laterBatchWithANonConformingAnswerIsNotAnswered(method: String, second: (status: Int, body: String)) async {
+    let answers = BatchAnswers(firstBody: "[1,2]", second: second)
+    let client = FeedbinClient(
+      username: "user@example.com", password: "fake-password", send: { try await answers.send($0) })
+
+    do {
+      _ =
+        method == "DELETE"
+        ? try await client.deleteUnreadEntries(Array(1...1001)) : try await client.createUnreadEntries(Array(1...1001))
+      Issue.record("The push must throw")
+    } catch let partial as PartialReadStatePush {
+      #expect(partial.appliedIDs == [1, 2])
+      #expect(partial.answeredIDs == Array(1...1000))
+      #expect(partial.cause is FeedbinError)
+    } catch {
+      Issue.record("Unexpected error: \(error)")
     }
   }
 

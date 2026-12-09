@@ -904,12 +904,12 @@ final class SyncEngine {
     )
   }
 
-  /// Push the queued read and unread IDs to Feedbin. A push retires only the
-  /// IDs that Feedbin reports as applied and whose intent did not change during
-  /// the request. Feedbin leaves out an ID that the account cannot reach, for
-  /// example an entry of a feed without a subscription. A successful answer that
-  /// leaves out a queued unread ID drops the ID from the queue. A failed request
-  /// keeps every ID of its queue. A call during an account save does nothing.
+  /// Push the queued read and unread IDs to Feedbin in batches. A push retires
+  /// only the applied IDs whose intent did not change during the request.
+  /// Feedbin leaves out an ID that the account cannot reach, for example an
+  /// entry of a feed without a subscription; an answered batch drops such an
+  /// unread ID. A failed batch keeps its IDs and the IDs of each later batch
+  /// queued. A call during an account save does nothing.
   func pushPendingReads() async {
     guard accountSave == nil else { return }
     await runReadPush()
