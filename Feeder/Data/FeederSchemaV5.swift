@@ -3,15 +3,10 @@ import SwiftData
 
 /// Fifth versioned schema for the Feeder persistent store, and the live one.
 ///
-/// V5 adds two models for the category assignment sync (`STACK.md § 5`):
-/// `CategoryAssignmentRecord` and `CloudSyncState`. `Feed`, `Entry`,
-/// `Folder`, and `Category` are unchanged, yet declared here in full: the
+/// Every model is declared here in full, also an unchanged one: the
 /// relationships must resolve to V5's types for the model graph to stay
-/// internally consistent. `FeederMigrationPlan.stages` states why the V4→V5
-/// stage is lightweight.
-///
-/// Live code uses the unqualified typealiases in `Feeder/Models/`, which
-/// point at the nested types here.
+/// internally consistent. Live code uses the unqualified typealiases in
+/// `Feeder/Models/`, which point at the nested types here.
 enum FeederSchemaV5: VersionedSchema {
   static var versionIdentifier: Schema.Version { Schema.Version(5, 0, 0) }
 
@@ -169,10 +164,15 @@ enum FeederSchemaV5: VersionedSchema {
     }
   }
 
-  /// The sync state of the category assignment records. The store holds at
-  /// most one row.
+  /// The sync state of the category assignment records.
   @Model
   final class CloudSyncState {
+    /// The same value in every instance, so the store holds at most one row:
+    /// the save of a second instance replaces the stored row. Fetch the row
+    /// before an insert: two inserts in one save make SwiftData log a fatal
+    /// logic error.
+    @Attribute(.unique)
+    private(set) var singletonKey: Int = 0
     /// The serialized state of the cloud engine.
     var engineState: Data?
     var zoneGeneration: Int = 0

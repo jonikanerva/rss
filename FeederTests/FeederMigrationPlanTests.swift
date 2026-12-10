@@ -7,12 +7,8 @@ import Testing
 /// Migration framework tests. These guard the contract that user data
 /// (folders, categories with display name + description + sortOrder,
 /// classified entries with `primaryCategory` / `primaryFolder`, feeds)
-/// survives a `ModelContainer` open. V1→V2 drops the dead
-/// `Entry.detectedLanguage` column, V2→V3 drops the unread
-/// `Entry.formattedDate` column, V3→V4 drops `Category.keywords`, and V4→V5
-/// adds the empty category assignment models, all via lightweight stages; the
-/// suite asserts both the plan shape and the on-disk round-trip across the
-/// stages.
+/// survives a `ModelContainer` open. The suite asserts both the plan shape
+/// and the on-disk round-trip across the stages of `FeederMigrationPlan`.
 @Suite("FeederMigrationPlan")
 struct FeederMigrationPlanTests {
   // MARK: - Plan shape
@@ -31,12 +27,25 @@ struct FeederMigrationPlanTests {
     )
   }
 
+  /// No `.custom` stage is needed because no changed field is an input to a
+  /// denormalized display field — see `STACK.md` § 5.
   @Test
   func planHasOneLightweightStagePerAdjacentPair() {
-    // Each stage only drops a column or adds an empty model. No `.custom`
-    // stage is needed because no changed field is an input to a denormalized
-    // display field — see `STACK.md` § 5.
-    #expect(FeederMigrationPlan.stages.count == 4)
+    let stages: [[ObjectIdentifier]] = FeederMigrationPlan.stages.map { stage in
+      guard case .lightweight(let from, let to) = stage else {
+        Issue.record("Expected only lightweight stages")
+        return []
+      }
+      return [ObjectIdentifier(from), ObjectIdentifier(to)]
+    }
+    #expect(
+      stages == [
+        [ObjectIdentifier(FeederSchemaV1.self), ObjectIdentifier(FeederSchemaV2.self)],
+        [ObjectIdentifier(FeederSchemaV2.self), ObjectIdentifier(FeederSchemaV3.self)],
+        [ObjectIdentifier(FeederSchemaV3.self), ObjectIdentifier(FeederSchemaV4.self)],
+        [ObjectIdentifier(FeederSchemaV4.self), ObjectIdentifier(FeederSchemaV5.self)],
+      ]
+    )
   }
 
   @Test
@@ -168,14 +177,16 @@ struct FeederMigrationPlanTests {
     context.insert(
       CategoryAssignmentRecord(
         entryID: 999, publishedAt: Date(timeIntervalSince1970: 1_700_000_000), label: "test_cat",
-        needsUpload: true, labelPending: false, needsDelete: false))
+        needsUpload: false, labelPending: true, needsDelete: false))
     context.insert(CloudSyncState(engineState: Data([1]), zoneGeneration: 2, zonesToDelete: [0, 1], currentZoneConfirmed: true))
     try context.save()
 
     let record = try #require(try context.fetch(FetchDescriptor<CategoryAssignmentRecord>()).first)
     #expect(record.entryID == 999)
     #expect(record.label == "test_cat")
-    #expect(record.needsUpload)
+    #expect(!record.needsUpload)
+    #expect(record.labelPending)
+    #expect(!record.needsDelete)
     let state = try #require(try context.fetch(FetchDescriptor<CloudSyncState>()).first)
     #expect(state.engineState == Data([1]))
     #expect(state.zoneGeneration == 2)
@@ -265,7 +276,7 @@ struct FeederMigrationPlanTests {
       let context = ModelContext(container)
       context.insert(
         CategoryAssignmentRecord(
-          entryID: 12_345, publishedAt: publishedAt, label: "persisted_cat", needsUpload: true, labelPending: true,
+          entryID: 12_345, publishedAt: publishedAt, label: "persisted_cat", needsUpload: true, labelPending: false,
           needsDelete: true))
       context.insert(
         CloudSyncState(engineState: Data([7, 8]), zoneGeneration: 3, zonesToDelete: [1, 2], currentZoneConfirmed: true))
@@ -281,13 +292,43 @@ struct FeederMigrationPlanTests {
     #expect(record.publishedAt == publishedAt)
     #expect(record.label == "persisted_cat")
     #expect(record.needsUpload)
-    #expect(record.labelPending)
+    #expect(!record.labelPending)
     #expect(record.needsDelete)
     let state = try #require(try context.fetch(FetchDescriptor<CloudSyncState>()).first)
     #expect(state.engineState == Data([7, 8]))
     #expect(state.zoneGeneration == 3)
     #expect(state.zonesToDelete == [1, 2])
     #expect(state.currentZoneConfirmed)
+  }
+
+  /// The store holds at most one `CloudSyncState` row: a save of a second
+  /// instance, also from another context, replaces the stored row.
+  @Test
+  @MainActor
+  func cloudSyncStateKeepsOneRowOnDisk() throws {
+    let folder = try Self.makeTemporaryFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let storeURL = folder.appending(path: "Feeder.store")
+    let schema = Schema(versionedSchema: FeederSchemaV5.self)
+    let configuration = ModelConfiguration(schema: schema, url: storeURL)
+    do {
+      let container = try ModelContainer(
+        for: schema, migrationPlan: FeederMigrationPlan.self, configurations: configuration)
+      let first = ModelContext(container)
+      first.insert(CloudSyncState(zoneGeneration: 1, zonesToDelete: [0]))
+      try first.save()
+      let second = ModelContext(container)
+      second.insert(CloudSyncState(zoneGeneration: 2, zonesToDelete: [0, 1], currentZoneConfirmed: true))
+      try second.save()
+    }
+
+    let reopened = try ModelContainer(
+      for: schema, migrationPlan: FeederMigrationPlan.self, configurations: configuration)
+    let states = try ModelContext(reopened).fetch(FetchDescriptor<CloudSyncState>())
+    #expect(states.count == 1)
+    #expect(states.first?.zoneGeneration == 2)
+    #expect(states.first?.zonesToDelete == [0, 1])
+    #expect(states.first?.currentZoneConfirmed == true)
   }
 
   /// Open the store at `storeURL` with the V5 schema and the migration plan,
@@ -332,6 +373,9 @@ struct FeederMigrationPlanTests {
 
     #expect(entries.count == 1)
     let entry = entries.first
+    #expect(entry?.feedbinEntryID == 12_345)
+    #expect(entry?.publishedAt == Date(timeIntervalSince1970: 1_700_000_000))
+    #expect(entry?.isRead == true)
     #expect(entry?.feed?.feedbinSubscriptionID == 7)
     #expect(entry?.feed?.feedbinFeedID == 700)
     #expect(entry?.primaryCategory == "persisted_cat")
@@ -367,6 +411,7 @@ struct FeederMigrationPlanTests {
     )
     entry.feed = feed
     entry.isClassified = true
+    entry.isRead = true
     entry.primaryCategory = "persisted_cat"
     entry.primaryFolder = "persisted_folder"
     entry.plainText = "persisted plain text"
@@ -407,6 +452,7 @@ struct FeederMigrationPlanTests {
     )
     entry.feed = feed
     entry.isClassified = true
+    entry.isRead = true
     entry.primaryCategory = "persisted_cat"
     entry.primaryFolder = "persisted_folder"
     entry.plainText = "persisted plain text"
@@ -447,6 +493,7 @@ struct FeederMigrationPlanTests {
     )
     entry.feed = feed
     entry.isClassified = true
+    entry.isRead = true
     entry.primaryCategory = "persisted_cat"
     entry.primaryFolder = "persisted_folder"
     entry.plainText = "persisted plain text"
@@ -500,6 +547,7 @@ struct FeederMigrationPlanTests {
     )
     entry.feed = feed
     entry.isClassified = true
+    entry.isRead = true
     entry.primaryCategory = "persisted_cat"
     entry.primaryFolder = "persisted_folder"
     entry.plainText = "persisted plain text"
