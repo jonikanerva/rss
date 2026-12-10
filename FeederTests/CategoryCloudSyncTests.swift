@@ -1,3 +1,4 @@
+import CloudKit
 import Foundation
 import Testing
 
@@ -115,6 +116,17 @@ struct CategoryCloudSyncTests {
 
     #expect(await provider.callCount == 1)
     #expect(try await writer.fetchEntrySnapshot(feedbinEntryID: Self.entryID)?.primaryCategory == "tech")
+  }
+
+  /// Only a device without an account classifies without the sync. A status
+  /// that does not decide is a failed fetch.
+  @Test
+  func accountStatusDecidesTheSync() throws {
+    #expect(try CloudKitCategoryStore.syncs(with: .available))
+    #expect(try !CloudKitCategoryStore.syncs(with: .noAccount))
+    #expect(try !CloudKitCategoryStore.syncs(with: .restricted))
+    #expect(throws: CKError.self) { try CloudKitCategoryStore.syncs(with: .temporarilyUnavailable) }
+    #expect(throws: CKError.self) { try CloudKitCategoryStore.syncs(with: .couldNotDetermine) }
   }
 
   @Test

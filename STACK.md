@@ -335,7 +335,7 @@ Commit `c27208c3b1f588b9a6332110196a2458f8c4d139`, the base of the removal, hold
 - **Record:** one CloudKit record in the default zone of the private database for each article. The record name is the Feedbin entry ID; the fields are `publishedAt` and `label`. Feeder never changes or deletes a record.
 - **Read:** the drain fetches the records of each chunk of pending articles. An article with a record whose label exists on the device takes that category with no provider request; another label is ignored. A failed fetch stops the drain (`.offline`, transient) before a provider request.
 - **Write:** the drain saves one record after the store write of a category that no record gave. A failed save is logged and not tried again.
-- **Off:** the sync is off without `FEEDER_ICLOUD_SYNC`, in a test host, the headless host, or a preview, and without an available iCloud account.
+- **Off:** the sync is off without `FEEDER_ICLOUD_SYNC`, in a test host, the headless host, or a preview, and on a device without an iCloud account (`noAccount` or `restricted`). An account status that does not decide makes the fetch or the save fail.
 
 ---
 

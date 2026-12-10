@@ -26,8 +26,8 @@ nonisolated struct CategoryCloudFetchFailure: ClassificationFailure {
   var retryDisposition: ClassificationRetry { .transient(retryAfter: nil) }
 }
 
-/// The records of `STACK.md § 5 → Category sync`. Without an available iCloud
-/// account, the store has no records and saves nothing.
+/// The records of `STACK.md § 5 → Category sync`. On a device without an
+/// iCloud account, the store has no records and saves nothing.
 ///
 /// Create it only in a build that signs the CloudKit entitlement
 /// (`TaxonomySyncGate`): CloudKit stops the app for a container that the
@@ -43,7 +43,7 @@ nonisolated struct CloudKitCategoryStore: CategoryCloudStore {
   private let container = CKContainer(identifier: containerIdentifier)
 
   func labels(for entryIDs: [Int]) async throws -> [Int: String] {
-    guard try await isAccountAvailable() else { return [:] }
+    guard try await syncs() else { return [:] }
     var labels: [Int: String] = [:]
     for start in stride(from: 0, to: entryIDs.count, by: Self.requestItemLimit) {
       let recordIDs = entryIDs[start..<min(start + Self.requestItemLimit, entryIDs.count)].map {
@@ -67,7 +67,7 @@ nonisolated struct CloudKitCategoryStore: CategoryCloudStore {
   }
 
   func save(_ record: CategoryRecord) async throws {
-    guard try await isAccountAvailable() else { return }
+    guard try await syncs() else { return }
     let cloudRecord = CKRecord(recordType: Self.recordType, recordID: CKRecord.ID(recordName: String(record.entryID)))
     cloudRecord[Self.publishedAtKey] = record.publishedAt
     cloudRecord[Self.labelKey] = record.label
@@ -79,15 +79,25 @@ nonisolated struct CloudKitCategoryStore: CategoryCloudStore {
     }
   }
 
-  /// Only an available account syncs. Every other status classifies as
-  /// without the sync.
-  private func isAccountAvailable() async throws -> Bool {
-    try await container.accountStatus() == .available
+  private func syncs() async throws -> Bool {
+    try Self.syncs(with: await container.accountStatus())
+  }
+
+  /// True for an available account, false for a device without an account.
+  /// A status that does not decide throws: the fetch or the save fails.
+  static func syncs(with status: CKAccountStatus) throws -> Bool {
+    switch status {
+    case .available: return true
+    case .noAccount, .restricted: return false
+    default: throw CKError(.accountTemporarilyUnavailable)
+    }
   }
 
   /// CloudKit runs these calls at a low priority by default. Classification
-  /// waits for each call, so it runs at the user-initiated priority.
+  /// waits for each call, so it runs at the user-initiated priority. A
+  /// cancelled task starts no request (`STACK.md § 15 → Concurrency`).
   private func withDatabase<Value>(_ body: @Sendable (CKDatabase) async throws -> Value) async throws -> Value {
+    try Task.checkCancellation()
     let configuration = CKOperation.Configuration()
     configuration.qualityOfService = .userInitiated
     return try await container.privateCloudDatabase.configuredWith(configuration: configuration, group: nil, body: body)
