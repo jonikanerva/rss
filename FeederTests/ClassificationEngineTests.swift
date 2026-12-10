@@ -443,64 +443,6 @@ struct ClassificationEngineTests {
     #expect(techCount == entryIDs.count - 1)
   }
 
-  /// The category timeline and its unread badge, as the article list and the
-  /// sidebar read them.
-  private func categoryTimeline(
-    _ reader: DataReader, _ category: String
-  ) async throws -> (ids: [PersistentIdentifier], unread: Int) {
-    let result = try await reader.fetchEntrySections(
-      scope: .category(category), showRead: false, cutoffDate: .distantPast,
-      window: .firstPage(limit: 100))
-    let counts = try await reader.fetchUnreadCountsSnapshot(cutoffDate: .distantPast)
-    return (result.allEntryIDs, counts.categoryCounts[category] ?? 0)
-  }
-
-  /// A reclassification keeps the previous category until a new result
-  /// commits. An always-aborting provider leaves every article pending, in its
-  /// old timeline and badge, and never misclassified. The fixed provider then
-  /// replaces each assignment and keeps the timeline order.
-  @Test
-  func reclassifyAllAbortKeepsArticlesReadableUntilRecovery() async throws {
-    let (engine, writer, provider) = try await makeEngineAndWriter()
-    let reader = await DataWriterTestSupport.makeReader(sharing: writer)
-    let entryIDs = try await seedEntries(writer, count: 3)
-    await engine.classifyUnclassified(writer: writer)
-    let before = try await categoryTimeline(reader, "tech")
-    #expect(before.ids.count == entryIDs.count)
-    #expect(before.unread == entryIDs.count)
-
-    await provider.configureErrors(
-      FakeClassificationFailure(batchAbort: .modelRejected), count: Int.max)
-    await engine.reclassifyAll(writer: writer)
-
-    #expect(await provider.callCount == entryIDs.count + 1)
-    #expect(engine.lastAbort == .modelRejected)
-    for id in entryIDs {
-      let snapshot = try await writer.fetchEntrySnapshot(feedbinEntryID: id)
-      #expect(snapshot?.isClassified == false, "Entry \(id) must stay pending a new result")
-      #expect(snapshot?.primaryCategory == "tech", "Entry \(id) must keep its previous category")
-    }
-    let during = try await categoryTimeline(reader, "tech")
-    #expect(during.ids == before.ids)
-    #expect(during.unread == before.unread)
-
-    await provider.configureErrors(FakeClassificationFailure(batchAbort: nil), count: 0)
-    await provider.configureCategory("world")
-    await engine.classifyUnclassified(writer: writer)
-
-    for id in entryIDs {
-      let snapshot = try await writer.fetchEntrySnapshot(feedbinEntryID: id)
-      #expect(snapshot?.isClassified == true)
-      #expect(snapshot?.primaryCategory == "world")
-    }
-    #expect(try await categoryTimeline(reader, "tech").ids.isEmpty)
-    let after = try await categoryTimeline(reader, "world")
-    #expect(after.ids == before.ids, "Recovery must not change the timeline order")
-    #expect(after.unread == entryIDs.count)
-    #expect(engine.lastAbort == nil)
-    #expect(engine.isClassifying == false)
-  }
-
   // MARK: - 8. Abort visibility: lastAbort lifecycle
 
   /// An aborted batch surfaces its mapped cause, and the next clean batch clears

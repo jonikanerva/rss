@@ -68,28 +68,15 @@ extension MemoryClassificationKeyStore: ClassificationKeyStore {}
 final class ClassificationSettingsModel {
   enum KeyState { case loading, missing, saved }
 
-  enum ReclassificationPrompt: Equatable {
-    case idle
-    case afterKeyProbe
-    case afterKeyEditorCloses
-    case showing(target: String)
-  }
-
   private(set) var provider: ClassificationProviderKind
   private(set) var keyState: KeyState
   private(set) var keyRevision = 0
   private(set) var vercelModel: VercelDecisionModel
-  private(set) var reclassificationPrompt: ReclassificationPrompt = .idle
   let isInert: Bool
   private let store: any ClassificationKeyStore
 
   var hasStoredKey: Bool { keyState == .saved }
   var isLoadingKey: Bool { keyState == .loading }
-
-  var reclassificationTarget: String? {
-    guard case .showing(let target) = reclassificationPrompt else { return nil }
-    return target
-  }
 
   init(
     provider: ClassificationProviderKind? = nil,
@@ -112,7 +99,6 @@ final class ClassificationSettingsModel {
     keyRevision &+= 1
     if !isInert { ClassificationProviderKind.persist(provider) }
     keyState = provider == .appleFM ? .missing : .loading
-    reclassificationPrompt = .afterKeyProbe
     return true
   }
 
@@ -121,7 +107,6 @@ final class ClassificationSettingsModel {
     guard model != vercelModel else { return false }
     vercelModel = model
     if !isInert { VercelDecisionModel.persist(model) }
-    if hasStoredKey { reclassificationPrompt = .showing(target: targetName(for: .vercel)) }
     return true
   }
 
@@ -138,14 +123,11 @@ final class ClassificationSettingsModel {
     }
     guard !Task.isCancelled, provider == selected, keyRevision == revision else { return }
     keyState = state
-    guard reclassificationPrompt == .afterKeyProbe else { return }
-    reclassificationPrompt = selected == .appleFM || state == .saved ? .showing(target: targetName(for: selected)) : .idle
   }
 
   /// Must delete before the add: an update keeps the access list of the old
   /// item. When the delete completes and the add fails, no key is saved.
   func save(_ key: String, for provider: ClassificationProviderKind) async throws {
-    let hadKey = hasStoredKey
     try await store.remove(provider: provider)
     do {
       try await store.add(key, provider: provider)
@@ -154,7 +136,6 @@ final class ClassificationSettingsModel {
       throw error
     }
     commitKeyChange(.saved, for: provider)
-    if !hadKey, provider == self.provider { reclassificationPrompt = .afterKeyEditorCloses }
   }
 
   func removeKey(for provider: ClassificationProviderKind) async throws {
@@ -162,25 +143,8 @@ final class ClassificationSettingsModel {
     commitKeyChange(.missing, for: provider)
   }
 
-  func keyEditorClosed() {
-    guard reclassificationPrompt == .afterKeyEditorCloses else { return }
-    reclassificationPrompt = .showing(target: targetName(for: provider))
-  }
-
-  func dismissReclassificationPrompt() {
-    guard case .showing = reclassificationPrompt else { return }
-    reclassificationPrompt = .idle
-  }
-
   private func commitKeyChange(_ state: KeyState, for provider: ClassificationProviderKind) {
     if self.provider == provider { keyState = state }
     keyRevision &+= 1
-  }
-
-  private func targetName(for provider: ClassificationProviderKind) -> String {
-    switch provider {
-    case .appleFM: provider.displayName
-    case .vercel: "\(vercelModel.shortName) through Vercel AI Gateway"
-    }
   }
 }

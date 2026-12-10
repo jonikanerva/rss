@@ -376,7 +376,7 @@ struct AppleFMProviderPolicyTests {
     let writer = try await fixture(entryCount: 2)
     let (engine, provider, _) = try await engineWaitingAfterAStop(writer)
     await provider.configureHold(true)
-    let run = Task { await engine.reclassifyAll(writer: writer) }
+    let run = Task { await engine.classifyUnclassified(writer: writer) }
     try await waitUntil("the run sends a request") { await provider.callCount == 2 }
     // `applyPreviewState` clears `isClassifying`, as before the first progress report of the run.
     engine.applyPreviewState(lastAbort: .rateLimited, provider: .appleFM)

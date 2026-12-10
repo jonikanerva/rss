@@ -427,7 +427,7 @@ struct TransientEntrySkipTests {
   }
 
   @Test
-  func oneShotsKeepTheStrikesAndBothResetsClearThem() async throws {
+  func oneShotsKeepTheStrikesAndAConfigurationChangeClearsThem() async throws {
     let writer = try await makeWriter()
     let start = Date().addingTimeInterval(-3600)
     let stuck = try await persist(writer, ["Stuck"], firstID: 1001, newest: start)[0]
@@ -439,10 +439,6 @@ struct TransientEntrySkipTests {
       await engine.classifyUnclassified(writer: writer)
       #expect(engine.currentEntryFailures.strikes(for: stuck) == run)
     }
-    await engine.reclassifyAll(writer: writer)
-    #expect(await provider.requestedTitles.filter { $0 == "Stuck" }.count == 4)
-    #expect(engine.currentEntryFailures.strikes(for: stuck) == 1)
-    try await expectPending(writer, id: stuck)
     engine.configurationChanged(writer: writer)
     #expect(engine.currentEntryFailures == TransientEntryFailures())
     engine.stopContinuousClassification()

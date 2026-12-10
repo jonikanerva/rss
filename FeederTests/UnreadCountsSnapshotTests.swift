@@ -72,12 +72,11 @@ struct UnreadCountsSnapshotFetchTests {
     #expect(snapshot.unreadIDByFolder.isEmpty)
   }
 
-  /// A reset entry keeps its previous assignment on both axes until a new
-  /// result commits. A new entry has no assignment: All Articles lists and
-  /// counts it, and no folder or category does. An empty label matches no
-  /// timeline.
+  /// A classified entry shows on both axes. A new entry has no assignment:
+  /// All Articles lists and counts it, and no folder or category does. An
+  /// empty label matches no timeline.
   @Test
-  func pendingAndUnassignedEntriesStayReadable() async throws {
+  func classifiedAndUnassignedEntriesStayReadable() async throws {
     let writer = try await makeWriter()
     let reader = await DataWriterTestSupport.makeReader(sharing: writer)
     try await seedFeed(writer)
@@ -86,7 +85,6 @@ struct UnreadCountsSnapshotFetchTests {
     let fresh = try FeedbinFixtures.entry(id: 1202, title: "Fresh", published: "2026-01-01T11:00:00Z")
     _ = try await writer.persistEntries([assigned], unreadIDs: Set([1201]))
     try await classify(writer, id: 1201, category: "apple")
-    try await writer.resetClassification()
     _ = try await writer.persistEntries([fresh], unreadIDs: Set([1202]))
 
     let snapshot = try await reader.fetchUnreadCountsSnapshot(cutoffDate: .distantPast)
@@ -94,14 +92,13 @@ struct UnreadCountsSnapshotFetchTests {
     #expect(snapshot.unreadFeedbinEntryIDs == [1201, 1202])
     #expect(snapshot.categoryCounts == ["apple": 1])
     #expect(snapshot.folderCounts == ["tech": 1])
-    let pending = try #require(await writer.fetchEntrySnapshot(feedbinEntryID: 1201))
+    let classified = try #require(await writer.fetchEntrySnapshot(feedbinEntryID: 1201))
     let unassigned = try #require(await writer.fetchEntrySnapshot(feedbinEntryID: 1202))
-    #expect(!pending.isClassified)
     #expect(unassigned.primaryCategory.isEmpty)
     let expected: [(EntryScope, [PersistentIdentifier])] = [
-      (.all, [unassigned.persistentModelID, pending.persistentModelID]),
-      (.category("apple"), [pending.persistentModelID]),
-      (.folder("tech"), [pending.persistentModelID]),
+      (.all, [unassigned.persistentModelID, classified.persistentModelID]),
+      (.category("apple"), [classified.persistentModelID]),
+      (.folder("tech"), [classified.persistentModelID]),
       (.category(""), []),
       (.folder(""), []),
     ]
