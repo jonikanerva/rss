@@ -9,7 +9,7 @@ import SwiftUI
 @MainActor
 enum PreviewSupport {
   static func makeContainer() -> ModelContainer {
-    let schema = Schema(versionedSchema: FeederSchemaV5.self)
+    let schema = Schema(versionedSchema: FeederSchemaV4.self)
     let configuration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
     do {
       return try ModelContainer(
