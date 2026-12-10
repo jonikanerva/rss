@@ -249,6 +249,22 @@ struct CategoryAssignmentSyncTests {
 
   // MARK: - Fetched changes
 
+  @Test("The record read of a send returns no record while saves wait for a committed fetch")
+  func recordsWaitForCommittedFetch() async throws {
+    let (sync, engine, writer) = try await readySync()
+    try await writer.applyClassification(entryID: 1, result: shareable(1, "tech"))
+    let handler = try #require(engine.handler)
+    #expect(await handler.records(for: [1]).count == 1)
+
+    engine.saveFailures[1] = .zoneNotFound
+    await sync.sendForBackgroundRun()
+    #expect(await handler.records(for: [1]).isEmpty)
+
+    #expect(await sync.fetchBeforeDrain() == .committed)
+    #expect(await handler.records(for: [1]).count == 1)
+    await sync.stop()
+  }
+
   @Test("A fetch applies each valid record with no classification, and one invalid record changes nothing else")
   func fetchAppliesValidRecords() async throws {
     let (sync, engine, writer) = try await readySync(entries: [1, 2, 3])
@@ -774,6 +790,10 @@ struct ClassificationCategoryAssignmentTests {
     #expect(try await assignedCategory(1, in: writer) == uncategorizedLabel)
     #expect(try await assignedCategory(2, in: writer) == uncategorizedLabel)
     #expect(try await writer.testAssignmentRows().isEmpty)
+    // The same link records a shareable result.
+    _ = try await writer.persistEntries(try Fixtures.entries([3]), unreadIDs: [3])
+    try await writer.applyClassification(entryID: 3, result: Fixtures.shareable(3, "tech"))
+    #expect(try await writer.testAssignmentRows().map(\.entryID) == [3])
   }
 
   @Test("Only a resolved provider result is shareable")

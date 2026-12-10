@@ -80,7 +80,9 @@ struct DataWriterCategoryAssignmentTests {
     await writer.attachCategoryAssignmentLink(Fixtures.readingLink)
     try await writer.testInsertAssignment(entryID: 4, label: "world")
     _ = try await writer.persistEntries(try Fixtures.entries([4]), unreadIDs: [4])
+    _ = try await writer.purgeEntriesOlderThan(30)
     #expect(try await assignedCategory(4, in: writer) == "world")
+    #expect(try await writer.testAssignmentRows().filter(\.needsDelete).map(\.entryID) == [1, 4, 7])
   }
 
   // MARK: - Reclassify All
