@@ -4,10 +4,11 @@ import Observation
 
 // MARK: - Gate
 
-/// Decides whether a launch uses the real iCloud key-value store.
+/// Decides whether a launch uses the real iCloud stores: the key-value store of
+/// the taxonomy and the CloudKit database of the categories.
 nonisolated enum TaxonomySyncGate {
-  /// True only in the owner builds that sign the iCloud key-value store
-  /// entitlement (`STACK.md § 15 → Taxonomy sync`).
+  /// True only in the owner builds that sign the iCloud entitlements
+  /// (`STACK.md § 15 → Taxonomy sync`).
   static var isOptedIn: Bool {
     #if FEEDER_ICLOUD_SYNC
       return true

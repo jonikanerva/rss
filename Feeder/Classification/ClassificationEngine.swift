@@ -103,16 +103,19 @@ final class ClassificationEngine {
   private var entryFailures = TransientEntryFailures()
   private let providerFactoryOverride: (@Sendable () -> any ClassificationProvider)?
   private let sleep: @Sendable (Duration) async throws -> Void
+  private let categoryCloud: (any CategoryCloudStore)?
 
   /// A test and a preview start with no hold: their setup counts as complete.
   init(
     providerFactoryOverride: (@Sendable () -> any ClassificationProvider)? = nil,
     sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
-    holds: Set<ClassificationHold> = []
+    holds: Set<ClassificationHold> = [],
+    categoryCloud: (any CategoryCloudStore)? = nil
   ) {
     self.providerFactoryOverride = providerFactoryOverride
     self.sleep = sleep
     self.holds = holds
+    self.categoryCloud = categoryCloud
   }
 
   private var canStartTask: Bool { holds.isEmpty }
@@ -363,7 +366,8 @@ final class ClassificationEngine {
       reportEntryFailures: failureReporter,
       reportCommittedResults: { await MainActor.run { self.unreportedCommitVersion &+= 1 } },
       reportLoopWait: waitReporter,
-      isBackgroundDrain: isBackground)
+      isBackgroundDrain: isBackground,
+      categoryCloud: categoryCloud)
     // The engine owns this off-main task and waits for its predecessor before any work.
     let task = Task.detached(priority: .utility) {
       _ = await previous?.value
@@ -472,12 +476,15 @@ final class ClassificationEngine {
   /// A headless launch gets the no-op provider, so it never reaches
   /// `buildProvider()` or its Keychain read. A launch with the Feedbin account
   /// starts with the setup hold; the headless host and previews start with
-  /// none.
+  /// none. Only an owner build syncs the categories through iCloud.
   static func make(environment: [String: String]) -> ClassificationEngine {
     if HeadlessMode.isEnabled(in: environment) {
       return ClassificationEngine(providerFactoryOverride: { HeadlessClassificationProvider() })
     }
-    return ClassificationEngine(holds: HeadlessMode.usesFeedbinAccount(in: environment) ? [.setupIncomplete] : [])
+    let syncsCategories = TaxonomySyncGate.isOptedIn && TaxonomySyncGate.allowsLiveStore(in: environment)
+    return ClassificationEngine(
+      holds: HeadlessMode.usesFeedbinAccount(in: environment) ? [.setupIncomplete] : [],
+      categoryCloud: syncsCategories ? CloudKitCategoryStore() : nil)
   }
 }
 
@@ -498,6 +505,8 @@ nonisolated struct ClassificationRunner: Sendable {
   /// A background drain gives an article that it cannot send, or whose
   /// request fails, no fallback, no skip, and no strike.
   var isBackgroundDrain = false
+  /// Nil turns the category sync off (`STACK.md § 2 → Frameworks`).
+  var categoryCloud: (any CategoryCloudStore)?
 
   /// `initialWait` delays the first batch: the rest of a wait that a stop
   /// cancelled.
@@ -539,6 +548,7 @@ nonisolated struct ClassificationRunner: Sendable {
     guard let categories = try? await writer.fetchCategoryDefinitions(), !categories.isEmpty else {
       return .completed(0)
     }
+    let categoryLabels = Set(categories.map(\.label))
     guard let firstChunk = try? await writer.fetchUnclassifiedInputs(cutoffDate: cutoffDate, limit: chunkSize),
       !firstChunk.isEmpty
     else {
@@ -578,12 +588,28 @@ nonisolated struct ClassificationRunner: Sendable {
     while !chunk.isEmpty, !Task.isCancelled {
       let pending = chunk.filter { !attemptedIDs.contains($0.entryID) }
       if pending.isEmpty { break }
+      let recordLabels: [Int: String]
+      do {
+        recordLabels = try await categoryCloud?.labels(for: pending.map(\.entryID)) ?? [:]
+      } catch {
+        if !Task.isCancelled {
+          let cause = error as NSError
+          Self.logger.error(
+            "The fetch of categories from iCloud failed: \(cause.domain, privacy: .public) \(cause.code, privacy: .public) \(String(describing: error), privacy: .private)"
+          )
+        }
+        return await abort(CategoryCloudFetchFailure(), completed: completed, reportedCompleted: reportedCompleted)
+      }
       let ordered = pending.filter { !failures.sendsLast($0.entryID) } + pending.filter { failures.sendsLast($0.entryID) }
       for input in ordered {
         if Task.isCancelled { break }
         attemptedIDs.insert(input.entryID)
         let result: ClassificationResult
-        if failures.requiresFallback(input.entryID) {
+        // A record label that the device does not hold is ignored.
+        let recordLabel = recordLabels[input.entryID].flatMap { categoryLabels.contains($0) ? $0 : nil }
+        if let recordLabel {
+          result = ClassificationResult(entryID: input.entryID, categoryLabel: recordLabel)
+        } else if failures.requiresFallback(input.entryID) {
           if isBackgroundDrain { continue }
           let strikes = failures.strikes(for: input.entryID)
           Self.logger.notice(
@@ -651,6 +677,9 @@ nonisolated struct ClassificationRunner: Sendable {
         if Task.isCancelled {
           return await cancelledBatch(completed: completed, reportedCompleted: reportedCompleted)
         }
+        if recordLabel == nil, let categoryCloud {
+          await save(result, of: input, to: categoryCloud)
+        }
         let now = ContinuousClock.now
         // Report at most once per 200 ms: every report hops to MainActor.
         if now - lastProgress >= .milliseconds(200) {
@@ -679,6 +708,19 @@ nonisolated struct ClassificationRunner: Sendable {
     }
     await reportProgress(.outcome(nil))
     return .completed(completed)
+  }
+
+  /// One save; a failed save is logged and never retried.
+  private func save(_ result: ClassificationResult, of input: ClassificationInput, to cloud: any CategoryCloudStore) async {
+    do {
+      try await cloud.save(CategoryRecord(entryID: input.entryID, publishedAt: input.publishedAt, label: result.categoryLabel))
+    } catch {
+      guard !Task.isCancelled else { return }
+      let cause = error as NSError
+      Self.logger.error(
+        "The save of the category of entry \(input.entryID, privacy: .private) to iCloud failed: \(cause.domain, privacy: .public) \(cause.code, privacy: .public) \(String(describing: error), privacy: .private)"
+      )
+    }
   }
 
   private func progressSnapshot(completed: Int, remaining: Int, provider: String) -> ProgressSnapshot {

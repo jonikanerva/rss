@@ -9,6 +9,7 @@ nonisolated struct ClassificationInput: Sendable {
   let title: String
   let body: String
   let url: String
+  let publishedAt: Date
 }
 
 /// Classification result, applied to an `Entry` on a background actor.
