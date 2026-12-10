@@ -80,7 +80,8 @@ nonisolated struct CloudKitCategoryStore: CategoryCloudStore {
   }
 
   private func syncs() async throws -> Bool {
-    try Self.syncs(with: await container.accountStatus())
+    try Task.checkCancellation()
+    return try Self.syncs(with: await container.accountStatus())
   }
 
   /// True for an available account, false for a device without an account.
