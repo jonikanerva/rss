@@ -101,6 +101,21 @@ struct DataWriterOffMainExecutorTests {
 
     #expect(written.value?.folders.map(\.label) == ["tech"])
   }
+
+  /// The category assignment sync runs these at each start and each fetch.
+  @Test
+  func categoryAssignmentReadAndApplyRunOffMainWhenAwaitedFromMainActor() async throws {
+    let container = try DataWriterTestSupport.makeInMemoryContainer()
+    let writer = await DataWriter.makeDetached(
+      modelContainer: container, defaultsFlagStore: InMemoryFlagStore())
+
+    let outcome = try await writer.applyFetchedCategoryAssignments(
+      [CategoryAssignmentFixtures.value(1, "tech")], deleted: [])
+    let state = try await writer.categoryAssignmentQueueState()
+
+    #expect(outcome.appliedEntryCount == 0)
+    #expect(state.changes == [.saveZone(generation: 0)])
+  }
 }
 
 @MainActor

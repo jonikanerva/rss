@@ -101,4 +101,7 @@ nonisolated enum PerformanceSignpostName {
   static let taxonomySnapshot: StaticString = "taxonomy-snapshot"
   /// The apply of a taxonomy value from iCloud on the writer actor.
   static let taxonomyApply: StaticString = "taxonomy-apply"
+  /// The apply of fetched category assignments from iCloud on the writer
+  /// actor.
+  static let categoryAssignmentApply: StaticString = "category-assignment-apply"
 }

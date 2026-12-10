@@ -63,6 +63,8 @@ final class ForegroundSession {
   @ObservationIgnored
   private let taxonomySync: TaxonomySync?
   @ObservationIgnored
+  private let categoryAssignmentSync: CategoryAssignmentSync?
+  @ObservationIgnored
   private var scenePhase: ScenePhase?
   /// The task of pull to refresh, Try Again, or a new sign-in (`requestSync()`).
   @ObservationIgnored
@@ -81,13 +83,15 @@ final class ForegroundSession {
 
   init(
     syncEngine: SyncEngine, classificationEngine: ClassificationEngine, periodicSync: PeriodicSyncControl? = nil,
-    backgroundRefreshSchedule: BackgroundRefreshSchedule = .none, taxonomySync: TaxonomySync? = nil
+    backgroundRefreshSchedule: BackgroundRefreshSchedule = .none, taxonomySync: TaxonomySync? = nil,
+    categoryAssignmentSync: CategoryAssignmentSync? = nil
   ) {
     self.syncEngine = syncEngine
     self.classificationEngine = classificationEngine
     self.periodicSync = periodicSync ?? .live(syncEngine)
     self.backgroundRefreshSchedule = backgroundRefreshSchedule
     self.taxonomySync = taxonomySync
+    self.categoryAssignmentSync = categoryAssignmentSync
   }
 
   // MARK: - Scene and sign-in
@@ -95,13 +99,15 @@ final class ForegroundSession {
   /// Each activation runs the read-state routine first. A periodic sync that
   /// starts in the same step waits for the routine before its first sync. The
   /// taxonomy sync runs from each activation to the background, also with no
-  /// signed-in account, so the setup shows the taxonomy of iCloud.
+  /// signed-in account, so the setup shows the taxonomy of iCloud. Each
+  /// activation also fetches the category assignments of iCloud.
   func sceneChanged(to phase: ScenePhase) {
     let previous = scenePhase
     scenePhase = phase
     switch phase {
     case .active where previous != .active:
       taxonomySync?.setActive(true)
+      categoryAssignmentSync?.applicationDidBecomeActive()
       startReadStateRoutine()
       applyForegroundSync()
       resumeClassification()
@@ -214,7 +220,8 @@ final class ForegroundSession {
     return next
   }
 
-  /// The sync, and then the classification drain, of a background run. A
+  /// The sync, the classification drain, and then the send of the category
+  /// assignments, of a background run. A
   /// second run joins the running work. A run starts no work when a scene is
   /// active, or started its periodic sync after `sessionStartsBeforeRun`. An
   /// expiration cancels the work only when no other run waits and no scene is
@@ -244,6 +251,7 @@ final class ForegroundSession {
       if !Task.isCancelled, syncEngine.account.isSignedIn, let writer = syncEngine.writer {
         await classificationEngine.runBackgroundDrain(writer: writer)
       }
+      if !Task.isCancelled { await categoryAssignmentSync?.sendForBackgroundRun() }
       if backgroundWork.id == id { backgroundWork = .idle }
     }
     backgroundWork = .running(id: id, work: work, waitingRuns: 0)

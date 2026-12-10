@@ -101,6 +101,8 @@ final class ClassificationEngine {
   /// is what drops a late report from a replaced runner.
   @ObservationIgnored
   private var entryFailures = TransientEntryFailures()
+  @ObservationIgnored
+  private var categoryAssignmentFetch: (@Sendable () async -> Void)?
   private let providerFactoryOverride: (@Sendable () -> any ClassificationProvider)?
   private let sleep: @Sendable (Duration) async throws -> Void
 
@@ -121,6 +123,12 @@ final class ClassificationEngine {
   /// It starts no task: the sign-in starts the session.
   func setupCompleted() {
     holds.remove(.setupIncomplete)
+  }
+
+  /// The fetch of the category assignment sync before each drain. A task
+  /// that starts after this call uses it.
+  func attachCategoryAssignmentFetch(_ fetch: (@Sendable () async -> Void)?) {
+    categoryAssignmentFetch = fetch
   }
 
   func startContinuousClassification(writer: DataWriter) {
@@ -372,7 +380,8 @@ final class ClassificationEngine {
       reportEntryFailures: failureReporter,
       reportCommittedResults: { await MainActor.run { self.unreportedCommitVersion &+= 1 } },
       reportLoopWait: waitReporter,
-      isBackgroundDrain: isBackground)
+      isBackgroundDrain: isBackground,
+      fetchCategoryAssignments: categoryAssignmentFetch)
     // The engine owns this off-main task and waits for its predecessor before any work.
     let task = Task.detached(priority: .utility) {
       _ = await previous?.value
@@ -511,6 +520,9 @@ nonisolated struct ClassificationRunner: Sendable {
   /// A background drain gives an article that it cannot send, or whose
   /// request fails, no fallback, no skip, and no strike.
   var isBackgroundDrain = false
+  /// Runs before a drain that has pending entries. A fetched assignment
+  /// classifies its entry with no provider request.
+  var fetchCategoryAssignments: (@Sendable () async -> Void)?
 
   /// `initialWait` delays the first batch: the rest of a wait that a stop
   /// cancelled.
@@ -575,11 +587,20 @@ nonisolated struct ClassificationRunner: Sendable {
     guard let categories = try? await writer.fetchCategoryDefinitions(), !categories.isEmpty else {
       return .completed(0)
     }
-    guard let firstChunk = try? await writer.fetchUnclassifiedInputs(cutoffDate: cutoffDate, limit: chunkSize),
+    guard var firstChunk = try? await writer.fetchUnclassifiedInputs(cutoffDate: cutoffDate, limit: chunkSize),
       !firstChunk.isEmpty
     else {
       if !Task.isCancelled { await reportProgress(.outcome(nil)) }
       return .completed(0)
+    }
+    if let fetchCategoryAssignments {
+      await fetchCategoryAssignments()
+      guard !Task.isCancelled else { return .cancelled }
+      firstChunk = (try? await writer.fetchUnclassifiedInputs(cutoffDate: cutoffDate, limit: chunkSize)) ?? []
+      guard !firstChunk.isEmpty else {
+        await reportProgress(.outcome(nil))
+        return .completed(0)
+      }
     }
     // A cloud provider reads its key from the Keychain when it is built.
     guard !Task.isCancelled else { return .cancelled }
@@ -627,7 +648,7 @@ nonisolated struct ClassificationRunner: Sendable {
           )
           result = ClassificationResult(entryID: input.entryID, categoryLabel: uncategorizedLabel)
         } else if shouldSkipClassification(title: input.title, body: input.body) {
-          result = ClassificationResult(entryID: input.entryID, categoryLabel: uncategorizedLabel)
+          result = ClassificationResult(entryID: input.entryID, categoryLabel: uncategorizedLabel, isShareable: true)
         } else {
           let language = detectLanguage("\(input.title) \(input.body.prefix(500))")
           if let supportedLanguages, !supportedLanguages.contains(language) {
@@ -763,11 +784,11 @@ nonisolated func resolveClassification(
     guard validLabels.contains(category) || category == uncategorizedLabel else {
       throw VercelClassificationError.invalidResponse
     }
-    return ClassificationResult(entryID: input.entryID, categoryLabel: category)
+    return ClassificationResult(entryID: input.entryID, categoryLabel: category, isShareable: true)
   case .generative(let category, let confidence):
     let label = validLabels.contains(category) ? category : uncategorizedLabel
     let gatedLabel = applyConfidenceGate(label: label, llmConfidence: confidence)
-    return ClassificationResult(entryID: input.entryID, categoryLabel: gatedLabel)
+    return ClassificationResult(entryID: input.entryID, categoryLabel: gatedLabel, isShareable: true)
   }
 }
 

@@ -15,6 +15,16 @@ nonisolated struct ClassificationInput: Sendable {
 nonisolated struct ClassificationResult: Sendable {
   let entryID: Int
   let categoryLabel: String
+  /// True only for a provider result and for the content check of
+  /// `shouldSkipClassification`. Every fallback stays local
+  /// (`STACK.md § 5 → Category assignment sync`).
+  let isShareable: Bool
+
+  init(entryID: Int, categoryLabel: String, isShareable: Bool = false) {
+    self.entryID = entryID
+    self.categoryLabel = categoryLabel
+    self.isShareable = isShareable
+  }
 }
 
 /// Category definition, passed to classification as a `Sendable` value.

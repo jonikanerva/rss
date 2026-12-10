@@ -471,4 +471,60 @@ struct ForegroundSessionTests {
     #expect(submits.marks == 0)
     #expect(await client.unreadIDsCallCount == 0)
   }
+
+  // MARK: - Category assignment sync
+
+  /// A session whose background run ends with the send of the category
+  /// assignments, over one pending article that the drain classifies.
+  private func makeAssignmentSession(client: FakeFeedbinClient) async throws -> (
+    ForegroundSession, CategoryAssignmentSync, FakeCategoryAssignmentCloudEngine, DataWriter, SyncEngine
+  ) {
+    let (engine, writer) = try await makeEngine(client: client)
+    try await CategoryAssignmentFixtures.seed(writer, entries: [1])
+    await client.setSubscriptionsResponse([try FeedbinFixtures.subscription(id: 1, feedId: 100)])
+    await client.setUnreadIDsResponse([1])
+    let factory = FakeCloudEngineFactory()
+    let assignments = factory.makeSync()
+    await assignments.attach(writer: writer)
+    await assignments.waitForOwnedFetches()
+    let session = ForegroundSession(
+      syncEngine: engine, classificationEngine: makeClassification(), periodicSync: RecordingPeriodicSync().control,
+      categoryAssignmentSync: assignments)
+    return (session, assignments, try #require(factory.latest), writer, engine)
+  }
+
+  @Test("A background run sends the category assignments after the drain")
+  func backgroundRunSendsAfterTheDrain() async throws {
+    let (session, assignments, cloud, writer, _) = try await makeAssignmentSession(client: FakeFeedbinClient())
+
+    let outcome = try await BoundedTask { await session.runBackgroundWork(sessionStartsBeforeRun: 0) }
+      .value("the background work ends")
+
+    #expect(outcome == .workEnded)
+    #expect(try await assignedCategory(1, in: writer) == "tech")
+    #expect(cloud.sendCount == 1)
+    #expect(cloud.sentRecords.map(\.label) == ["tech"])
+    await assignments.stop()
+  }
+
+  @Test("An expired background run sends nothing")
+  func expiredRunSendsNothing() async throws {
+    let client = FakeFeedbinClient()
+    let pagesGate = AsyncGate()
+    defer { pagesGate.open() }
+    await client.holdEntryPages(until: pagesGate)
+    let (session, assignments, cloud, _, engine) = try await makeAssignmentSession(client: client)
+    session.sceneChanged(to: .background)
+
+    let run = BoundedTask { await session.runBackgroundWork(sessionStartsBeforeRun: session.sessionStartCount) }
+    try await waitUntil("the page fetch starts") { await client.fetchEntryPagesCallCount == 1 }
+    run.cancel()
+    #expect(try await run.value("the run ends") == .expired)
+    pagesGate.open()
+    try await waitUntil("the sync stops") { await !engine.isSyncing }
+    for _ in 0..<20 { await Task.yield() }
+    try await BoundedTask { await assignments.stop() }.value("the sync stops")
+
+    #expect(cloud.sendCount == 0)
+  }
 }
