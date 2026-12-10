@@ -5,7 +5,7 @@ import Testing
 
 /// Pins the read of one stored article for the iPhone reader: the reader
 /// shows these values and reads no `Entry` model. The production writer and
-/// reader run on one in-memory container (`STACK.md § 14`).
+/// reader run on one in-memory container (`STACK.md § 13`).
 @Suite("DataReader article content", .serialized)
 struct DataReaderArticleContentTests {
   @Test("The read returns the stored article with the feed favicon")

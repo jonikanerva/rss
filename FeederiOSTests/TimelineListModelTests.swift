@@ -8,7 +8,7 @@ import UIKit
 /// Pins the loaded window of the iPhone article list: the canonical order,
 /// the keyset pages, the refresh of the window, and the read filter. The
 /// production writer and reader run on one in-memory container
-/// (`STACK.md § 14`).
+/// (`STACK.md § 13`).
 @MainActor
 @Suite("Timeline list model", .serialized)
 struct TimelineListModelTests {

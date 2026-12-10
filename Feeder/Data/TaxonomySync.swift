@@ -7,7 +7,7 @@ import Observation
 /// Decides whether a launch uses the real iCloud key-value store.
 nonisolated enum TaxonomySyncGate {
   /// True only in the owner builds that sign the iCloud key-value store
-  /// entitlement (`STACK.md § 16 → Taxonomy sync`).
+  /// entitlement (`STACK.md § 15 → Taxonomy sync`).
   static var isOptedIn: Bool {
     #if FEEDER_ICLOUD_SYNC
       return true

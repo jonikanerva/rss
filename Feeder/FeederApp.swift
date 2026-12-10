@@ -220,7 +220,7 @@ final class FeederAppDelegate: NSObject, NSApplicationDelegate {
 
   func applicationWillTerminate(_ notification: Notification) {
     // Keep this call synchronous: the process exits when this method returns,
-    // so a Task or an actor hop started here can be lost (`STACK.md § 14`).
+    // so a Task or an actor hop started here can be lost (`STACK.md § 13`).
     syncEngine?.recordUnflushedReads()
   }
 }
