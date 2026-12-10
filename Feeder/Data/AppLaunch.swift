@@ -37,9 +37,13 @@ enum AppLaunch {
   /// The on-disk store is `Feeder.store` in the Application Support folder of
   /// the app. `FeederMigrationPlan` carries an older store forward with
   /// lightweight stages, so it migrates up on the first launch.
+  /// `cloudKitDatabase: .none` is required: with the CloudKit entitlement of
+  /// an owner build, the default mirrors the store to iCloud, and the store
+  /// does not open because the schema has unique attributes.
   static func makeStoreConfiguration(isStoredInMemoryOnly: Bool) -> ModelConfiguration {
     let schema = Schema(versionedSchema: FeederSchemaV4.self)
-    return ModelConfiguration("Feeder", schema: schema, isStoredInMemoryOnly: isStoredInMemoryOnly)
+    return ModelConfiguration(
+      "Feeder", schema: schema, isStoredInMemoryOnly: isStoredInMemoryOnly, cloudKitDatabase: .none)
   }
 
   static func openContainer(_ configuration: ModelConfiguration) throws -> ModelContainer {
