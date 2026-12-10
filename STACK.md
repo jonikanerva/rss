@@ -364,7 +364,7 @@ Default answer to "should we add a library?" is **no** — especially for what A
 
 ## 7. Stack-specific reject-list additions
 
-Hard rules for this stack; the code-review workflow checks the applicable entries. `.swift-format` enforces the ban on force-unwraps and `try!` (`NeverForceUnwrap`, `NeverUseForceTry`). Review enforces every other entry.
+Hard rules for this stack; the code-review workflow checks the applicable entries. `.swift-format` enforces the ban on force-unwraps and `try!` (`NeverForceUnwrap`, `NeverUseForceTry`). A test that an entry names pins that entry. Review checks the other entries.
 
 **Concurrency — prohibited pattern → replacement:**
 
@@ -585,7 +585,7 @@ Treat time like any other external input. Work in UTC everywhere internally — 
 
 ## 12. Best practices source
 
-`consultant` fetches Apple's current best practices and Human Interface Guidelines via the `ctx7` tool (see `~/.claude/rules/context7.md`) before every design and review pass, and cites the doc / HIG section in its reports. Topics include: Swift Concurrency, SwiftData `@ModelActor` and schema migration, Observation framework, `NavigationSplitView`, keyboard navigation patterns, accessibility, focus management, Dynamic Type.
+`consultant` fetches Apple's current best practices and Human Interface Guidelines via the `ctx7` tool (see `~/.claude/rules/context7.md`) when an API, a platform rule, or a design decision is uncertain, and cites the doc / HIG section in its reports. Topics include: Swift Concurrency, SwiftData `@ModelActor` and schema migration, Observation framework, `NavigationSplitView`, keyboard navigation patterns, accessibility, focus management, Dynamic Type.
 
 Training-data memory is not an acceptable source for API syntax or HIG specifics.
 
