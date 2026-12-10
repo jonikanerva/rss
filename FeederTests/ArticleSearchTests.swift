@@ -8,7 +8,7 @@ import Testing
 /// whose title, site name, or summary matches, ignores case and diacritics,
 /// matches special characters literally, and never changes the canonical
 /// order or the paging seams. The production writer and reader run on one
-/// shared in-memory container (`STACK.md § 14`).
+/// shared in-memory container (`STACK.md § 13`).
 @Suite("Article search", .serialized)
 struct ArticleSearchTests {
   private static let base = Date(timeIntervalSince1970: 1_750_000_000)

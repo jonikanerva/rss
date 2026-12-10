@@ -13,7 +13,7 @@ import Testing
 /// suppression: every write that changes the visible window must show in the
 /// fetches that the view consumes. It runs the production writer and reader on
 /// one shared in-memory container; the serial unit-target run caps coordinator
-/// pressure (`STACK.md § 14`), because `.serialized` orders tests within the
+/// pressure (`STACK.md § 13`), because `.serialized` orders tests within the
 /// suite only.
 @Suite("DataReader keyset paging", .serialized)
 struct DataReaderPagingTests {

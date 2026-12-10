@@ -9,7 +9,7 @@ import Testing
 /// reserves its domain line with the placeholder in every no-domain case
 /// and never renders an empty `Text`. Runs against the production writer +
 /// reader pair on one shared in-memory container; concurrent-coordinator
-/// pressure is capped by the serial unit-target run (`STACK.md § 14`),
+/// pressure is capped by the serial unit-target run (`STACK.md § 13`),
 /// `.serialized` only orders tests within the suite.
 @Suite("DataReader row projection", .serialized)
 struct DataReaderProjectionTests {

@@ -8,7 +8,7 @@ import Observation
 /// the taxonomy and the CloudKit database of the categories.
 nonisolated enum TaxonomySyncGate {
   /// True only in the owner builds that sign the iCloud entitlements
-  /// (`STACK.md § 16 → Taxonomy sync`).
+  /// (`STACK.md § 15 → Taxonomy sync`).
   static var isOptedIn: Bool {
     #if FEEDER_ICLOUD_SYNC
       return true

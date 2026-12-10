@@ -185,8 +185,8 @@ struct SyncStatusView: View {
 
 // MARK: - Previews
 
-/// Preview-only state seed covering each `SyncStatusView` variant the
-/// applicable-states checklist requires (`STACK.md § 0`), plus the
+/// Preview-only state seed covering each `SyncStatusView` variant of the
+/// applicable states (`STACK.md § 0`), plus the
 /// classification-progress cases. Each case seeds both engines, so the fetch
 /// and categorize rows can appear together. No production path reads it.
 private enum SyncStatusPreviewState {

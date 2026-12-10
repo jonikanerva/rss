@@ -56,7 +56,7 @@ Click **Always Allow** on each dialog. A later `make install` with the same
 certificate keeps the access, so the dialog does not show again.
 
 `make install` stops before the build when the Mac has no Apple Development
-identity for the team. See `STACK.md` § 16 for the signing rule and § 8 for
+identity for the team. See `STACK.md` § 15 for the signing rule and § 8 for
 how Feeder stores secrets.
 
 ## Status

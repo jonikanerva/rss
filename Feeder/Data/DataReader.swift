@@ -9,7 +9,7 @@ import os.signpost
 /// `ModelContext` sits on the same container as `DataWriter` and the SwiftUI
 /// main context, so `PersistentIdentifier`s stay resolvable through
 /// `model(for:)` on the render and selection path, and its own actor keeps a
-/// read from queuing behind the writer's backlog (`STACK.md § 14`).
+/// read from queuing behind the writer's backlog (`STACK.md § 13`).
 ///
 /// Read-only by contract: zero `insert`, zero `save`, `autosaveEnabled =
 /// false`. A `ModelContext` fetch includes the context's pending changes, so a
@@ -30,7 +30,7 @@ actor DataReader: ModelActor {
     context.autosaveEnabled = false
     // Own executor instance: `DefaultSerialModelExecutor` would run the reader
     // on the main thread, and sharing the writer's instance would re-serialise
-    // reads behind writes (`STACK.md § 14`).
+    // reads behind writes (`STACK.md § 13`).
     self.modelExecutor = BackgroundSerialModelExecutor(
       modelContext: context, queueLabel: "com.calmdonut.feeder.datareader")
   }

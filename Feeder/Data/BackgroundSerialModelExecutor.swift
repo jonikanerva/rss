@@ -7,7 +7,7 @@ import SwiftData
 /// dedicated background serial `DispatchQueue`. `ModelActor` and
 /// `DefaultSerialModelExecutor` guarantee serialised access to the context, not
 /// background execution, so binding the executor here is what moves every one
-/// of the owning actor's methods off main (`STACK.md § 14`).
+/// of the owning actor's methods off main (`STACK.md § 13`).
 ///
 /// `nonisolated` is required: under `SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor`
 /// a bare class infers `@MainActor` and runs the actor back on main.

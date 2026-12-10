@@ -55,7 +55,7 @@ nonisolated struct AppDefaultsFlagStore: SeededDefaultsFlagStore {
 /// Off-main execution comes from the custom `BackgroundSerialModelExecutor`
 /// binding, not from the `ModelActor` conformance: `DefaultSerialModelExecutor`
 /// only serialises context access and runs on the awaiting caller's thread,
-/// which is main for every MainActor call site (`STACK.md § 14`). Every
+/// which is main for every MainActor call site (`STACK.md § 13`). Every
 /// actor-isolated method asserts the off-main invariant.
 actor DataWriter: ModelActor {
   nonisolated let modelExecutor: any ModelExecutor
@@ -81,7 +81,7 @@ actor DataWriter: ModelActor {
     context.autosaveEnabled = false
     // Own executor instance: `DefaultSerialModelExecutor` would run a write on
     // the caller's thread, and sharing the reader's instance would re-serialise
-    // reads behind writes (`STACK.md § 14`).
+    // reads behind writes (`STACK.md § 13`).
     self.modelExecutor = BackgroundSerialModelExecutor(
       modelContext: context, queueLabel: "com.calmdonut.feeder.datawriter")
   }
@@ -105,7 +105,7 @@ actor DataWriter: ModelActor {
 
   /// `rollback()` alone leaves a changed model's new value in place, and the
   /// next save writes it. Any fetch after `rollback()` prevents that; the
-  /// cause is unknown (`STACK.md § 14`). Keep the fetch after `rollback()`.
+  /// cause is unknown (`STACK.md § 13`). Keep the fetch after `rollback()`.
   private func discardPendingChanges() {
     modelContext.rollback()
     do {

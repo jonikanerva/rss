@@ -7,7 +7,7 @@ import os
 /// rows above them. Call `prepareForUpdate(from:to:)` immediately before the
 /// new sections are assigned. An arm ends at the next display pass at the
 /// latest. When the keeper does not arm, the native `List` behaviour applies
-/// (`STACK.md § 14`). The keeper also picks the row that Tab selects.
+/// (`STACK.md § 13`). The keeper also picks the row that Tab selects.
 final class ScrollAnchorKeeper: NSObject {
   private struct Pending {
     weak var table: NSTableView?
@@ -215,7 +215,7 @@ final class ScrollAnchorProbeView: NSView {
 
   private func surroundingScrollView() -> NSScrollView? {
     if let enclosingScrollView { return enclosingScrollView }
-    // The floating header copy needs this walk (`STACK.md § 14`).
+    // The floating header copy needs this walk (`STACK.md § 13`).
     var view = superview
     while let current = view {
       if let scrollView = current as? NSScrollView { return scrollView }

@@ -1,7 +1,7 @@
 import CloudKit
 import Foundation
 
-/// The category of one article in iCloud (`STACK.md § 5 → Category sync`).
+/// The category of one article in iCloud (`STACK.md § 2 → Frameworks`).
 nonisolated struct CategoryRecord: Sendable, Equatable {
   let entryID: Int
   let publishedAt: Date
@@ -20,13 +20,14 @@ nonisolated protocol CategoryCloudStore: Sendable {
   func save(_ record: CategoryRecord) async throws
 }
 
-/// A failed fetch of the categories of iCloud (`STACK.md § 5 → Category sync`).
+/// A failed fetch of the categories of iCloud. The drain stops before the
+/// provider requests of the chunk, and the loop backoff starts the next run.
 nonisolated struct CategoryCloudFetchFailure: ClassificationFailure {
   var batchAbort: ClassificationAbortReason? { .offline }
   var retryDisposition: ClassificationRetry { .transient(retryAfter: nil) }
 }
 
-/// The records of `STACK.md § 5 → Category sync`. On a device without an
+/// The category records of `STACK.md § 2 → Frameworks`. On a device without an
 /// iCloud account, the store has no records and saves nothing.
 ///
 /// Create it only in a build that signs the CloudKit entitlement
@@ -96,7 +97,7 @@ nonisolated struct CloudKitCategoryStore: CategoryCloudStore {
 
   /// CloudKit runs these calls at a low priority by default. Classification
   /// waits for each call, so it runs at the user-initiated priority. A
-  /// cancelled task starts no request (`STACK.md § 15 → Concurrency`).
+  /// cancelled task starts no request (`STACK.md § 9 → Stop rule`).
   private func withDatabase<Value>(_ body: @Sendable (CKDatabase) async throws -> Value) async throws -> Value {
     try Task.checkCancellation()
     let configuration = CKOperation.Configuration()

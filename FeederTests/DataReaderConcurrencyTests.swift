@@ -20,7 +20,7 @@ import Testing
 /// stress case run alone rather than beside siblings racing their own
 /// containers, and keeps the gated and event-ordering cases deterministic. It
 /// does not cap coordinators across suites — the `make test` gate disables
-/// target-wide parallelism for that (`STACK.md § 14`).
+/// target-wide parallelism for that (`STACK.md § 13`).
 @Suite("DataReader concurrency + freshness", .serialized)
 struct DataReaderConcurrencyTests {
   /// Writer and reader over one shared in-memory container, seeded with a feed

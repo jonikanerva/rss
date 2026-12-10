@@ -505,7 +505,7 @@ nonisolated struct ClassificationRunner: Sendable {
   /// A background drain gives an article that it cannot send, or whose
   /// request fails, no fallback, no skip, and no strike.
   var isBackgroundDrain = false
-  /// Nil turns the category sync off (`STACK.md § 5 → Category sync`).
+  /// Nil turns the category sync off (`STACK.md § 2 → Frameworks`).
   var categoryCloud: (any CategoryCloudStore)?
 
   /// `initialWait` delays the first batch: the rest of a wait that a stop

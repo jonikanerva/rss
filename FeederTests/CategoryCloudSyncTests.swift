@@ -35,7 +35,7 @@ extension FakeCategoryCloudStore: CategoryCloudStore {}
 
 private struct CloudTestError: Error {}
 
-/// The category sync through iCloud (`STACK.md § 5 → Category sync`).
+/// The category sync through iCloud (`STACK.md § 2 → Frameworks`).
 @Suite("Category sync through iCloud")
 struct CategoryCloudSyncTests {
   private static let entryID = 1001
