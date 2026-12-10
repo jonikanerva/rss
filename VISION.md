@@ -16,6 +16,19 @@ Help the user read their feeds calmly every day: articles arrive already sorted 
 
 ---
 
+## Audience and environment *(REQUIRED)*
+
+This section states the ordinary use of Feeder. `DOCTRINE.md` P9 uses it as the ordinary path.
+
+- One person uses Feeder: the developer-owner.
+- The owner uses one Mac and one iPhone. The owner does not use the two devices at the same time.
+- The owner has one iCloud account. Both devices are signed in to it.
+- The owner has one Feedbin account.
+- The devices are usually online. A period offline is ordinary.
+- A sign-out, an account switch, Reclassify All, and Start Over are rare.
+
+---
+
 ## Core Principles *(REQUIRED)*
 
 - **Chronology is canonical.**
