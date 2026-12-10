@@ -125,8 +125,8 @@ final class ClassificationEngine {
     holds.remove(.setupIncomplete)
   }
 
-  /// The fetch of the category assignment sync before each drain. A task
-  /// that starts after this call uses it.
+  /// The fetch of the category assignment sync before a drain. A task that
+  /// starts after this call uses it.
   func attachCategoryAssignmentFetch(_ fetch: (@Sendable () async -> Void)?) {
     categoryAssignmentFetch = fetch
   }
@@ -393,9 +393,9 @@ final class ClassificationEngine {
       case .once(let reset):
         let cutoff = articleCutoffDate()
         if reset { return await runner.runResetAndOneBatch(cutoffDate: cutoff) }
-        return await runner.runOneBatch(cutoffDate: cutoff)
+        return await runner.runOneBatch(cutoffDate: cutoff, assignmentFetch: .first)
       case .background:
-        return await runner.runOneBatch(cutoffDate: articleCutoffDate())
+        return await runner.runOneBatch(cutoffDate: articleCutoffDate(), assignmentFetch: .first)
       }
     }
     classificationTask = task
@@ -520,9 +520,19 @@ nonisolated struct ClassificationRunner: Sendable {
   /// A background drain gives an article that it cannot send, or whose
   /// request fails, no fallback, no skip, and no strike.
   var isBackgroundDrain = false
-  /// Runs before a drain that has pending entries. A fetched assignment
+  /// The fetch of the category assignment sync. A fetched assignment
   /// classifies its entry with no provider request.
   var fetchCategoryAssignments: (@Sendable () async -> Void)?
+
+  /// When a drain fetches the category assignments.
+  enum AssignmentFetch: Sendable {
+    /// Before the first read of pending entries: a one-shot drain.
+    case first
+    /// Only after the first read found pending entries: a batch of the loop.
+    case whenPending
+    /// No fetch: Reclassify All fetched before its reset.
+    case none
+  }
 
   /// `initialWait` delays the first batch: the rest of a wait that a stop
   /// cancelled.
@@ -551,6 +561,11 @@ nonisolated struct ClassificationRunner: Sendable {
 
   @discardableResult
   func runResetAndOneBatch(cutoffDate: Date) async -> ClassificationBatchOutcome {
+    // A failed fetch does not stop the reset.
+    if let fetchCategoryAssignments {
+      await fetchCategoryAssignments()
+      guard !Task.isCancelled else { return .cancelled }
+    }
     let provider = providerFactory()
     do {
       let categories = try await writer.fetchCategoryDefinitions()
@@ -565,27 +580,36 @@ nonisolated struct ClassificationRunner: Sendable {
     } catch {
       return await abort(error, completed: 0)
     }
-    return await runOneBatch(cutoffDate: cutoffDate, providerOverride: provider)
+    return await runOneBatch(cutoffDate: cutoffDate, providerOverride: provider, assignmentFetch: .none)
   }
 
   @discardableResult
   func runOneBatch(
-    cutoffDate: Date, chunkSize: Int = 50, providerOverride: (any ClassificationProvider)? = nil
+    cutoffDate: Date, chunkSize: Int = 50, providerOverride: (any ClassificationProvider)? = nil,
+    assignmentFetch: AssignmentFetch = .whenPending
   ) async -> ClassificationBatchOutcome {
     var failures = entryFailures
     let outcome = await runOneBatch(
-      cutoffDate: cutoffDate, chunkSize: chunkSize, providerOverride: providerOverride, failures: &failures)
+      cutoffDate: cutoffDate, chunkSize: chunkSize, providerOverride: providerOverride,
+      assignmentFetch: assignmentFetch, failures: &failures)
     if failures != entryFailures { await reportEntryFailures(failures) }
     return outcome
   }
 
   func runOneBatch(
     cutoffDate: Date, chunkSize: Int = 50, providerOverride: (any ClassificationProvider)? = nil,
-    failures: inout TransientEntryFailures
+    assignmentFetch: AssignmentFetch = .whenPending, failures: inout TransientEntryFailures
   ) async -> ClassificationBatchOutcome {
     guard !Task.isCancelled else { return .cancelled }
     guard let categories = try? await writer.fetchCategoryDefinitions(), !categories.isEmpty else {
       return .completed(0)
+    }
+    if !failures.keptResults.isEmpty {
+      if let outcome = await writeKeptResults(categories: categories, failures: &failures) { return outcome }
+    }
+    if assignmentFetch == .first, let fetchCategoryAssignments {
+      await fetchCategoryAssignments()
+      guard !Task.isCancelled else { return .cancelled }
     }
     guard var firstChunk = try? await writer.fetchUnclassifiedInputs(cutoffDate: cutoffDate, limit: chunkSize),
       !firstChunk.isEmpty
@@ -593,7 +617,7 @@ nonisolated struct ClassificationRunner: Sendable {
       if !Task.isCancelled { await reportProgress(.outcome(nil)) }
       return .completed(0)
     }
-    if let fetchCategoryAssignments {
+    if assignmentFetch == .whenPending, let fetchCategoryAssignments {
       await fetchCategoryAssignments()
       guard !Task.isCancelled else { return .cancelled }
       firstChunk = (try? await writer.fetchUnclassifiedInputs(cutoffDate: cutoffDate, limit: chunkSize)) ?? []
@@ -640,6 +664,7 @@ nonisolated struct ClassificationRunner: Sendable {
         if Task.isCancelled { break }
         attemptedIDs.insert(input.entryID)
         let result: ClassificationResult
+        var requestedProvider = false
         if failures.requiresFallback(input.entryID) {
           if isBackgroundDrain { continue }
           let strikes = failures.strikes(for: input.entryID)
@@ -655,6 +680,9 @@ nonisolated struct ClassificationRunner: Sendable {
             if isBackgroundDrain { continue }
             result = ClassificationResult(entryID: input.entryID, categoryLabel: uncategorizedLabel)
           } else {
+            // A fetched assignment can classify the entry during an earlier request.
+            guard (try? await writer.isEntryPending(input.entryID)) == true else { continue }
+            requestedProvider = true
             do {
               let response = try await provider.classify(title: input.title, body: input.body, url: input.url, categories: categories)
               try Task.checkCancellation()
@@ -695,12 +723,14 @@ nonisolated struct ClassificationRunner: Sendable {
         }
         do {
           try Task.checkCancellation()
-          try await writer.applyClassification(entryID: result.entryID, result: result)
+          guard try await writer.applyClassification(entryID: result.entryID, result: result) else { continue }
         } catch {
           if Task.isCancelled || error is CancellationError {
             return await cancelledBatch(completed: completed, reportedCompleted: reportedCompleted)
           }
-          continue
+          guard requestedProvider else { continue }
+          failures.keep(result)
+          return await stopAfterWriteFailure(completed: completed, reportedCompleted: reportedCompleted)
         }
         // Count the committed result before the cancellation check.
         completed += 1
@@ -736,6 +766,42 @@ nonisolated struct ClassificationRunner: Sendable {
     }
     await reportProgress(.outcome(nil))
     return .completed(completed)
+  }
+
+  /// Writes each kept provider result before any request. Returns the
+  /// outcome of a drain that stops, or nil when the drain continues.
+  private func writeKeptResults(
+    categories: [CategoryDefinition], failures: inout TransientEntryFailures
+  ) async -> ClassificationBatchOutcome? {
+    let labels = Set(categories.map(\.label)).union([uncategorizedLabel])
+    var committed = 0
+    for result in failures.keptResults {
+      guard labels.contains(result.categoryLabel) else {
+        failures.dropKept(result.entryID)
+        continue
+      }
+      do {
+        try Task.checkCancellation()
+        if try await writer.applyClassification(entryID: result.entryID, result: result) { committed += 1 }
+        failures.dropKept(result.entryID)
+      } catch {
+        if Task.isCancelled || error is CancellationError {
+          return await cancelledBatch(completed: committed, reportedCompleted: 0)
+        }
+        return await stopAfterWriteFailure(completed: committed, reportedCompleted: 0)
+      }
+    }
+    if committed > 0 { await reportCommittedResults() }
+    return nil
+  }
+
+  /// A failed write of a provider result stops the drain with the transient
+  /// disposition and no banner. The next drain writes the kept result first.
+  private func stopAfterWriteFailure(completed: Int, reportedCompleted: Int) async -> ClassificationBatchOutcome {
+    Self.logger.error("A classification result write failed; the drain stops and keeps the provider result")
+    if completed > reportedCompleted { await reportCommittedResults() }
+    await reportProgress(.terminal)
+    return .aborted(.transient(retryAfter: nil), completed: completed)
   }
 
   private func progressSnapshot(completed: Int, remaining: Int, provider: String) -> ProgressSnapshot {

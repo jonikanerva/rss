@@ -60,7 +60,9 @@ struct DataReaderConcurrencyTests {
     #expect(snap1.categoryCounts["apple"] == 1)
     #expect(snap1.categoryCounts["world_news"] == nil)
 
-    // The writer reclassifies that same row and commits.
+    // The writer reclassifies that same row and commits. A result applies
+    // only to a pending entry, so the reset comes first.
+    try await writer.resetClassification()
     try await writer.applyClassification(
       entryID: 9101,
       result: ClassificationResult(entryID: 9101, categoryLabel: "world_news"))

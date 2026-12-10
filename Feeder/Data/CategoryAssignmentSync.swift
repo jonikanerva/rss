@@ -1,23 +1,37 @@
 import Foundation
 import OSLog
 import Observation
+import os
+
+/// The result of one unit of work of the category assignment sync.
+nonisolated enum CategoryAssignmentUnitResult: Sendable, Equatable {
+  /// The operation ended without an error, and every store write of its
+  /// events committed.
+  case committed
+  case failed
+  case timedOut
+  case cancelled
+  /// The sync has no ready engine, or the engine was replaced.
+  case unavailable
+}
 
 /// Shares the category of each article between the devices of the user
 /// through the private iCloud database. `STACK.md § 5 → Category assignment
 /// sync` states the rules, and § 9 → Category assignment sync the task owners.
 @MainActor
 @Observable
-final class CategoryAssignmentSync: CategoryAssignmentCloudEventHandler {
+final class CategoryAssignmentSync {
   enum Phase {
     /// No engine: a build without the live engine, a test host, a preview,
-    /// or before `attach(writer:)`.
+    /// before `attach(writer:)`, or after a retire.
     case off
     case accountUnavailable(any CategoryAssignmentCloudEngine)
     case ready(any CategoryAssignmentCloudEngine)
   }
 
-  /// The longest wait for one fetch or one send. The wait then cancels the
-  /// operations of the engine.
+  typealias EngineFactory = @MainActor (Data?, any CategoryAssignmentCloudEventHandler) -> any CategoryAssignmentCloudEngine
+
+  /// The longest wait for one fetch or one send.
   nonisolated static let operationLimit: Duration = .seconds(30)
 
   /// Bumps after each apply that changed the category of an entry.
@@ -26,39 +40,41 @@ final class CategoryAssignmentSync: CategoryAssignmentCloudEventHandler {
   @ObservationIgnored
   private(set) var phase = Phase.off
   @ObservationIgnored
-  private let makeEngine: (@MainActor (Data?, CategoryAssignmentSync) -> any CategoryAssignmentCloudEngine)?
+  private let makeEngine: EngineFactory?
   @ObservationIgnored
   private let sleep: @Sendable (Duration) async throws -> Void
   @ObservationIgnored
   private var writer: DataWriter?
-  /// The current generation of the store, after the newest write of this
-  /// object.
+  /// Changes at each attach, stop, retire, and new engine. A callback or a
+  /// step after an await acts only while its token is current.
   @ObservationIgnored
-  private var generation = 0
-  /// Changes for each attach and each stop. A step that awaited checks it.
+  private var token = UUID()
+  /// The engine holds its handler weakly, so the sync keeps it.
   @ObservationIgnored
-  private var attachID = UUID()
+  private var engineHandler: EngineHandler?
+  /// True after a committed fetch of the current engine, until a save meets a
+  /// missing zone. Saves wait for it.
   @ObservationIgnored
-  private var inFlightFetch: (id: UUID, task: Task<Void, Never>)?
+  private var hasCommittedFetch = false
+  /// True after a retire, until the next owned trigger builds a new engine.
   @ObservationIgnored
-  private var activationFetch: Task<Void, Never>?
+  private var needsRestart = false
+  /// Operations of any engine that have not ended. A new engine starts only
+  /// when it is zero.
   @ObservationIgnored
-  private var followUpFetch: Task<Void, Never>?
-  /// True after a failed store write of fetched changes. Until the next
-  /// attach, no newer engine state is stored, so the next start fetches the
-  /// lost changes again.
+  private var runningOperations = 0
   @ObservationIgnored
-  private var holdsEngineState = false
-  /// True after a failed clear at a sign-out or an account switch. The next
-  /// sign-in clears first, so no result of the old account uploads.
+  private var inFlightFetch: (id: UUID, task: Task<CategoryAssignmentUnitResult, Never>)?
   @ObservationIgnored
-  private var needsAccountClear = false
+  private var ownedFetch: (id: UUID, task: Task<Void, Never>)?
+  @ObservationIgnored
+  private var retireCancel: Task<Void, Never>?
 
   nonisolated private static let logger = Logger(subsystem: "com.calmdonut.feeder", category: "CategoryAssignmentSync")
 
   /// A nil `makeEngine` keeps the sync off for the life of the object.
   init(
-    makeEngine: (@MainActor (Data?, CategoryAssignmentSync) -> any CategoryAssignmentCloudEngine)?,
+    makeEngine: EngineFactory?,
     sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
   ) {
     self.makeEngine = makeEngine
@@ -79,49 +95,32 @@ final class CategoryAssignmentSync: CategoryAssignmentCloudEventHandler {
 
   // MARK: - Lifecycle
 
-  /// Builds the engine from the stored engine state and rebuilds its queue
-  /// from the store. Call once for each store open.
+  /// Attaches the writer link, then builds the engine from the stored engine
+  /// state. Call once for each store open.
   func attach(writer: DataWriter) async {
     await stop()
-    guard let makeEngine else { return }
+    guard makeEngine != nil else { return }
     let id = UUID()
-    attachID = id
+    token = id
     self.writer = writer
-    holdsEngineState = false
-    needsAccountClear = false
-    let state: CategoryAssignmentQueueState
-    do {
-      state = try await writer.categoryAssignmentQueueState()
-    } catch {
-      Self.logger.error("The read of the category assignment state failed")
-      return
-    }
-    guard attachID == id else { return }
-    let engine = makeEngine(state.engineState, self)
-    generation = state.generation
-    phase = .accountUnavailable(engine)
-    let status = await engine.accountStatus()
-    // A sign-in event during the wait can already have entered `ready`.
-    guard attachID == id, case .accountUnavailable = phase else { return }
-    if status == .available {
-      await enterReady(engine, state: state)
-    } else {
-      await writer.attachCategoryAssignmentLink(link(recordsResults: false))
-    }
+    await writer.attachCategoryAssignmentLink(link(recordsResults: false))
+    guard token == id else { return }
+    await start(writer: writer, id: id)
   }
 
   /// Ends every task of this object and cancels the operations of the engine.
   func stop() async {
-    attachID = UUID()
-    activationFetch?.cancel()
-    activationFetch = nil
-    followUpFetch?.cancel()
-    followUpFetch = nil
+    token = UUID()
+    ownedFetch?.task.cancel()
+    ownedFetch = nil
     inFlightFetch?.task.cancel()
     inFlightFetch = nil
     let engine = engine
     let writer = writer
     phase = .off
+    engineHandler = nil
+    hasCommittedFetch = false
+    needsRestart = false
     self.writer = nil
     await writer?.attachCategoryAssignmentLink(nil)
     await engine?.cancelOperations()
@@ -129,204 +128,272 @@ final class CategoryAssignmentSync: CategoryAssignmentCloudEventHandler {
 
   /// Fetches the changes of iCloud at each activation of the app.
   func applicationDidBecomeActive() {
-    guard readyEngine != nil, activationFetch == nil else { return }
-    let id = attachID
-    activationFetch = Task {
-      await fetchChanges()
-      if attachID == id { activationFetch = nil }
+    guard writer != nil, readyEngine != nil || needsRestart, ownedFetch == nil else { return }
+    let id = UUID()
+    ownedFetch = (
+      id,
+      Task {
+        await restartIfNeeded()
+        _ = await fetchChanges()
+        if ownedFetch?.id == id { ownedFetch = nil }
+      }
+    )
+  }
+
+  /// Builds an engine for `id` and enters `ready` when the account is
+  /// available. The store reads run after each await.
+  private func start(writer: DataWriter, id: UUID) async {
+    guard let makeEngine else { return }
+    let state: Data?
+    do {
+      state = try await writer.categoryAssignmentEngineState()
+    } catch {
+      Self.logger.error("The read of the category assignment engine state failed")
+      return
     }
+    guard token == id else { return }
+    let handler = EngineHandler(token: id, sync: self)
+    let engine = makeEngine(state, handler)
+    engineHandler = handler
+    hasCommittedFetch = false
+    phase = .accountUnavailable(engine)
+    let status = await engine.accountStatus()
+    guard token == id, case .accountUnavailable = phase, status == .available else { return }
+    await enterReady(engine, id: id)
+  }
+
+  private func enterReady(_ engine: any CategoryAssignmentCloudEngine, id: UUID) async {
+    phase = .ready(engine)
+    await writer?.attachCategoryAssignmentLink(link(recordsResults: true))
+    guard token == id else { return }
+    await reconcile(id)
+    guard token == id else { return }
+    applicationDidBecomeActive()
+  }
+
+  /// Drops the current engine: its later events change nothing. The writer
+  /// link stays, so stored rows still apply to new entries.
+  private func retire(_ id: UUID) async {
+    guard token == id, let writer else { return }
+    token = UUID()
+    phase = .off
+    engineHandler = nil
+    hasCommittedFetch = false
+    needsRestart = true
+    await writer.attachCategoryAssignmentLink(link(recordsResults: false))
+  }
+
+  /// After a retire, builds a new engine from the stored engine state, but
+  /// only when no operation of an earlier engine still runs.
+  private func restartIfNeeded() async {
+    guard needsRestart, runningOperations == 0, let writer else { return }
+    needsRestart = false
+    let id = UUID()
+    token = id
+    await start(writer: writer, id: id)
   }
 
   // MARK: - Units of work
 
   /// The fetch before a classification drain. It joins a fetch in flight. A
   /// cancel of the caller cancels only a fetch that this call started.
-  func fetchBeforeDrain() async {
-    await fetchChanges()
+  @discardableResult
+  func fetchBeforeDrain() async -> CategoryAssignmentUnitResult {
+    await restartIfNeeded()
+    return await fetchChanges()
   }
 
   /// The send at the end of a background run of the iPhone.
-  func sendForBackgroundRun() async {
-    guard let engine = readyEngine, !Task.isCancelled else { return }
-    await runBounded(engine) { try await engine.sendChanges() }
+  @discardableResult
+  func sendForBackgroundRun() async -> CategoryAssignmentUnitResult {
+    guard let engine = readyEngine else { return .unavailable }
+    guard !Task.isCancelled else { return .cancelled }
+    let id = token
+    await reconcile(id)
+    return await runUnit(engine, id: id) { try await engine.sendChanges() }
   }
 
-  private func fetchChanges() async {
-    guard let engine = readyEngine, !Task.isCancelled else { return }
-    if let running = inFlightFetch {
-      _ = await running.task.valueUnlessCancelled()
-      return
+  private func fetchChanges() async -> CategoryAssignmentUnitResult {
+    guard let engine = readyEngine else { return .unavailable }
+    guard !Task.isCancelled else { return .cancelled }
+    if let running = inFlightFetch { return await running.task.valueUnlessCancelled() ?? .cancelled }
+    let id = token
+    let fetchID = UUID()
+    let task = Task { () -> CategoryAssignmentUnitResult in
+      let result = await runUnit(engine, id: id) { try await engine.fetchChanges() }
+      if inFlightFetch?.id == fetchID { inFlightFetch = nil }
+      guard result == .committed else { return result }
+      hasCommittedFetch = true
+      await reconcile(id)
+      return token == id ? .committed : .failed
     }
-    let id = UUID()
-    let task = Task {
-      await runBounded(engine) { try await engine.fetchChanges() }
-      if inFlightFetch?.id == id { inFlightFetch = nil }
-    }
-    inFlightFetch = (id, task)
-    await withTaskCancellationHandler {
+    inFlightFetch = (fetchID, task)
+    return await withTaskCancellationHandler {
       await task.value
     } onCancel: {
       task.cancel()
     }
   }
 
-  /// Runs `operation` for at most `operationLimit`. A timeout or a cancel
-  /// cancels the operations of the engine.
-  private func runBounded(
-    _ engine: any CategoryAssignmentCloudEngine, _ operation: @escaping @Sendable () async throws -> Void
-  ) async {
+  /// Runs one engine operation for at most `operationLimit`. The operation
+  /// starts only while the caller is not cancelled and `id` is current. A
+  /// cancel of the caller cancels the operation and waits for its end within
+  /// the limit. A timeout retires the engine and returns at once.
+  private func runUnit(
+    _ engine: any CategoryAssignmentCloudEngine, id: UUID,
+    _ operation: @escaping @MainActor () async throws -> Void
+  ) async -> CategoryAssignmentUnitResult {
+    guard !Task.isCancelled else { return .cancelled }
+    guard token == id else { return .unavailable }
+    let race = UnitRace()
     let limit = Self.operationLimit
-    await withTaskGroup(of: Bool.self) { group in
-      group.addTask {
-        do {
-          try await operation()
-        } catch {
-          if !(error is CancellationError) { Self.logger.error("A category assignment sync operation failed") }
+    let operationTask = Task {
+      guard !Task.isCancelled, token == id else {
+        race.post(.notAdmitted)
+        return
+      }
+      runningOperations += 1
+      race.markAdmitted()
+      var succeeded = true
+      do {
+        try await operation()
+      } catch {
+        succeeded = false
+        if !(error is CancellationError) { Self.logger.error("A category assignment sync operation failed") }
+      }
+      runningOperations -= 1
+      race.post(.ended(succeeded: succeeded))
+    }
+    let timer = Task { [sleep] in
+      try? await sleep(limit)
+      race.post(.timedOut)
+    }
+    defer { timer.cancel() }
+    var callerCancelled = false
+    while true {
+      let event: UnitRace.Event
+      if callerCancelled {
+        event = await race.next()
+      } else {
+        event = await withTaskCancellationHandler {
+          await race.next()
+        } onCancel: {
+          race.post(.callerCancelled)
         }
-        return true
       }
-      group.addTask { [sleep] in
-        try? await sleep(limit)
-        return false
+      switch event {
+      case .notAdmitted:
+        return callerCancelled ? .cancelled : .unavailable
+      case .ended(let succeeded):
+        if callerCancelled { return .cancelled }
+        return succeeded && token == id ? .committed : .failed
+      case .callerCancelled:
+        callerCancelled = true
+        operationTask.cancel()
+        if race.isAdmitted { await engine.cancelOperations() }
+      case .timedOut:
+        await retire(id)
+        retireCancel = Task { await engine.cancelOperations() }
+        return callerCancelled ? .cancelled : .timedOut
       }
-      let ended = await group.next() ?? false
-      if !ended || Task.isCancelled { await engine.cancelOperations() }
-      group.cancelAll()
     }
   }
 
   // MARK: - Events
 
-  func handle(_ event: CategoryAssignmentCloudEvent) async {
-    guard let writer, let engine else { return }
-    let id = attachID
+  fileprivate func handle(_ event: CategoryAssignmentCloudEvent, token eventToken: UUID) async {
+    guard eventToken == token, let writer, let engine else { return }
     switch event {
     case .stateUpdate(let data):
-      guard !holdsEngineState else { return }
       do {
         try await writer.saveCategoryAssignmentEngineState(data)
       } catch {
         Self.logger.error("The write of the category assignment engine state failed")
       }
     case .accountChange(let change):
-      await accountChanged(change, engine: engine, writer: writer)
-    case .fetchedZones(let modified, let deleted):
-      guard readyEngine != nil else { return }
-      await applyFetchedZones(modified: modified, deleted: deleted, engine: engine, writer: writer, id: id)
+      await accountChanged(change, engine: engine, writer: writer, id: eventToken)
+    case .fetchedZoneDeletions(let deletions):
+      guard readyEngine != nil, deletions.contains(where: { $0.zoneName == CategoryAssignmentCloudMapping.zoneName })
+      else { return }
+      do {
+        try await writer.deleteCategoryAssignmentRows()
+      } catch {
+        Self.logger.error("The delete of the category assignments after a zone delete failed")
+        await retire(eventToken)
+      }
     case .fetchedRecords(let modified, let deleted):
       guard readyEngine != nil else { return }
-      await applyFetchedRecords(modified: modified, deleted: deleted, engine: engine, writer: writer, id: id)
-    case .sentZones(let saved, let deleted, let failedDeletes):
-      guard readyEngine != nil else { return }
-      let gone = failedDeletes.filter { $0.failure == .notFound }.compactMap {
-        CategoryAssignmentCloudMapping.generation(zoneName: $0.zoneName)
-      }
-      do {
-        try await writer.applySentCategoryAssignmentZones(
-          saved: saved.compactMap(CategoryAssignmentCloudMapping.generation(zoneName:)),
-          deleted: deleted.compactMap(CategoryAssignmentCloudMapping.generation(zoneName:)) + gone)
-      } catch {
-        Self.logger.error("The write of sent category assignment zones failed")
-        return
-      }
-      guard attachID == id else { return }
-      engine.remove(gone.map { .deleteZone(generation: $0) })
+      await applyFetchedRecords(modified: modified, deleted: deleted, writer: writer, id: eventToken)
     case .sentRecords(let saved, let failedSaves, let deleted, let failedDeletes):
       guard readyEngine != nil else { return }
       await applySentRecords(
         saved: saved, failedSaves: failedSaves, deleted: deleted, failedDeletes: failedDeletes, engine: engine,
-        writer: writer, id: id)
+        writer: writer, id: eventToken)
     }
   }
 
-  func records(for saves: [CategoryAssignmentRecordID]) async -> [CategoryAssignmentCloudRecord] {
-    guard let writer, let engine = readyEngine else { return [] }
-    let values: [CategoryAssignmentRecordID: CategoryAssignmentValue]
+  fileprivate func records(for saves: [Int], token eventToken: UUID) async -> [CategoryAssignmentCloudRecord] {
+    guard eventToken == token, hasCommittedFetch, let writer, let engine = readyEngine else { return [] }
+    let values: [Int: CategoryAssignmentValue]
     do {
       values = try await writer.categoryAssignmentUploads(saves)
     } catch {
       Self.logger.error("The read of category assignment uploads failed")
       return []
     }
+    guard eventToken == token, hasCommittedFetch else { return [] }
     engine.remove(saves.filter { values[$0] == nil }.map { .saveRecord($0) })
-    return saves.compactMap { id in values[id].map { CategoryAssignmentCloudMapping.cloudRecord(id, $0) } }
+    return saves.compactMap { values[$0].map(CategoryAssignmentCloudMapping.cloudRecord) }
   }
 
-  /// A sign-out or an account switch stops the record of results before the
-  /// clear. After a failed clear, the sync stays unavailable.
+  /// A sign-out or an account switch drops the engine, deletes the copy rows
+  /// and the engine state, and builds a new engine. After a failed delete,
+  /// the sync stays off until the next attach.
   private func accountChanged(
-    _ change: CategoryAssignmentAccountChange, engine: any CategoryAssignmentCloudEngine, writer: DataWriter
+    _ change: CategoryAssignmentAccountChange, engine: any CategoryAssignmentCloudEngine, writer: DataWriter, id: UUID
   ) async {
-    let id = attachID
-    if change != .signIn || needsAccountClear {
-      phase = .accountUnavailable(engine)
-      await writer.attachCategoryAssignmentLink(link(recordsResults: false))
-      guard attachID == id else { return }
-      engine.remove(engine.pendingChanges)
-      do {
-        try await writer.clearCategoryAssignments()
-        needsAccountClear = false
-      } catch {
-        needsAccountClear = true
-        Self.logger.error("The clear of the category assignments after an account change failed")
-        return
-      }
-      guard attachID == id else { return }
-    }
-    guard change != .signOut else { return }
-    guard let state = try? await writer.categoryAssignmentQueueState(), attachID == id else { return }
-    await enterReady(engine, state: state)
-  }
-
-  private func applyFetchedZones(
-    modified: [String], deleted: [CategoryAssignmentZoneDeletion], engine: any CategoryAssignmentCloudEngine,
-    writer: DataWriter, id: UUID
-  ) async {
-    let existing = modified.compactMap(CategoryAssignmentCloudMapping.generation(zoneName:))
-    let gone = deleted.compactMap { CategoryAssignmentCloudMapping.generation(zoneName: $0.zoneName) }
-    guard !existing.isEmpty || !gone.isEmpty else { return }
-    let outcome: CategoryAssignmentZoneOutcome
-    do {
-      outcome = try await writer.applyFetchedCategoryAssignmentZones(existing: existing, deleted: gone)
-    } catch {
-      holdsEngineState = true
-      Self.logger.error("The write of fetched category assignment zones failed")
+    if change == .signIn {
+      guard case .accountUnavailable = phase else { return }
+      await enterReady(engine, id: id)
       return
     }
-    guard attachID == id else { return }
-    engine.remove(gone.map { .deleteZone(generation: $0) })
-    if outcome.movedFrom != nil {
-      await rebuildQueue(engine, writer: writer, id: id)
-    } else {
-      engine.add(outcome.addedZoneDeletes.map { .deleteZone(generation: $0) })
+    let newID = UUID()
+    token = newID
+    phase = .off
+    engineHandler = nil
+    hasCommittedFetch = false
+    needsRestart = false
+    await writer.attachCategoryAssignmentLink(link(recordsResults: false))
+    guard token == newID else { return }
+    do {
+      try await writer.clearCategoryAssignments()
+    } catch {
+      Self.logger.error("The clear of the category assignments after an account change failed")
+      return
     }
+    guard token == newID else { return }
+    await start(writer: writer, id: newID)
   }
 
   private func applyFetchedRecords(
-    modified: [CategoryAssignmentCloudRecord], deleted: [CategoryAssignmentCloudRecordName],
-    engine: any CategoryAssignmentCloudEngine, writer: DataWriter, id: UUID
+    modified: [CategoryAssignmentCloudRecord], deleted: [CategoryAssignmentCloudRecordName], writer: DataWriter,
+    id: UUID
   ) async {
     let values = modified.compactMap(CategoryAssignmentCloudMapping.assignment)
     if values.count < modified.count {
       Self.logger.notice("Ignored \(modified.count - values.count, privacy: .public) invalid category assignment records")
     }
-    let deletions = deleted.compactMap(CategoryAssignmentCloudMapping.recordID)
+    let deletions = deleted.compactMap(CategoryAssignmentCloudMapping.entryID)
     guard !values.isEmpty || !deletions.isEmpty else { return }
-    let outcome: CategoryAssignmentApplyOutcome
+    let applied: Int
     do {
-      outcome = try await writer.applyFetchedCategoryAssignments(values, deleted: deletions)
+      applied = try await writer.applyFetchedCategoryAssignments(values, deleted: deletions)
     } catch {
-      holdsEngineState = true
       Self.logger.error("The write of fetched category assignments failed")
+      await retire(id)
       return
     }
-    guard attachID == id else { return }
-    if outcome.appliedEntryCount > 0 { appliedVersion &+= 1 }
-    if outcome.movedFrom != nil {
-      await rebuildQueue(engine, writer: writer, id: id)
-    } else {
-      engine.remove(outcome.supersededUploads.map { .saveRecord($0) })
-    }
+    if applied > 0 { appliedVersion &+= 1 }
   }
 
   private func applySentRecords(
@@ -334,127 +401,158 @@ final class CategoryAssignmentSync: CategoryAssignmentCloudEventHandler {
     deleted: [CategoryAssignmentCloudRecordName], failedDeletes: [CategoryAssignmentFailedRecordDelete],
     engine: any CategoryAssignmentCloudEngine, writer: DataWriter, id: UUID
   ) async {
-    var conflicts: [(CategoryAssignmentRecordID, CategoryAssignmentValue?)] = []
+    var conflicts: [(entryID: Int, server: CategoryAssignmentValue?)] = []
     var savedToMissingZone = false
     for failed in failedSaves {
-      guard let recordID = CategoryAssignmentCloudMapping.recordID(failed.name) else { continue }
+      guard let entryID = CategoryAssignmentCloudMapping.entryID(failed.name) else { continue }
       switch failed.failure {
       case .serverRecordChanged(let server):
-        let value = server.flatMap(CategoryAssignmentCloudMapping.assignment).flatMap { $0.0 == recordID ? $0.1 : nil }
-        conflicts.append((recordID, value))
+        let value = server.flatMap(CategoryAssignmentCloudMapping.assignment).flatMap { $0.entryID == entryID ? $0 : nil }
+        conflicts.append((entryID, value))
       case .zoneNotFound:
         savedToMissingZone = true
       case .other:
         break
       }
     }
-    let gone = failedDeletes.filter { $0.failure == .notFound }.compactMap {
-      CategoryAssignmentCloudMapping.recordID($0.name)
+    let gone = failedDeletes.filter { $0.failure == .notFound }.compactMap { CategoryAssignmentCloudMapping.entryID($0.name) }
+    if savedToMissingZone {
+      // Saves wait for the next committed fetch.
+      hasCommittedFetch = false
+      engine.remove(engine.pendingChanges.filter { if case .deleteRecord = $0 { false } else { true } })
     }
-    let outcome: CategoryAssignmentApplyOutcome
+    let applied: Int
     do {
-      outcome = try await writer.applySentCategoryAssignments(
-        saved: saved.compactMap(CategoryAssignmentCloudMapping.recordID), conflicts: conflicts,
-        deleted: deleted.compactMap(CategoryAssignmentCloudMapping.recordID) + gone)
+      applied = try await writer.applySentCategoryAssignments(
+        saved: saved.compactMap(CategoryAssignmentCloudMapping.entryID), conflicts: conflicts,
+        deleted: deleted.compactMap(CategoryAssignmentCloudMapping.entryID) + gone)
     } catch {
       Self.logger.error("The write of sent category assignments failed")
       return
     }
-    guard attachID == id else { return }
-    if outcome.appliedEntryCount > 0 { appliedVersion &+= 1 }
-    engine.remove(gone.map { .deleteRecord($0) })
-    // The fetch starts after this event ends: no fetch inside an event.
-    if savedToMissingZone { startFollowUpFetch() }
-  }
-
-  /// A save to a missing zone: a fetch shows whether another device deleted
-  /// the zone. When the generation stays, the current zone gets a new save.
-  private func startFollowUpFetch() {
-    guard followUpFetch == nil, readyEngine != nil, let writer else { return }
-    let id = attachID
-    let generationBefore = generation
-    followUpFetch = Task {
-      defer { if attachID == id { followUpFetch = nil } }
-      await fetchChanges()
-      guard !Task.isCancelled, attachID == id, generation == generationBefore, let engine = readyEngine else { return }
-      do {
-        guard try await writer.reopenCurrentCategoryAssignmentZone(generation: generationBefore) else { return }
-      } catch {
-        Self.logger.error("The reopen of the current category assignment zone failed")
-        return
-      }
-      await rebuildQueue(engine, writer: writer, id: id)
-    }
+    guard token == id else { return }
+    if applied > 0 { appliedVersion &+= 1 }
   }
 
   // MARK: - Queue
 
-  private func enterReady(_ engine: any CategoryAssignmentCloudEngine, state: CategoryAssignmentQueueState) async {
-    let id = attachID
-    phase = .ready(engine)
-    apply(state, to: engine)
-    await writer?.attachCategoryAssignmentLink(link(recordsResults: true))
-    guard attachID == id else { return }
-    applicationDidBecomeActive()
-  }
-
-  /// The store is the source of truth: the queue drops the changes of other
-  /// generations and holds every change that the store needs.
-  private func apply(_ state: CategoryAssignmentQueueState, to engine: any CategoryAssignmentCloudEngine) {
-    generation = state.generation
-    let current = state.generation
-    let stale = engine.pendingChanges.filter { change in
-      switch change {
-      case .saveRecord(let id), .deleteRecord(let id): id.generation != current
-      case .saveZone(let zone): zone != current
-      case .deleteZone(let zone): zone >= current
-      }
-    }
-    engine.remove(stale)
-    engine.add(state.changes)
-  }
-
-  private func rebuildQueue(_ engine: any CategoryAssignmentCloudEngine, writer: DataWriter, id: UUID) async {
+  /// Sets the queue of the engine to the changes that the store needs. Saves
+  /// join only after a committed fetch.
+  private func reconcile(_ id: UUID) async {
+    guard let writer, readyEngine != nil else { return }
     let state: CategoryAssignmentQueueState
     do {
       state = try await writer.categoryAssignmentQueueState()
     } catch {
-      Self.logger.error("The read of the category assignment state failed")
+      Self.logger.error("The read of the category assignment queue failed")
       return
     }
-    guard attachID == id else { return }
-    apply(state, to: engine)
+    guard token == id, let engine = readyEngine else { return }
+    let desired = state.changes(includesSaves: hasCommittedFetch)
+    let desiredSet = Set(desired)
+    engine.remove(engine.pendingChanges.filter { !desiredSet.contains($0) })
+    engine.add(desired)
   }
 
   private func link(recordsResults: Bool) -> CategoryAssignmentLink {
     CategoryAssignmentLink(recordsResults: recordsResults) { [weak self] change in
-      await self?.queueChanged(change)
+      self?.queueChanged(change)
     }
   }
 
-  /// Follows a change of the store that a classification, Reclassify All, or
-  /// the purge made. Only the `ready` phase changes the queue.
-  private func queueChanged(_ change: CategoryAssignmentQueueChange) async {
+  /// Follows a change of the store that a classification or the purge made.
+  private func queueChanged(_ change: CategoryAssignmentQueueChange) {
+    guard let engine = readyEngine else { return }
     switch change {
-    case .recorded(let id):
-      guard let engine = readyEngine, id.generation == generation else { return }
-      engine.add([.saveRecord(id)])
-    case .wiped(_, let to):
-      generation = to
-      guard let engine = readyEngine, let writer else { return }
-      await rebuildQueue(engine, writer: writer, id: attachID)
-    case .expired(let ids):
-      guard let engine = readyEngine else { return }
-      engine.add(ids.filter { $0.generation == generation }.map { .deleteRecord($0) })
+    case .recorded(let entryID):
+      guard hasCommittedFetch else { return }
+      engine.add([.saveZone, .saveRecord(entryID)])
+    case .expired(let entryIDs):
+      engine.add(entryIDs.map { .deleteRecord($0) })
     }
   }
 
   #if DEBUG
-    /// Returns when the fetch at activation and the fetch after a missing
-    /// zone have ended. For tests only.
+    /// Returns when the owned fetch has ended. For tests only.
     func waitForOwnedFetches() async {
-      await activationFetch?.value
-      await followUpFetch?.value
+      await ownedFetch?.task.value
     }
+
+    var isRestartPending: Bool { needsRestart }
+    var operationsInFlight: Int { runningOperations }
   #endif
+}
+
+// MARK: - Engine handler
+
+/// The handler of one engine. It carries the token of its engine, so a late
+/// call of a replaced engine changes nothing.
+@MainActor
+private final class EngineHandler: CategoryAssignmentCloudEventHandler {
+  let token: UUID
+  weak var sync: CategoryAssignmentSync?
+
+  init(token: UUID, sync: CategoryAssignmentSync) {
+    self.token = token
+    self.sync = sync
+  }
+
+  func handle(_ event: CategoryAssignmentCloudEvent) async {
+    await sync?.handle(event, token: token)
+  }
+
+  func records(for saves: [Int]) async -> [CategoryAssignmentCloudRecord] {
+    await sync?.records(for: saves, token: token) ?? []
+  }
+}
+
+// MARK: - Unit race
+
+/// The events of one unit in arrival order: the end of the operation, the
+/// timer, and a cancel of the caller. A post from any thread wakes the wait.
+nonisolated private final class UnitRace: Sendable {
+  enum Event: Sendable {
+    case notAdmitted
+    case ended(succeeded: Bool)
+    case timedOut
+    case callerCancelled
+  }
+
+  private struct State {
+    var events: [Event] = []
+    var waiter: CheckedContinuation<Event, Never>?
+    var isAdmitted = false
+  }
+
+  private let state = OSAllocatedUnfairLock(initialState: State())
+
+  var isAdmitted: Bool { state.withLock { $0.isAdmitted } }
+
+  func markAdmitted() {
+    state.withLock { $0.isAdmitted = true }
+  }
+
+  func post(_ event: Event) {
+    let waiter = state.withLock { state -> CheckedContinuation<Event, Never>? in
+      guard let waiter = state.waiter else {
+        state.events.append(event)
+        return nil
+      }
+      state.waiter = nil
+      return waiter
+    }
+    waiter?.resume(returning: event)
+  }
+
+  /// The next event. The wait does not end at a cancel.
+  func next() async -> Event {
+    await withCheckedContinuation { continuation in
+      let event = state.withLock { state -> Event? in
+        guard state.events.isEmpty else { return state.events.removeFirst() }
+        state.waiter = continuation
+        return nil
+      }
+      if let event { continuation.resume(returning: event) }
+    }
+  }
 }

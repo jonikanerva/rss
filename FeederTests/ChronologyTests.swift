@@ -87,6 +87,8 @@ struct ChronologyTests {
     try await expectFixturePublishedAt(reader)
 
     // A move to another category of the same folder keeps the folder timeline.
+    // A result applies only to a pending entry, so the reset comes first.
+    try await writer.resetClassification()
     try await writer.applyClassification(
       entryID: 1005, result: ClassificationResult(entryID: 1005, categoryLabel: "science"))
     #expect(try await timeline(reader, .folder("news")) == newsTimeline)

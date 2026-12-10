@@ -49,7 +49,8 @@ struct ClassificationCancellationTests {
   @Test
   func cancelledActorCallsCannotApplyOrResetAnyFields() async throws {
     let writer = try await fixture()
-    for id in 1001...1003 {
+    // 1001 stays pending, so an uncancelled apply would change its fields.
+    for id in 1002...1003 {
       try await writer.applyClassification(entryID: id, result: .init(entryID: id, categoryLabel: "tech"))
     }
     var initial: [Int: EntrySnapshot] = [:]

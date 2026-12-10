@@ -12,12 +12,12 @@ nonisolated struct ClassificationInput: Sendable {
 }
 
 /// Classification result, applied to an `Entry` on a background actor.
-nonisolated struct ClassificationResult: Sendable {
+nonisolated struct ClassificationResult: Sendable, Equatable {
   let entryID: Int
   let categoryLabel: String
-  /// True only for a provider result and for the content check of
-  /// `shouldSkipClassification`. Every fallback stays local
-  /// (`STACK.md § 5 → Category assignment sync`).
+  /// True for a provider result, also one that the confidence gate turned
+  /// into the fallback, and for the content check of
+  /// `shouldSkipClassification` (`STACK.md § 5 → Category assignment sync`).
   let isShareable: Bool
 
   init(entryID: Int, categoryLabel: String, isShareable: Bool = false) {

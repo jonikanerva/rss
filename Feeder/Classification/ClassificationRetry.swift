@@ -112,6 +112,20 @@ nonisolated struct TransientEntryFailures: Sendable, Equatable {
       counts[entryID, default: 0] += anotherEntrySucceeded ? 1 : 0
     }
   }
+
+  /// Provider results whose store write failed, by entry ID. The next drain
+  /// writes them before any request (`STACK.md → Cloud classification`).
+  private var kept: [Int: ClassificationResult] = [:]
+
+  var keptResults: [ClassificationResult] { kept.values.sorted { $0.entryID < $1.entryID } }
+
+  mutating func keep(_ result: ClassificationResult) {
+    kept[result.entryID] = result
+  }
+
+  mutating func dropKept(_ entryID: Int) {
+    kept[entryID] = nil
+  }
 }
 
 nonisolated enum CloudRequestFailure: Sendable, Equatable {

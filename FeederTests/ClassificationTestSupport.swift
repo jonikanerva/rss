@@ -86,9 +86,9 @@ actor FakeClassificationProvider {
 
   var isAvailable: Bool { available }
 
-  /// `nil` means every language. The pure-helper tests exercise the runner's
-  /// language gate, so an integration test never flips this.
-  var supportedLanguageCodes: Set<String>? { nil }
+  /// `nil` means every language.
+  private var supportedLanguages: Set<String>?
+  var supportedLanguageCodes: Set<String>? { supportedLanguages }
 
   func classify(
     title: String,
@@ -161,6 +161,11 @@ actor FakeClassificationProvider {
   /// Flip the availability the runner's guard reads.
   func configureAvailability(_ value: Bool) {
     available = value
+  }
+
+  /// The languages that the runner's language gate accepts. `nil` accepts every language.
+  func configureSupportedLanguages(_ value: Set<String>?) {
+    supportedLanguages = value
   }
 }
 

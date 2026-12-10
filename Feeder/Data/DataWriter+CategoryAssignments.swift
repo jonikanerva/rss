@@ -4,116 +4,85 @@ import SwiftData
 
 // MARK: - DTOs
 
-/// A change of the store that the queue of the cloud engine must follow.
+/// A change of the store that the queue of the cloud engine follows.
 nonisolated enum CategoryAssignmentQueueChange: Sendable, Equatable {
-  /// A shareable classification result waits for its upload.
-  case recorded(CategoryAssignmentRecordID)
-  /// Reclassify All emptied the stored assignments and raised the generation.
-  case wiped(from: Int, to: Int)
-  /// The purge marked these records for their delete in iCloud.
-  case expired([CategoryAssignmentRecordID])
+  /// A shareable classification result of this entry waits for its upload.
+  case recorded(Int)
+  /// The purge marked the records of these entries for their delete.
+  case expired([Int])
 }
 
 /// What `DataWriter` gets from `CategoryAssignmentSync`. A classification
-/// result becomes a stored assignment only while `recordsResults` is true.
+/// result becomes a copy row only while `recordsResults` is true.
 nonisolated struct CategoryAssignmentLink: Sendable {
   let recordsResults: Bool
   let queueChanged: @MainActor @Sendable (CategoryAssignmentQueueChange) async -> Void
 }
 
-/// The store state that the queue of the cloud engine follows.
+/// The copy rows that wait for iCloud.
 nonisolated struct CategoryAssignmentQueueState: Sendable, Equatable {
-  let engineState: Data?
-  let generation: Int
-  let zonesToDelete: [Int]
-  let currentZoneConfirmed: Bool
-  /// The entry IDs of the stored assignments that wait for their upload.
+  /// The entry IDs of the rows that wait for their upload.
   let pendingUploads: [Int]
-  /// The entry IDs of the stored assignments that wait for their delete.
+  /// The entry IDs of the rows that wait for their delete.
   let pendingDeletes: [Int]
 
-  /// The changes that the queue must hold.
-  var changes: [CategoryAssignmentPendingChange] {
-    zonesToDelete.map { .deleteZone(generation: $0) }
-      + (currentZoneConfirmed ? [] : [.saveZone(generation: generation)])
-      + pendingUploads.map { .saveRecord(CategoryAssignmentRecordID(generation: generation, entryID: $0)) }
-      + pendingDeletes.map { .deleteRecord(CategoryAssignmentRecordID(generation: generation, entryID: $0)) }
+  /// The changes that the queue must hold. Saves are in it only when
+  /// `includesSaves` is true.
+  func changes(includesSaves: Bool) -> [CategoryAssignmentPendingChange] {
+    let saves: [CategoryAssignmentPendingChange] =
+      includesSaves && !pendingUploads.isEmpty ? [.saveZone] + pendingUploads.map { .saveRecord($0) } : []
+    return saves + pendingDeletes.map { .deleteRecord($0) }
   }
-}
-
-/// The result of an apply of fetched or sent changes.
-nonisolated struct CategoryAssignmentApplyOutcome: Sendable, Equatable {
-  /// The current generation after the apply.
-  let generation: Int
-  /// The generation before a move, or nil when the generation stayed.
-  let movedFrom: Int?
-  /// The count of entries whose category changed.
-  let appliedEntryCount: Int
-  /// Pending uploads that a value of iCloud replaced.
-  let supersededUploads: [CategoryAssignmentRecordID]
-}
-
-/// The result of an apply of fetched zone changes.
-nonisolated struct CategoryAssignmentZoneOutcome: Sendable, Equatable {
-  let generation: Int
-  let movedFrom: Int?
-  /// Lower zones that now wait for their delete.
-  let addedZoneDeletes: [Int]
 }
 
 // MARK: - Operations
 
-/// The writes of the category assignment sync (`STACK.md § 5 → Category
-/// assignment sync`). Each operation runs every fetch before its first
-/// mutation and saves once through `commit()`. A stored assignment of the
-/// current generation is a row of `CategoryAssignmentRecord`; a move to
-/// another generation deletes every row.
+/// The store operations of the category assignment sync. Each operation runs
+/// every fetch before its first mutation and saves once through `commit()`.
 extension DataWriter {
   private static let assignmentLogger = Logger(subsystem: "com.calmdonut.feeder", category: "CategoryAssignments")
 
   // MARK: Reads
 
+  func categoryAssignmentEngineState() throws -> Data? {
+    dispatchPrecondition(condition: .notOnQueue(.main))
+    return try cloudSyncStateRow()?.engineState
+  }
+
   func categoryAssignmentQueueState() throws -> CategoryAssignmentQueueState {
     dispatchPrecondition(condition: .notOnQueue(.main))
-    let state = try cloudSyncStateRow()
+    let signpost = perfSignposter.beginInterval(PerformanceSignpostName.categoryAssignmentQueue)
+    defer { perfSignposter.endInterval(PerformanceSignpostName.categoryAssignmentQueue, signpost) }
     let rows = try modelContext.fetch(
       FetchDescriptor<CategoryAssignmentRecord>(
         predicate: #Predicate<CategoryAssignmentRecord> { $0.needsUpload || $0.needsDelete }))
     return CategoryAssignmentQueueState(
-      engineState: state?.engineState,
-      generation: state?.zoneGeneration ?? 0,
-      zonesToDelete: state?.zonesToDelete ?? [],
-      currentZoneConfirmed: state?.currentZoneConfirmed ?? false,
       pendingUploads: rows.filter { $0.needsUpload && !$0.needsDelete }.map(\.entryID).sorted(),
       pendingDeletes: rows.filter(\.needsDelete).map(\.entryID).sorted())
   }
 
-  /// The values of the pending uploads in `ids`. An ID of another generation,
-  /// or of a row that waits for no upload, has no value.
-  func categoryAssignmentUploads(
-    _ ids: [CategoryAssignmentRecordID]
-  ) throws -> [CategoryAssignmentRecordID: CategoryAssignmentValue] {
+  /// The values of the rows of `entryIDs` that wait for their upload.
+  func categoryAssignmentUploads(_ entryIDs: [Int]) throws -> [Int: CategoryAssignmentValue] {
     dispatchPrecondition(condition: .notOnQueue(.main))
-    let generation = try cloudSyncStateRow()?.zoneGeneration ?? 0
-    let entryIDs = ids.filter { $0.generation == generation }.map(\.entryID)
+    let signpost = perfSignposter.beginInterval(PerformanceSignpostName.categoryAssignmentQueue)
+    defer { perfSignposter.endInterval(PerformanceSignpostName.categoryAssignmentQueue, signpost) }
+    guard !entryIDs.isEmpty else { return [:] }
     let rows = try modelContext.fetch(
       FetchDescriptor<CategoryAssignmentRecord>(
         predicate: #Predicate<CategoryAssignmentRecord> {
           entryIDs.contains($0.entryID) && $0.needsUpload && !$0.needsDelete
         }))
     return Dictionary(
-      uniqueKeysWithValues: rows.map {
-        (
-          CategoryAssignmentRecordID(generation: generation, entryID: $0.entryID),
-          CategoryAssignmentValue(entryID: $0.entryID, publishedAt: $0.publishedAt, label: $0.label)
-        )
-      })
+      rows.map { ($0.entryID, CategoryAssignmentValue(entryID: $0.entryID, publishedAt: $0.publishedAt, label: $0.label)) },
+      uniquingKeysWith: { first, _ in first })
   }
 
   // MARK: Engine state
 
-  func saveCategoryAssignmentEngineState(_ data: Data?) throws {
+  func saveCategoryAssignmentEngineState(_ data: Data) throws {
     dispatchPrecondition(condition: .notOnQueue(.main))
+    let signpost = perfSignposter.beginInterval(PerformanceSignpostName.categoryAssignmentWrite)
+    defer { perfSignposter.endInterval(PerformanceSignpostName.categoryAssignmentWrite, signpost) }
     let stored = try cloudSyncStateRow()
     let state = stored ?? insertCloudSyncState()
     state.engineState = data
@@ -122,81 +91,31 @@ extension DataWriter {
 
   // MARK: Fetched changes
 
-  /// Moves to the generation of `CategoryAssignmentCloudMapping.targetGeneration`
-  /// and queues the delete of each lower zone that still exists.
-  func applyFetchedCategoryAssignmentZones(existing: [Int], deleted: [Int]) throws -> CategoryAssignmentZoneOutcome {
-    dispatchPrecondition(condition: .notOnQueue(.main))
-    let stored = try cloudSyncStateRow()
-    let current = stored?.zoneGeneration ?? 0
-    let target = CategoryAssignmentCloudMapping.targetGeneration(current: current, existing: existing, deleted: deleted)
-    let rows = target == current ? [] : try modelContext.fetch(FetchDescriptor<CategoryAssignmentRecord>())
-
-    let state = stored ?? insertCloudSyncState()
-    if target != current {
-      for row in rows { modelContext.delete(row) }
-      state.zoneGeneration = target
-      state.currentZoneConfirmed = false
-    }
-    if existing.contains(target) { state.currentZoneConfirmed = true }
-    let addedZoneDeletes = Set(existing.filter { $0 < target && !state.zonesToDelete.contains($0) }).sorted()
-    state.zonesToDelete.append(contentsOf: addedZoneDeletes)
-    state.zonesToDelete.removeAll { deleted.contains($0) }
-    try commit()
-    if target != current {
-      Self.assignmentLogger.notice("Moved the category assignments to a new zone generation")
-    }
-    return CategoryAssignmentZoneOutcome(
-      generation: target, movedFrom: target == current ? nil : current, addedZoneDeletes: addedZoneDeletes)
-  }
-
-  /// Applies fetched records in one commit. A record of a lower generation
-  /// changes nothing. A record of a higher generation first moves the store
-  /// to that generation. A fetched value replaces a local value, also a
-  /// pending upload, and applies to an entry without a classification.
-  func applyFetchedCategoryAssignments(
-    _ values: [(CategoryAssignmentRecordID, CategoryAssignmentValue)], deleted: [CategoryAssignmentRecordID]
-  ) throws -> CategoryAssignmentApplyOutcome {
+  /// Applies fetched records and record deletions in one commit. Returns the
+  /// count of entries whose category changed.
+  func applyFetchedCategoryAssignments(_ values: [CategoryAssignmentValue], deleted: [Int]) throws -> Int {
     dispatchPrecondition(condition: .notOnQueue(.main))
     let signpost = perfSignposter.beginInterval(PerformanceSignpostName.categoryAssignmentApply)
     defer { perfSignposter.endInterval(PerformanceSignpostName.categoryAssignmentApply, signpost) }
-    let stored = try cloudSyncStateRow()
-    let current = stored?.zoneGeneration ?? 0
-    let target = max(current, values.map(\.0.generation).max() ?? current)
+    let deletedIDs = Set(deleted)
     var latest: [Int: CategoryAssignmentValue] = [:]
-    for (id, value) in values where id.generation == target { latest[value.entryID] = value }
-    let deletedIDs = deleted.filter { $0.generation == target }.map(\.entryID)
-    let rows =
-      target == current
-      ? try assignmentRows(entryIDs: Array(latest.keys) + deletedIDs)
-      : try modelContext.fetch(FetchDescriptor<CategoryAssignmentRecord>())
+    for value in values where !deletedIDs.contains(value.entryID) { latest[value.entryID] = value }
+    let rowsByID = try assignmentRowsByID(Array(latest.keys) + Array(deletedIDs))
     let entries = try entriesByID(Array(latest.keys))
     let folders = latest.isEmpty ? [:] : try categoryFolders()
 
-    var rowsByID = Dictionary(rows.map { ($0.entryID, $0) }, uniquingKeysWith: { first, _ in first })
-    if target != current {
-      // A row of a fetched entry changes in place: a delete and an insert of
-      // one unique `entryID` in one save is not a supported SwiftData path.
-      for row in rows where latest[row.entryID] == nil { modelContext.delete(row) }
-      rowsByID = rowsByID.filter { latest[$0.key] != nil }
-      for row in rowsByID.values {
-        row.needsUpload = false
-        row.needsDelete = false
-      }
-      let state = stored ?? insertCloudSyncState()
-      state.zoneGeneration = target
-      state.currentZoneConfirmed = true
-    }
-    var superseded: [CategoryAssignmentRecordID] = []
     var appliedEntryCount = 0
     for (entryID, value) in latest.sorted(by: { $0.key < $1.key }) {
       let row: CategoryAssignmentRecord
       if let existing = rowsByID[entryID] {
         if existing.needsDelete { continue }
-        if existing.needsUpload { superseded.append(CategoryAssignmentRecordID(generation: target, entryID: entryID)) }
+        existing.needsUpload = false
+        // A record never changes, so a record equal to its row is a second
+        // delivery and changes no entry.
+        if existing.label == value.label, existing.publishedAt == value.publishedAt { continue }
         row = existing
         row.label = value.label
         row.publishedAt = value.publishedAt
-        row.needsUpload = false
       } else {
         row = CategoryAssignmentRecord(entryID: entryID, publishedAt: value.publishedAt, label: value.label)
         modelContext.insert(row)
@@ -207,95 +126,75 @@ extension DataWriter {
       }
     }
     for entryID in deletedIDs {
-      guard let row = rowsByID[entryID] else { continue }
-      if row.needsUpload { superseded.append(CategoryAssignmentRecordID(generation: target, entryID: entryID)) }
-      modelContext.delete(row)
+      if let row = rowsByID[entryID] { modelContext.delete(row) }
     }
     try commit()
-    return CategoryAssignmentApplyOutcome(
-      generation: target, movedFrom: target == current ? nil : current, appliedEntryCount: appliedEntryCount,
-      supersededUploads: superseded)
+    return appliedEntryCount
+  }
+
+  /// iCloud deleted the zone: every copy row leaves the store, and each
+  /// entry keeps its category.
+  func deleteCategoryAssignmentRows() throws {
+    dispatchPrecondition(condition: .notOnQueue(.main))
+    let signpost = perfSignposter.beginInterval(PerformanceSignpostName.categoryAssignmentWrite)
+    defer { perfSignposter.endInterval(PerformanceSignpostName.categoryAssignmentWrite, signpost) }
+    let rows = try modelContext.fetch(FetchDescriptor<CategoryAssignmentRecord>())
+    for row in rows { modelContext.delete(row) }
+    try commit()
   }
 
   // MARK: Sent changes
 
-  /// Applies the results of a send in one commit. A saved record waits for no
-  /// upload. A conflict applies the value of iCloud: the first write wins. A
-  /// conflict without a valid value of iCloud keeps the local value. A deleted
-  /// record, also one that iCloud no longer holds, leaves the store. IDs of
-  /// another generation change nothing.
+  /// Applies the results of a send in one commit. Each conflict carries the
+  /// valid value of iCloud, or nil. Returns the count of entries whose
+  /// category changed.
   func applySentCategoryAssignments(
-    saved: [CategoryAssignmentRecordID], conflicts: [(CategoryAssignmentRecordID, CategoryAssignmentValue?)],
-    deleted: [CategoryAssignmentRecordID]
-  ) throws -> CategoryAssignmentApplyOutcome {
+    saved: [Int], conflicts: [(entryID: Int, server: CategoryAssignmentValue?)], deleted: [Int]
+  ) throws -> Int {
     dispatchPrecondition(condition: .notOnQueue(.main))
-    let generation = try cloudSyncStateRow()?.zoneGeneration ?? 0
-    let savedIDs = saved.filter { $0.generation == generation }.map(\.entryID)
-    var serverValues: [Int: CategoryAssignmentValue?] = [:]
-    for (id, value) in conflicts where id.generation == generation { serverValues[id.entryID] = .some(value) }
-    let deletedIDs = deleted.filter { $0.generation == generation }.map(\.entryID)
-    let rowsByID = Dictionary(
-      try assignmentRows(entryIDs: savedIDs + Array(serverValues.keys) + deletedIDs).map { ($0.entryID, $0) },
-      uniquingKeysWith: { first, _ in first })
-    let serverEntryIDs = serverValues.compactMap { $0.value == nil ? nil : $0.key }
+    let signpost = perfSignposter.beginInterval(PerformanceSignpostName.categoryAssignmentWrite)
+    defer { perfSignposter.endInterval(PerformanceSignpostName.categoryAssignmentWrite, signpost) }
+    let rowsByID = try assignmentRowsByID(saved + conflicts.map(\.entryID) + deleted)
+    let serverEntryIDs = conflicts.compactMap { $0.server == nil ? nil : $0.entryID }
     let entries = try entriesByID(serverEntryIDs)
     let folders = serverEntryIDs.isEmpty ? [:] : try categoryFolders()
 
     var appliedEntryCount = 0
-    for entryID in savedIDs { if let row = rowsByID[entryID] { row.needsUpload = false } }
-    for (entryID, value) in serverValues {
+    for entryID in saved { rowsByID[entryID]?.needsUpload = false }
+    for (entryID, server) in conflicts {
       guard let row = rowsByID[entryID], !row.needsDelete else { continue }
+      guard let server else {
+        modelContext.delete(row)
+        continue
+      }
       row.needsUpload = false
-      guard let value else { continue }
-      row.label = value.label
-      row.publishedAt = value.publishedAt
-      row.labelPending = folders[value.label] == nil
-      if let entry = entries[entryID], Self.applyAssignmentIfChanged(value.label, to: entry, folders: folders) {
+      row.label = server.label
+      row.publishedAt = server.publishedAt
+      row.labelPending = folders[server.label] == nil
+      if let entry = entries[entryID], Self.applyAssignmentIfChanged(server.label, to: entry, folders: folders) {
         appliedEntryCount += 1
       }
     }
-    for entryID in deletedIDs {
+    for entryID in deleted {
       guard let row = rowsByID[entryID], row.needsDelete else { continue }
       modelContext.delete(row)
     }
     try commit()
-    return CategoryAssignmentApplyOutcome(
-      generation: generation, movedFrom: nil, appliedEntryCount: appliedEntryCount, supersededUploads: [])
-  }
-
-  /// A saved current zone needs no new save. A deleted zone, also one that
-  /// iCloud no longer holds, leaves the delete queue.
-  func applySentCategoryAssignmentZones(saved: [Int], deleted: [Int]) throws {
-    dispatchPrecondition(condition: .notOnQueue(.main))
-    let stored = try cloudSyncStateRow()
-    let state = stored ?? insertCloudSyncState()
-    if saved.contains(state.zoneGeneration) { state.currentZoneConfirmed = true }
-    state.zonesToDelete.removeAll { deleted.contains($0) }
-    try commit()
-  }
-
-  /// After a save to a missing zone and a fetch that kept `generation`, the
-  /// current zone needs a new save. Returns false when the generation moved.
-  func reopenCurrentCategoryAssignmentZone(generation: Int) throws -> Bool {
-    dispatchPrecondition(condition: .notOnQueue(.main))
-    guard let state = try cloudSyncStateRow(), state.zoneGeneration == generation else { return generation == 0 }
-    state.currentZoneConfirmed = false
-    try commit()
-    return true
+    return appliedEntryCount
   }
 
   // MARK: Account
 
-  /// An iCloud sign-out or account switch empties the stored assignments and
-  /// the engine state. Each entry keeps its category.
+  /// An iCloud sign-out or account switch deletes every copy row and the
+  /// `CloudSyncState` row. Each entry keeps its category.
   func clearCategoryAssignments() throws {
     dispatchPrecondition(condition: .notOnQueue(.main))
+    let signpost = perfSignposter.beginInterval(PerformanceSignpostName.categoryAssignmentWrite)
+    defer { perfSignposter.endInterval(PerformanceSignpostName.categoryAssignmentWrite, signpost) }
     let rows = try modelContext.fetch(FetchDescriptor<CategoryAssignmentRecord>())
-    let stored = try cloudSyncStateRow()
+    let states = try modelContext.fetch(FetchDescriptor<CloudSyncState>())
     for row in rows { modelContext.delete(row) }
-    let state = stored ?? insertCloudSyncState()
-    state.engineState = nil
-    state.currentZoneConfirmed = false
+    for state in states { modelContext.delete(state) }
     try commit()
   }
 
@@ -320,7 +219,7 @@ extension DataWriter {
       uniquingKeysWith: { first, _ in first })
   }
 
-  /// The stored assignments of `entryIDs` that apply to an entry.
+  /// The copy rows of `entryIDs` that apply to an entry.
   func liveAssignmentRows(entryIDs: [Int]) throws -> [Int: CategoryAssignmentRecord] {
     guard !entryIDs.isEmpty else { return [:] }
     let rows = try modelContext.fetch(
@@ -336,20 +235,21 @@ extension DataWriter {
     return Dictionary(entries.map { ($0.feedbinEntryID, $0) }, uniquingKeysWith: { first, _ in first })
   }
 
-  /// The flagged assignments whose label `knownLabels` holds.
-  func pendingLabelAssignmentRows(becomingKnownIn knownLabels: Set<String>) throws -> [CategoryAssignmentRecord] {
+  /// The flagged copy rows whose label `knownLabels` holds.
+  func pendingLabelAssignmentRows(knownLabels: Set<String>) throws -> [CategoryAssignmentRecord] {
     try modelContext.fetch(
       FetchDescriptor<CategoryAssignmentRecord>(
         predicate: #Predicate<CategoryAssignmentRecord> { $0.labelPending && !$0.needsDelete })
     ).filter { knownLabels.contains($0.label) }
   }
 
-  /// Every stored assignment of `entryIDs`, also one that waits for its delete.
-  func assignmentRows(entryIDs: [Int]) throws -> [CategoryAssignmentRecord] {
-    guard !entryIDs.isEmpty else { return [] }
-    return try modelContext.fetch(
+  /// Every copy row of `entryIDs`, also one that waits for its delete.
+  func assignmentRowsByID(_ entryIDs: [Int]) throws -> [Int: CategoryAssignmentRecord] {
+    guard !entryIDs.isEmpty else { return [:] }
+    let rows = try modelContext.fetch(
       FetchDescriptor<CategoryAssignmentRecord>(
         predicate: #Predicate<CategoryAssignmentRecord> { entryIDs.contains($0.entryID) }))
+    return Dictionary(rows.map { ($0.entryID, $0) }, uniquingKeysWith: { first, _ in first })
   }
 
   /// Gives `entry` the category `label`, or the fallback when `folders` holds
@@ -373,13 +273,29 @@ extension DataWriter {
     return before != (entry.isClassified, entry.primaryCategory, entry.primaryFolder)
   }
 
-  /// Applies each flagged assignment whose label `folders` now holds.
+  /// Applies each flagged row whose label `folders` holds.
   static func applyPendingLabels(
     _ rows: [CategoryAssignmentRecord], to entries: [Int: Entry], folders: [String: String]
   ) {
     for row in rows where folders[row.label] != nil {
       row.labelPending = false
       if let entry = entries[row.entryID] { applyAssignment(row.label, to: entry, folders: folders) }
+    }
+  }
+
+  /// A local taxonomy edit that committed applies each flagged row whose label
+  /// now exists, in a second commit. A failure keeps the flags for the next
+  /// taxonomy commit.
+  func applyPendingLabelsAfterTaxonomyCommit() {
+    do {
+      let folders = try categoryFolders()
+      let rows = try pendingLabelAssignmentRows(knownLabels: Set(folders.keys))
+      guard !rows.isEmpty else { return }
+      let entries = try entriesByID(rows.map(\.entryID))
+      Self.applyPendingLabels(rows, to: entries, folders: folders)
+      try commit()
+    } catch {
+      Self.assignmentLogger.error("The apply of flagged category assignments after a taxonomy edit failed")
     }
   }
 }

@@ -102,19 +102,33 @@ struct DataWriterOffMainExecutorTests {
     #expect(written.value?.folders.map(\.label) == ["tech"])
   }
 
-  /// The category assignment sync runs these at each start and each fetch.
+  /// Every store operation of the category assignment sync, and each writer
+  /// operation that reads the copy rows while a link is attached.
   @Test
-  func categoryAssignmentReadAndApplyRunOffMainWhenAwaitedFromMainActor() async throws {
+  func categoryAssignmentOperationsRunOffMainWhenAwaitedFromMainActor() async throws {
     let container = try DataWriterTestSupport.makeInMemoryContainer()
     let writer = await DataWriter.makeDetached(
       modelContainer: container, defaultsFlagStore: InMemoryFlagStore())
+    try await CategoryAssignmentFixtures.seed(writer, entries: [])
+    await writer.attachCategoryAssignmentLink(CategoryAssignmentFixtures.recordingLink)
 
-    let outcome = try await writer.applyFetchedCategoryAssignments(
-      [CategoryAssignmentFixtures.value(1, "tech")], deleted: [])
+    _ = try await writer.persistEntries(try CategoryAssignmentFixtures.entries([1, 2]), unreadIDs: [1, 2])
+    #expect(try await writer.isEntryPending(1))
+    try await writer.applyClassification(entryID: 1, result: CategoryAssignmentFixtures.shareable(1, "tech"))
+    try await writer.saveCategoryAssignmentEngineState(Data([1]))
+    let applied = try await writer.applyFetchedCategoryAssignments([CategoryAssignmentFixtures.value(2, "world")], deleted: [])
     let state = try await writer.categoryAssignmentQueueState()
+    let uploads = try await writer.categoryAssignmentUploads([1])
+    _ = try await writer.applySentCategoryAssignments(saved: [1], conflicts: [], deleted: [])
+    try await writer.resetClassification()
+    _ = try await writer.purgeEntriesOlderThan(30)
+    try await writer.deleteCategoryAssignmentRows()
+    try await writer.clearCategoryAssignments()
 
-    #expect(outcome.appliedEntryCount == 0)
-    #expect(state.changes == [.saveZone(generation: 0)])
+    #expect(applied == 1)
+    #expect(state.pendingUploads == [1])
+    #expect(uploads.keys.sorted() == [1])
+    #expect(try await writer.categoryAssignmentEngineState() == nil)
   }
 }
 

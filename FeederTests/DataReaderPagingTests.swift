@@ -248,7 +248,9 @@ struct DataReaderPagingTests {
     let cursor = try #require(entryListCursor(of: window.sections))
 
     // The reclassification write: the older row moves INTO the visible axis,
-    // strictly below the loaded window's bottom edge.
+    // strictly below the loaded window's bottom edge. A result applies only
+    // to a pending entry, so the reset comes first.
+    try await writer.resetClassification()
     try await writer.applyClassification(
       entryID: olderID,
       result: ClassificationResult(entryID: olderID, categoryLabel: "tech"))
@@ -276,6 +278,8 @@ struct DataReaderPagingTests {
     #expect(!empty.hasMore)
     #expect(entryListCursor(of: empty.sections) == nil)
 
+    // A result applies only to a pending entry, so the reset comes first.
+    try await writer.resetClassification()
     try await writer.applyClassification(
       entryID: 3001,
       result: ClassificationResult(entryID: 3001, categoryLabel: "tech"))

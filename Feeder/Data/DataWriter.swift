@@ -133,6 +133,7 @@ actor DataWriter: ModelActor {
   /// and a received taxonomy never write.
   private func commitTaxonomyEdit(from before: TaxonomyValue) async throws {
     try commit()
+    applyPendingLabelsAfterTaxonomyCommit()
     guard let taxonomyEditLink else { return }
     let after: TaxonomyValue
     do {
@@ -222,7 +223,7 @@ actor DataWriter: ModelActor {
         predicate: #Predicate<Entry> {
           affectedCategoryLabels.contains($0.primaryCategory) || removedFolderLabels.contains($0.primaryFolder)
         }))
-    let pendingLabelRows = try pendingLabelAssignmentRows(becomingKnownIn: Set(targetCategories.keys))
+    let pendingLabelRows = try pendingLabelAssignmentRows(knownLabels: Set(targetCategories.keys))
     let pendingLabelEntries = try entriesByID(pendingLabelRows.map(\.entryID))
 
     for folder in folders {
@@ -469,8 +470,8 @@ actor DataWriter: ModelActor {
   // MARK: - Entry persistence
 
   /// Insert newly synced entries. An existing row is skipped, never
-  /// re-written. A new entry with a stored category assignment gets that
-  /// category at once and needs no classification.
+  /// re-written. While a category assignment link is attached, a new entry
+  /// with a copy row gets its category at once and needs no classification.
   ///
   /// IMMUTABILITY INVARIANT: because existing rows are skipped, a persisted
   /// row's `(publishedAt, feedbinEntryID)` pair — the `EntryListCursor` sort
@@ -491,7 +492,8 @@ actor DataWriter: ModelActor {
     let feedsByFeedbinID = Dictionary(
       uniqueKeysWithValues: try modelContext.fetch(feedDescriptor).map { ($0.feedbinFeedID, $0) }
     )
-    let storedAssignments = try liveAssignmentRows(entryIDs: entryIDs.filter { !existingIDs.contains($0) })
+    let storedAssignments =
+      categoryAssignmentLink == nil ? [:] : try liveAssignmentRows(entryIDs: entryIDs.filter { !existingIDs.contains($0) })
     let folders = storedAssignments.isEmpty ? [:] : try categoryFolders()
 
     var newCount = 0
@@ -740,65 +742,67 @@ actor DataWriter: ModelActor {
     }
   }
 
-  /// A stored category assignment wins over `result`. A shareable result
-  /// becomes a stored assignment that waits for its upload, but only while
-  /// the link records results and the entry has no row, also no row that
-  /// waits for its delete (`STACK.md § 5 → Category assignment sync`).
-  func applyClassification(entryID: Int, result: ClassificationResult) async throws {
+  /// Applies `result` only to an entry that is still pending, and returns
+  /// whether it applied. While the link records results, a shareable result
+  /// of an entry with no copy row becomes a row that waits for its upload, in
+  /// the same commit (`STACK.md § 5 → Category assignment sync`).
+  @discardableResult
+  func applyClassification(entryID: Int, result: ClassificationResult) async throws -> Bool {
     dispatchPrecondition(condition: .notOnQueue(.main))
     let descriptor = FetchDescriptor<Entry>(
       predicate: #Predicate<Entry> { entry in entry.feedbinEntryID == entryID }
     )
-    guard let entry = try modelContext.fetch(descriptor).first else { return }
-
+    guard let entry = try modelContext.fetch(descriptor).first, !entry.isClassified else { return false }
     let folders = try categoryFolders()
-    let row = try assignmentRows(entryIDs: [entryID]).first
-    let stored = row?.needsDelete == false ? row : nil
-    let recordsResult = result.isShareable && row == nil && categoryAssignmentLink?.recordsResults == true
-    let generation = try recordsResult ? (cloudSyncStateRow()?.zoneGeneration ?? 0) : 0
+    let link = categoryAssignmentLink
+    let mayRecord = result.isShareable && link?.recordsResults == true
+    let signpost = mayRecord ? perfSignposter.beginInterval(PerformanceSignpostName.categoryAssignmentWrite) : nil
+    defer { if let signpost { perfSignposter.endInterval(PerformanceSignpostName.categoryAssignmentWrite, signpost) } }
+    let records = try mayRecord && assignmentRowsByID([entryID]).isEmpty
     let label = folders[result.categoryLabel] == nil ? uncategorizedLabel : result.categoryLabel
 
     try Task.checkCancellation()
-    if let stored {
-      stored.labelPending = !Self.applyAssignment(stored.label, to: entry, folders: folders)
-    } else {
-      Self.applyAssignment(label, to: entry, folders: folders)
-    }
-    if recordsResult {
+    Self.applyAssignment(label, to: entry, folders: folders)
+    if records {
       modelContext.insert(
         CategoryAssignmentRecord(entryID: entryID, publishedAt: entry.publishedAt, label: label, needsUpload: true))
     }
     try commit()
-    if recordsResult, let categoryAssignmentLink {
-      await categoryAssignmentLink.queueChanged(
-        .recorded(CategoryAssignmentRecordID(generation: generation, entryID: entryID)))
-    }
+    if records, let link { await link.queueChanged(.recorded(entryID)) }
+    return true
+  }
+
+  /// True while the entry waits for a classification result.
+  func isEntryPending(_ entryID: Int) throws -> Bool {
+    dispatchPrecondition(condition: .notOnQueue(.main))
+    return try modelContext.fetchCount(
+      FetchDescriptor<Entry>(predicate: #Predicate<Entry> { $0.feedbinEntryID == entryID && !$0.isClassified })) > 0
   }
 
   /// Mark every entry as pending a new result. Must keep `primaryCategory`
   /// and `primaryFolder` until `applyClassification` replaces them
-  /// (`STACK.md § 2 → Cloud classification`). The same commit empties the
-  /// stored category assignments and moves them to a new zone generation, in
-  /// every phase of the sync (`STACK.md § 5 → Category assignment sync`).
-  func resetClassification() async throws {
+  /// (`STACK.md § 2 → Cloud classification`). The same commit clears the
+  /// upload and label flags of each copy row (`STACK.md § 5 → Category
+  /// assignment sync`).
+  func resetClassification() throws {
     dispatchPrecondition(condition: .notOnQueue(.main))
+    let signpost = perfSignposter.beginInterval(PerformanceSignpostName.categoryAssignmentWrite)
+    defer { perfSignposter.endInterval(PerformanceSignpostName.categoryAssignmentWrite, signpost) }
     let descriptor = FetchDescriptor<Entry>(predicate: #Predicate<Entry> { $0.isClassified })
     let entries = try modelContext.fetch(descriptor)
-    let assignments = try modelContext.fetch(FetchDescriptor<CategoryAssignmentRecord>())
-    let storedState = try cloudSyncStateRow()
+    let flaggedRows = try modelContext.fetch(
+      FetchDescriptor<CategoryAssignmentRecord>(
+        predicate: #Predicate<CategoryAssignmentRecord> { $0.needsUpload || $0.labelPending }))
     // The reset is atomic with respect to cancellation once mutations start.
     try Task.checkCancellation()
     for entry in entries {
       entry.isClassified = false
     }
-    for assignment in assignments { modelContext.delete(assignment) }
-    let state = storedState ?? insertCloudSyncState()
-    let oldGeneration = state.zoneGeneration
-    state.zoneGeneration = oldGeneration + 1
-    if !state.zonesToDelete.contains(oldGeneration) { state.zonesToDelete.append(oldGeneration) }
-    state.currentZoneConfirmed = false
+    for row in flaggedRows {
+      row.needsUpload = false
+      row.labelPending = false
+    }
     try commit()
-    await categoryAssignmentLink?.queueChanged(.wiped(from: oldGeneration, to: oldGeneration + 1))
   }
 
   // MARK: - Entry folder backfill
@@ -1107,9 +1111,9 @@ actor DataWriter: ModelActor {
   /// largest value the keep-days picker offers, so changing that setting never
   /// needs a refetch and recategorise round-trip. The cutoff counts back from
   /// `now`; production callers keep the default, and tests pass a fixed instant.
-  /// The purge never deletes an entry in `kept`. The same commit marks each
-  /// stored category assignment older than the cutoff for its delete in
-  /// iCloud, also one of a kept entry.
+  /// The purge never deletes an entry in `kept`. While a category assignment
+  /// link is attached, the same commit marks each copy row older than the
+  /// cutoff for its delete in iCloud, also one of a kept entry.
   func purgeEntriesOlderThan(_ days: Int, now: Date = .now, keeping kept: Set<Int> = []) async throws -> PurgeOutcome {
     dispatchPrecondition(condition: .notOnQueue(.main))
     let cutoff = now.addingTimeInterval(-Double(days) * 86_400)
@@ -1118,10 +1122,15 @@ actor DataWriter: ModelActor {
       predicate: #Predicate<Entry> { $0.publishedAt < cutoff && !keptIDs.contains($0.feedbinEntryID) }
     )
     let old = try modelContext.fetch(descriptor)
-    let expiredAssignments = try modelContext.fetch(
-      FetchDescriptor<CategoryAssignmentRecord>(
-        predicate: #Predicate<CategoryAssignmentRecord> { $0.publishedAt < cutoff && !$0.needsDelete }))
-    let generation = try expiredAssignments.isEmpty ? 0 : (cloudSyncStateRow()?.zoneGeneration ?? 0)
+    let link = categoryAssignmentLink
+    let signpost = link == nil ? nil : perfSignposter.beginInterval(PerformanceSignpostName.categoryAssignmentWrite)
+    defer { if let signpost { perfSignposter.endInterval(PerformanceSignpostName.categoryAssignmentWrite, signpost) } }
+    let expiredAssignments =
+      link == nil
+      ? []
+      : try modelContext.fetch(
+        FetchDescriptor<CategoryAssignmentRecord>(
+          predicate: #Predicate<CategoryAssignmentRecord> { $0.publishedAt < cutoff && !$0.needsDelete }))
     guard !old.isEmpty || !expiredAssignments.isEmpty else { return PurgeOutcome(purgedCount: 0, entryModelIDs: []) }
     let entryModelIDs = Set(old.map(\.persistentModelID))
     for entry in old {
@@ -1131,10 +1140,7 @@ actor DataWriter: ModelActor {
     try commit()
     Self.logger.info(
       "Purged \(old.count) entries and marked \(expiredAssignments.count) category assignments older than \(days) days")
-    if !expiredAssignments.isEmpty {
-      await categoryAssignmentLink?.queueChanged(
-        .expired(expiredAssignments.map { CategoryAssignmentRecordID(generation: generation, entryID: $0.entryID) }))
-    }
+    if !expiredAssignments.isEmpty, let link { await link.queueChanged(.expired(expiredAssignments.map(\.entryID))) }
     return PurgeOutcome(purgedCount: old.count, entryModelIDs: entryModelIDs)
   }
 }

@@ -516,15 +516,16 @@ struct ForegroundSessionTests {
     let (session, assignments, cloud, _, engine) = try await makeAssignmentSession(client: client)
     session.sceneChanged(to: .background)
 
+    let sendsBefore = cloud.sendCount
     let run = BoundedTask { await session.runBackgroundWork(sessionStartsBeforeRun: session.sessionStartCount) }
     try await waitUntil("the page fetch starts") { await client.fetchEntryPagesCallCount == 1 }
     run.cancel()
     #expect(try await run.value("the run ends") == .expired)
     pagesGate.open()
-    try await waitUntil("the sync stops") { await !engine.isSyncing }
-    for _ in 0..<20 { await Task.yield() }
-    try await BoundedTask { await assignments.stop() }.value("the sync stops")
+    try await BoundedTask { await session.waitForBackgroundWork() }.value("the background work ends")
 
-    #expect(cloud.sendCount == 0)
+    #expect(!engine.isSyncing)
+    #expect(cloud.sendCount == sendsBefore)
+    await assignments.stop()
   }
 }

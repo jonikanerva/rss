@@ -76,6 +76,10 @@ final class ForegroundSession {
   private var readStateRoutine: Task<Void, Never>?
   @ObservationIgnored
   private var backgroundWork = BackgroundWork.idle
+  #if DEBUG
+    @ObservationIgnored
+    private var newestBackgroundWork: Task<Void, Never>?
+  #endif
   /// The newest submit or cancel of the background refresh request. Each one
   /// starts after the one before it ends, so the scheduler gets them in order.
   @ObservationIgnored
@@ -255,6 +259,9 @@ final class ForegroundSession {
       if backgroundWork.id == id { backgroundWork = .idle }
     }
     backgroundWork = .running(id: id, work: work, waitingRuns: 0)
+    #if DEBUG
+      newestBackgroundWork = work
+    #endif
   }
 
   private func cancelBackgroundWork() {
@@ -272,6 +279,10 @@ final class ForegroundSession {
     /// Returns when the newest read-state routine of this session has ended.
     /// For tests only.
     func waitForReadStateRoutine() async { await readStateRoutine?.value }
+
+    /// Returns when the newest background work has ended, also after a cancel.
+    /// For tests only.
+    func waitForBackgroundWork() async { await newestBackgroundWork?.value }
   #endif
 }
 

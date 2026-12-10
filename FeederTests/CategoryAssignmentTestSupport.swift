@@ -1,6 +1,7 @@
 import Foundation
 import SwiftData
 import Testing
+import os
 
 @testable import Feeder
 
@@ -8,27 +9,37 @@ import Testing
 
 /// A cloud engine in memory with the queue behaviour of `CKSyncEngine`: a send
 /// asks `records(for:)` at send time and drops each sent change from the
-/// queue, also a failed save. A fetch delivers the events of `nextFetch`.
+/// queue, also a failed one. A fetch delivers the events of `nextFetch`.
 @MainActor
 final class FakeCategoryAssignmentCloudEngine: CategoryAssignmentCloudEngine {
   let initialState: Data?
   weak var handler: (any CategoryAssignmentCloudEventHandler)?
   var status = CategoryAssignmentAccountStatus.available
+  /// While true, `accountStatus()` waits until the test clears it.
+  var holdsStatus = false
   /// The events of the next fetch.
   var nextFetch: [CategoryAssignmentCloudEvent] = []
-  /// While true, a fetch waits until `cancelOperations()` or the test clears it.
+  /// While true, a fetch waits until the test clears it, a cancel of its
+  /// task, or `cancelOperations()` unless `ignoresCancelOperations` is true.
   var holdsFetch = false
-  /// The failure of the next send for a record save, by entry ID.
+  var ignoresCancelOperations = false
+  /// The next fetch throws after it delivers its events.
+  var failsNextFetch = false
+  /// The failure of the next send for a record save or delete, by entry ID.
   var saveFailures: [Int: CategoryAssignmentRecordSaveFailure] = [:]
   var deleteFailures: [Int: CategoryAssignmentDeleteFailure] = [:]
 
   private(set) var pendingChanges: [CategoryAssignmentPendingChange] = []
+  private(set) var statusCount = 0
   private(set) var fetchCount = 0
+  private(set) var fetchEndCount = 0
   private(set) var sendCount = 0
   private(set) var cancelCount = 0
+  private(set) var zoneSaveCount = 0
   /// Fetches and sends that started while an event was delivered.
   private(set) var callsDuringEvent = 0
   private(set) var sentRecords: [CategoryAssignmentCloudRecord] = []
+  private(set) var sentDeletes: [Int] = []
   private var isDelivering = false
 
   init(initialState: Data?) {
@@ -43,50 +54,52 @@ final class FakeCategoryAssignmentCloudEngine: CategoryAssignmentCloudEngine {
     pendingChanges.removeAll { changes.contains($0) }
   }
 
-  func accountStatus() async -> CategoryAssignmentAccountStatus { status }
+  func accountStatus() async -> CategoryAssignmentAccountStatus {
+    statusCount += 1
+    while holdsStatus { try? await Task.sleep(for: .milliseconds(5)) }
+    return status
+  }
 
   func fetchChanges() async throws {
     if isDelivering { callsDuringEvent += 1 }
     fetchCount += 1
+    defer { fetchEndCount += 1 }
     let cancelsAtStart = cancelCount
-    while holdsFetch, cancelCount == cancelsAtStart { try await Task.sleep(for: .milliseconds(5)) }
-    guard cancelCount == cancelsAtStart else { throw CancellationError() }
+    while holdsFetch, ignoresCancelOperations || cancelCount == cancelsAtStart {
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    guard ignoresCancelOperations || cancelCount == cancelsAtStart else { throw CancellationError() }
     let events = nextFetch
     nextFetch = []
     for event in events { await deliver(event) }
+    if failsNextFetch {
+      failsNextFetch = false
+      throw URLError(.notConnectedToInternet)
+    }
   }
 
   func sendChanges() async throws {
     if isDelivering { callsDuringEvent += 1 }
     sendCount += 1
-    var savedZones: [String] = []
-    var deletedZones: [String] = []
-    var saves: [CategoryAssignmentRecordID] = []
-    var deletes: [CategoryAssignmentRecordID] = []
+    var saves: [Int] = []
+    var deletes: [Int] = []
     for change in pendingChanges {
       switch change {
-      case .saveZone(let generation): savedZones.append(CategoryAssignmentCloudMapping.zoneName(generation: generation))
-      case .deleteZone(let generation): deletedZones.append(CategoryAssignmentCloudMapping.zoneName(generation: generation))
+      case .saveZone: zoneSaveCount += 1
       case .saveRecord(let id): saves.append(id)
       case .deleteRecord(let id): deletes.append(id)
       }
     }
-    pendingChanges.removeAll {
-      if case .saveZone = $0 { return true }
-      if case .deleteZone = $0 { return true }
-      return false
-    }
-    if !savedZones.isEmpty || !deletedZones.isEmpty {
-      await deliver(.sentZones(saved: savedZones, deleted: deletedZones, failedDeletes: []))
-    }
+    remove([.saveZone])
     guard !saves.isEmpty || !deletes.isEmpty else { return }
     let records = await handler?.records(for: saves) ?? []
     remove(saves.map { .saveRecord($0) } + deletes.map { .deleteRecord($0) })
     sentRecords += records
+    sentDeletes += deletes
     var saved: [CategoryAssignmentCloudRecordName] = []
     var failedSaves: [CategoryAssignmentFailedRecordSave] = []
     for record in records {
-      let entryID = CategoryAssignmentCloudMapping.entryID(recordName: record.name.recordName) ?? 0
+      let entryID = CategoryAssignmentCloudMapping.entryID(record.name) ?? 0
       if let failure = saveFailures.removeValue(forKey: entryID) {
         failedSaves.append(CategoryAssignmentFailedRecordSave(name: record.name, failure: failure))
       } else {
@@ -96,8 +109,8 @@ final class FakeCategoryAssignmentCloudEngine: CategoryAssignmentCloudEngine {
     var deleted: [CategoryAssignmentCloudRecordName] = []
     var failedDeletes: [CategoryAssignmentFailedRecordDelete] = []
     for id in deletes {
-      let name = CategoryAssignmentCloudMapping.cloudName(id)
-      if let failure = deleteFailures.removeValue(forKey: id.entryID) {
+      let name = CategoryAssignmentCloudMapping.cloudName(entryID: id)
+      if let failure = deleteFailures.removeValue(forKey: id) {
         failedDeletes.append(CategoryAssignmentFailedRecordDelete(name: name, failure: failure))
       } else {
         deleted.append(name)
@@ -123,11 +136,14 @@ final class FakeCategoryAssignmentCloudEngine: CategoryAssignmentCloudEngine {
 final class FakeCloudEngineFactory {
   private(set) var engines: [FakeCategoryAssignmentCloudEngine] = []
   var status = CategoryAssignmentAccountStatus.available
+  var holdsStatus = false
+  /// Runs on each new engine before the sync uses it.
+  var configure: (@MainActor (FakeCategoryAssignmentCloudEngine) -> Void)?
 
   var latest: FakeCategoryAssignmentCloudEngine? { engines.last }
 
-  /// A sleep that never ends before a cancel keeps every operation inside
-  /// its limit.
+  /// The default sleep never ends before a cancel, so every operation stays
+  /// inside its limit.
   func makeSync(
     sleep: @escaping @Sendable (Duration) async throws -> Void = { _ in try await Task.sleep(for: .seconds(3_600)) }
   ) -> CategoryAssignmentSync {
@@ -136,9 +152,39 @@ final class FakeCloudEngineFactory {
         let engine = FakeCategoryAssignmentCloudEngine(initialState: state)
         engine.handler = handler
         engine.status = self.status
+        engine.holdsStatus = self.holdsStatus
+        self.configure?(engine)
         self.engines.append(engine)
         return engine
       }, sleep: sleep)
+  }
+}
+
+/// A sleep that ends only when the test fires it, or at a cancel.
+final class CancellableManualSleep: Sendable {
+  private let waiters = OSAllocatedUnfairLock(initialState: [UUID: CheckedContinuation<Void, any Error>]())
+
+  var waitingCount: Int { waiters.withLock { $0.count } }
+
+  func sleep(_: Duration) async throws {
+    let id = UUID()
+    try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+        waiters.withLock { $0[id] = continuation }
+        if Task.isCancelled { waiters.withLock { $0.removeValue(forKey: id) }?.resume(throwing: CancellationError()) }
+      }
+    } onCancel: {
+      waiters.withLock { $0.removeValue(forKey: id) }?.resume(throwing: CancellationError())
+    }
+  }
+
+  /// Ends every sleep that waits now.
+  func fireAll() {
+    let continuations = waiters.withLock { waiters in
+      defer { waiters.removeAll() }
+      return Array(waiters.values)
+    }
+    for continuation in continuations { continuation.resume() }
   }
 }
 
@@ -165,18 +211,22 @@ extension DataWriter {
 
   func testInsertAssignment(
     entryID: Int, publishedAt: Date = CategoryAssignmentFixtures.recordDate, label: String,
-    needsUpload: Bool = false, needsDelete: Bool = false
+    needsUpload: Bool = false, labelPending: Bool = false, needsDelete: Bool = false
   ) throws {
     modelContext.insert(
       CategoryAssignmentRecord(
-        entryID: entryID, publishedAt: publishedAt, label: label, needsUpload: needsUpload, labelPending: false,
-        needsDelete: needsDelete))
+        entryID: entryID, publishedAt: publishedAt, label: label, needsUpload: needsUpload,
+        labelPending: labelPending, needsDelete: needsDelete))
     try modelContext.save()
   }
 
   func testEntryPublishedAt(_ id: Int) throws -> Date? {
     try modelContext.fetch(FetchDescriptor<Entry>(predicate: #Predicate<Entry> { $0.feedbinEntryID == id })).first?
       .publishedAt
+  }
+
+  func testCloudSyncStateCount() throws -> Int {
+    try modelContext.fetchCount(FetchDescriptor<CloudSyncState>())
   }
 }
 
@@ -216,29 +266,23 @@ enum CategoryAssignmentFixtures {
     return writer
   }
 
-  static func record(
-    _ entryID: Int, _ label: String?, generation: Int = 0, publishedAt: Date? = recordDate
-  ) -> CategoryAssignmentCloudRecord {
+  static func record(_ entryID: Int, _ label: String?, publishedAt: Date? = recordDate) -> CategoryAssignmentCloudRecord {
     CategoryAssignmentCloudRecord(
-      name: CategoryAssignmentCloudMapping.cloudName(CategoryAssignmentRecordID(generation: generation, entryID: entryID)),
-      publishedAt: publishedAt, label: label)
+      name: CategoryAssignmentCloudMapping.cloudName(entryID: entryID), publishedAt: publishedAt, label: label)
   }
 
-  static func value(_ entryID: Int, _ label: String, generation: Int = 0) -> (
-    CategoryAssignmentRecordID, CategoryAssignmentValue
-  ) {
-    (
-      CategoryAssignmentRecordID(generation: generation, entryID: entryID),
-      CategoryAssignmentValue(entryID: entryID, publishedAt: recordDate, label: label)
-    )
+  static func value(_ entryID: Int, _ label: String) -> CategoryAssignmentValue {
+    CategoryAssignmentValue(entryID: entryID, publishedAt: recordDate, label: label)
   }
 
-  static func id(_ entryID: Int, generation: Int = 0) -> CategoryAssignmentRecordID {
-    CategoryAssignmentRecordID(generation: generation, entryID: entryID)
+  static func shareable(_ id: Int, _ label: String) -> ClassificationResult {
+    ClassificationResult(entryID: id, categoryLabel: label, isShareable: true)
   }
 
   /// A link that records results and drops each queue change.
   static let recordingLink = CategoryAssignmentLink(recordsResults: true) { _ in }
+  /// A link that records no result: the sync is attached without an account.
+  static let readingLink = CategoryAssignmentLink(recordsResults: false) { _ in }
 }
 
 /// A test copy of the category of one entry, or nil for a pending entry.
