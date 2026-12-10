@@ -16,13 +16,16 @@ where required. It does not establish that the right problem was solved.
 Delivery is proportionate. Speed is part of quality: time, machine
 resources, and review rounds are costs. Each changed surface has one of two
 risk classes. The high class covers harm that is hard to reverse: loss or
-corruption of stored data, exposure of secrets or private data, access
-control, spending, and the release path with its gates. `STACK.md` §0 names
-the high-class surfaces of the project. Every other surface has the light
-class. The changed surface sets the class, not the file type. In a mixed
-change, only the affected part has the high class. Light-class work uses the
-simplest solution that works and at most one review round. The next release corrects
-a wrong light-class result.
+corruption of stored data that the product cannot fetch or compute again,
+exposure of secrets or private data, access control, spending, and the
+release path with its gates. `STACK.md` §0 names the high-class surfaces of
+the project. Every other surface has the light class. The harm that a
+failure of the changed surface can cause sets the class, not the file type
+or its folder. In a mixed change, only the affected part has the high class.
+Light-class work uses the simplest solution that works and at most one
+review round. The next release corrects a wrong light-class result. In both
+classes, a failure outside the ordinary path is an accepted edge case unless
+its result is a never-accepted harm (P9).
 
 MUST and MUST NOT define requirements. SHOULD defines a default that needs a
 reason to depart from. MAY permits a choice within established authority.
@@ -95,6 +98,13 @@ Choose the simplest structure that meets current needs. When two solutions
 meet the need, choose the one that is cheaper to build and verify. Enforce
 important boundaries mechanically where possible.
 
+Before other design work, the lead states the simplest design that serves
+the ordinary path (P9) and what that design leaves out. The design adds
+nothing for an accepted edge case. The lead asks the owner before it adds a
+mechanism whose only purpose is a condition outside the ordinary path. The
+owner can then choose a simpler response, for example to refuse the
+operation, when that response causes no never-accepted harm (P9).
+
 Add no handling, branch, abstraction, retry, or test whose only purpose is
 an accepted edge case (P9). Refactor an unsuitable structure before building
 further work on it; a broader correction needs a concrete requirement,
@@ -152,9 +162,8 @@ instead of making owner testing routine.
 Trace expected outcomes to original requirements, independent source evidence,
 or explicitly labelled provisional assumptions. A test of an assumption shows
 consistency with it, not that the assumption is valid. Add challenge cases for
-material assumptions and transformations beyond the supplied examples. In a
-light-class part, add no challenge case whose only target is a failure
-outside the ordinary path (P9).
+material assumptions and transformations beyond the supplied examples. Add
+no challenge case whose only target is an accepted edge case (P9).
 Confirm that tests can detect meaningful failures. A regression test should
 fail without its fix. Preserve checks on promised
 behaviour through refactoring; test setup and organisation may change.
@@ -332,27 +341,45 @@ reviewer's check of the full run below: a confirmation of the required CI
 run, or the reviewer's own local run. Required automated checks apply in
 each case.
 
+A review finding states its condition, whether the condition is on the
+ordinary path, and its result. The blocking test uses these three facts.
 A blocking finding is a defect in behaviour, privacy, or data, a broken
-owner rule, or a failed or missing required check. A false or stale
-statement in a document or comment, a missing test of a low-risk branch,
-and a hardening idea do not block. They get a fix, and the lead checks the
-delta itself, without a new review round. An accepted edge case below is
-the exception: nobody fixes it. In light-class work, the lead also
-has a blocking finding fixed and checks the fix itself; a second round is
-only for a defect in behaviour, privacy, or data. A fix of a blocking
+owner rule, or a failed or missing required check. Outside the ordinary
+path, a finding blocks only when its result is a never-accepted harm. A
+false or stale statement in a document or comment, a missing test of a
+low-risk branch, and a hardening idea do not block. They get a fix, and the
+lead checks the delta itself, without a new review round. An accepted edge
+case below is the exception: nobody fixes it. In light-class work, the lead
+also has a blocking finding fixed and checks the fix itself; a second round
+is only for a defect in behaviour, privacy, or data. A fix of a blocking
 finding in a high-class part gets a new review of the changed part.
 Mutation tables, history tables, and a line-by-line reading are tools for
 the high class, not default demands.
 
-An accepted edge case is a failure in a light-class part outside the
-ordinary path. The ordinary path is the conditions in `VISION.md`
-"Audience and environment", the acceptance criteria, and the recorded
-failure cases. The review records an accepted edge case as one non-blocking
+An accepted edge case is a failure outside the ordinary path whose result is
+not a never-accepted harm. It exists in both risk classes: the result of
+the failure decides, not the class of the file. The ordinary path is the
+conditions in `VISION.md` "Audience and environment", the acceptance
+criteria, and the recorded failure cases. These harms are never accepted,
+on any path and in any class:
+
+- loss or corruption of stored data that the product cannot fetch or compute
+  again;
+- exposure of secrets or private data;
+- a wrong grant of access;
+- spending without a bound, for example a paid request that repeats without
+  a limit;
+- a broken owner rule;
+- a failed or missing required check.
+
+A value that the product can fetch or compute again, for example a cached
+copy or a derived value, is not data harm when it is wrong or stale and a
+later sync or user action corrects it. `STACK.md` §0 names such values of
+the project. The review records an accepted edge case as one non-blocking
 line: the condition and the result. Nobody fixes it, tests it, or records it
-elsewhere. It is not an exception. Privacy harm, data harm, a broken owner
-rule, and a failed or missing required check are never accepted edge cases,
-in any class. The lead does not relabel a blocking finding as an accepted
-edge case.
+elsewhere. It is not an exception. The lead does not relabel a blocking
+finding as an accepted edge case. The lead applies the test above to the
+condition and the result that the finding states.
 
 The full verification runs once for each version to be merged that needs a
 full run under P6. The full-run rules below apply only to such a version.
