@@ -705,7 +705,8 @@ actor DataWriter: ModelActor {
         entryID: entry.feedbinEntryID,
         title: entry.title ?? "Untitled",
         body: entry.plainText,
-        url: entry.url
+        url: entry.url,
+        publishedAt: entry.publishedAt
       )
     }
   }

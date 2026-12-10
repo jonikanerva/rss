@@ -367,12 +367,12 @@ struct VercelClassificationTests {
 
   @Test
   func choiceBypassesGenerativeHeuristics() throws {
-    let input = ClassificationInput(entryID: 1, title: "Swift Apple", body: "Technology news", url: "")
+    let input = ClassificationInput(entryID: 1, title: "Swift Apple", body: "Technology news", url: "", publishedAt: .now)
     let fallback = try resolveClassification(.choice(category: uncategorizedLabel), input: input, categories: categories)
     #expect(fallback.categoryLabel == uncategorizedLabel)
     let direct = try resolveClassification(.choice(category: "tech"), input: input, categories: categories)
     #expect(direct.categoryLabel == "tech")
-    let plain = ClassificationInput(entryID: 1, title: "Unrelated", body: "Unrelated", url: "")
+    let plain = ClassificationInput(entryID: 1, title: "Unrelated", body: "Unrelated", url: "", publishedAt: .now)
     let generative = try resolveClassification(.generative(category: "tech", confidence: 0.1), input: plain, categories: categories)
     #expect(generative.categoryLabel == uncategorizedLabel)
   }
