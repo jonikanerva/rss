@@ -91,8 +91,8 @@ final class ClassificationEngine {
   private var loopWaitDeadline: ContinuousClock.Instant?
   @ObservationIgnored
   private var continuousWriter: DataWriter?
-  /// Set while a Sync, Reclassify All, or background drain owns the task. Its
-  /// progress can start late, so `isClassifying` alone does not show the run.
+  /// Set while a Sync or background drain owns the task. Its progress can
+  /// start late, so `isClassifying` alone does not show the run.
   @ObservationIgnored
   private var oneShotTaskID: UUID?
   @ObservationIgnored
@@ -177,11 +177,11 @@ final class ClassificationEngine {
     provider == .appleFM && !reason.offersSettings
   }
 
-  /// The iPhone app went to the background: stop every task, also a Sync or
-  /// Reclassify All run. Until `resumeInForeground(writer:)`, only
-  /// `runBackgroundDrain(writer:)` starts a task. Keeps the strikes and the
-  /// banner. A cancelled drain records no skip. `keepingBackgroundDrain` keeps
-  /// a running background drain and only ends its hand-off to the loop.
+  /// The iPhone app went to the background: stop every task, also a Sync run.
+  /// Until `resumeInForeground(writer:)`, only `runBackgroundDrain(writer:)`
+  /// starts a task. Keeps the strikes and the banner. A cancelled drain records
+  /// no skip. `keepingBackgroundDrain` keeps a running background drain and
+  /// only ends its hand-off to the loop.
   func suspendInBackground(keepingBackgroundDrain: Bool = false) {
     holds.insert(.background)
     if keepingBackgroundDrain, isBackgroundDrainRunning {
@@ -290,17 +290,8 @@ final class ClassificationEngine {
   }
 
   func classifyUnclassified(writer: DataWriter) async {
-    await runOneShot(writer: writer, reset: false)
-  }
-
-  func reclassifyAll(writer: DataWriter) async {
-    await runOneShot(writer: writer, reset: true)
-  }
-
-  private func runOneShot(writer: DataWriter, reset: Bool) async {
     guard canStartTask else { return }
-    if reset { entryFailures = TransientEntryFailures() }
-    let (id, task) = replaceTask(writer: writer, operation: .once(reset: reset))
+    let (id, task) = replaceTask(writer: writer, operation: .once)
     oneShotTaskID = id
     let outcome = await withTaskCancellationHandler {
       await task.value
@@ -317,7 +308,7 @@ final class ClassificationEngine {
 
   private enum Operation: Sendable {
     case continuous(ClassificationBatchOutcome?, initialWait: Duration? = nil)
-    case once(reset: Bool)
+    case once
     case background
 
     var isBackground: Bool {
@@ -381,11 +372,7 @@ final class ClassificationEngine {
       case .continuous(let initialOutcome, let initialWait):
         await runner.runContinuousLoop(initialOutcome: initialOutcome, initialWait: initialWait)
         return .cancelled
-      case .once(let reset):
-        let cutoff = articleCutoffDate()
-        if reset { return await runner.runResetAndOneBatch(cutoffDate: cutoff) }
-        return await runner.runOneBatch(cutoffDate: cutoff)
-      case .background:
+      case .once, .background:
         return await runner.runOneBatch(cutoffDate: articleCutoffDate())
       }
     }
@@ -538,38 +525,15 @@ nonisolated struct ClassificationRunner: Sendable {
   }
 
   @discardableResult
-  func runResetAndOneBatch(cutoffDate: Date) async -> ClassificationBatchOutcome {
-    let provider = providerFactory()
-    do {
-      let categories = try await writer.fetchCategoryDefinitions()
-      try await provider.validate(categories: categories)
-      guard await provider.isAvailable else {
-        await reportProgress(.outcome(provider.unavailableAbort))
-        return .aborted(.poll, completed: 0)
-      }
-      try Task.checkCancellation()
-      try await writer.resetClassification()
-      try Task.checkCancellation()
-    } catch {
-      return await abort(error, completed: 0)
-    }
-    return await runOneBatch(cutoffDate: cutoffDate, providerOverride: provider)
-  }
-
-  @discardableResult
-  func runOneBatch(
-    cutoffDate: Date, chunkSize: Int = 50, providerOverride: (any ClassificationProvider)? = nil
-  ) async -> ClassificationBatchOutcome {
+  func runOneBatch(cutoffDate: Date, chunkSize: Int = 50) async -> ClassificationBatchOutcome {
     var failures = entryFailures
-    let outcome = await runOneBatch(
-      cutoffDate: cutoffDate, chunkSize: chunkSize, providerOverride: providerOverride, failures: &failures)
+    let outcome = await runOneBatch(cutoffDate: cutoffDate, chunkSize: chunkSize, failures: &failures)
     if failures != entryFailures { await reportEntryFailures(failures) }
     return outcome
   }
 
   func runOneBatch(
-    cutoffDate: Date, chunkSize: Int = 50, providerOverride: (any ClassificationProvider)? = nil,
-    failures: inout TransientEntryFailures
+    cutoffDate: Date, chunkSize: Int = 50, failures: inout TransientEntryFailures
   ) async -> ClassificationBatchOutcome {
     guard !Task.isCancelled else { return .cancelled }
     guard let categories = try? await writer.fetchCategoryDefinitions(), !categories.isEmpty else {
@@ -583,7 +547,7 @@ nonisolated struct ClassificationRunner: Sendable {
     }
     // A cloud provider reads its key from the Keychain when it is built.
     guard !Task.isCancelled else { return .cancelled }
-    let provider = providerOverride ?? providerFactory()
+    let provider = providerFactory()
     do {
       try await provider.validate(categories: categories)
       try Task.checkCancellation()

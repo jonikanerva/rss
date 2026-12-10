@@ -35,7 +35,7 @@ actor FakeClassificationProvider {
     confidence: 1.0
   )
 
-  private var response = defaultResponse
+  private let response = defaultResponse
 
   /// How many further calls must throw before the default response returns.
   /// Decremented on each thrown call, so a test models "fail the first calls,
@@ -150,12 +150,6 @@ actor FakeClassificationProvider {
   /// releases the waiting call too.
   func configureHold(_ value: Bool) {
     isHoldingCalls = value
-  }
-
-  /// Return `category` from every later successful call, so a test can tell a
-  /// replacement result from the previous assignment.
-  func configureCategory(_ category: String) {
-    response = .generative(category: category, confidence: 1.0)
   }
 
   /// Flip the availability the runner's guard reads.

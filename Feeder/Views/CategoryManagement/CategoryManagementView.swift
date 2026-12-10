@@ -45,7 +45,7 @@ struct CategoryManagementView: View {
   /// another runs is refused, because its order comes from a stale snapshot.
   @State
   private var operation: TaxonomyOperation
-  /// The setup variant hides Reclassify All.
+  /// The setup variant hides the classification progress.
   private let variant: SettingsPaneVariant
   private let folderMoveShortcuts: FolderMoveShortcuts
 
@@ -230,25 +230,12 @@ struct CategoryManagementView: View {
 
   private var actionButtons: some View {
     HStack {
-      if variant == .setup {
-        EmptyView()
-      } else if classificationEngine.isClassifying {
+      if variant == .settings, classificationEngine.isClassifying {
         ProgressView()
           .scaleEffect(0.7)
         Text(classificationEngine.progress)
           .font(fontSettings.caption)
           .foregroundStyle(.secondary)
-      } else {
-        Button("Reclassify All") {
-          Task {
-            if let writer = syncEngine.writer {
-              await classificationEngine.reclassifyAll(writer: writer)
-            }
-          }
-        }
-        .disabled(allCategories.isEmpty)
-        .help("Re-run classification on all articles with current categories")
-        .accessibilityIdentifier("categories.reclassify")
       }
       Spacer()
       Button("New Folder...") {

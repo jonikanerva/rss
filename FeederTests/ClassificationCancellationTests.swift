@@ -47,7 +47,7 @@ struct ClassificationCancellationTests {
   }
 
   @Test
-  func cancelledActorCallsCannotApplyOrResetAnyFields() async throws {
+  func cancelledActorCallsCannotApplyAnyFields() async throws {
     let writer = try await fixture()
     for id in 1001...1003 {
       try await writer.applyClassification(entryID: id, result: .init(entryID: id, categoryLabel: "tech"))
@@ -59,9 +59,6 @@ struct ClassificationCancellationTests {
     }
     apply.cancel()
     await #expect(throws: CancellationError.self) { try await apply.value }
-    let reset = Task { @MainActor in try await writer.resetClassification() }
-    reset.cancel()
-    await #expect(throws: CancellationError.self) { try await reset.value }
     for id in 1001...1003 {
       let entry = try #require(await writer.fetchEntrySnapshot(feedbinEntryID: id))
       #expect(entry == initial[id])
@@ -69,39 +66,18 @@ struct ClassificationCancellationTests {
   }
 
   @Test
-  func localPreflightFailureKeepsExistingAssignments() async throws {
-    let writer = try await fixture()
-    let provider = FakeClassificationProvider()
-    let engine = ClassificationEngine(providerFactoryOverride: { provider })
-    await engine.classifyUnclassified(writer: writer)
-    for error in [VercelClassificationError.needsKey, .invalidCategories, .inputTooLarge] {
-      await provider.configureValidation(error)
-      await engine.reclassifyAll(writer: writer)
-      #expect(engine.lastAbort == error.batchAbort)
-      for id in 1001...1003 { #expect(try await writer.fetchEntrySnapshot(feedbinEntryID: id)?.primaryCategory == "tech") }
-    }
-    #expect(await provider.callCount == 3)
-  }
-
-  @Test(arguments: [false, true])
-  func missingKeyAbortsWithoutRequestsOrWrites(reclassifyAll: Bool) async throws {
+  func missingKeyAbortsWithoutRequestsOrWrites() async throws {
     let writer = try await fixture()
     try await writer.applyClassification(entryID: 1001, result: .init(entryID: 1001, categoryLabel: "tech"))
     let transport = ClassificationTransportRecorder(data: Data())
     // Keep the real provider: this test pins the abort from its `validate(categories:)`.
     let provider = VercelClassificationProvider(apiKey: "", send: { try await transport.send($0) })
-    if reclassifyAll {
-      let engine = ClassificationEngine(providerFactoryOverride: { provider })
-      await engine.reclassifyAll(writer: writer)
-      #expect(engine.lastAbort == .needsKey)
-    } else {
-      let (outcome, snapshots) = await runOneBatch(writer, provider: provider)
-      switch outcome {
-      case .aborted(.blocked, completed: 0): break
-      default: Issue.record("Expected a blocked abort with no completed entries, got \(outcome)")
-      }
-      #expect(snapshots.filter(\.ownsAbort).map(\.abort) == [.needsKey])
+    let (outcome, snapshots) = await runOneBatch(writer, provider: provider)
+    switch outcome {
+    case .aborted(.blocked, completed: 0): break
+    default: Issue.record("Expected a blocked abort with no completed entries, got \(outcome)")
     }
+    #expect(snapshots.filter(\.ownsAbort).map(\.abort) == [.needsKey])
     #expect(await transport.requests.isEmpty)
     #expect(try await writer.fetchEntrySnapshot(feedbinEntryID: 1001)?.primaryCategory == "tech")
     for id in 1002...1003 { try await expectPending(writer, id: id) }
@@ -331,18 +307,6 @@ struct ClassificationCancellationTests {
   }
 
   @Test
-  func unreadableKeyKeepsExistingAssignmentsOnReclassify() async throws {
-    let writer = try await fixture()
-    for id in 1001...1003 {
-      try await writer.applyClassification(entryID: id, result: .init(entryID: id, categoryLabel: "tech"))
-    }
-    let engine = ClassificationEngine(providerFactoryOverride: { UnreadableKeyClassificationProvider(name: "Vercel AI Gateway") })
-    await engine.reclassifyAll(writer: writer)
-    #expect(engine.lastAbort == .keyUnreadable)
-    for id in 1001...1003 { #expect(try await writer.fetchEntrySnapshot(feedbinEntryID: id)?.primaryCategory == "tech") }
-  }
-
-  @Test
   func cancelledProviderResultNeverPersists() async throws {
     let writer = try await fixture()
     let provider = FakeClassificationProvider()
@@ -389,43 +353,6 @@ struct ClassificationCancellationTests {
     await engine.classifyUnclassified(writer: writer)
     #expect(try await timeline(.category("tech")) == [1003, 1002, 1001])
     #expect(try await timeline(.all) == [1003, 1002, 1001])
-  }
-
-  /// A cancelled reclassification keeps every previous category, so the
-  /// category timeline stays readable. The next drain replaces the results.
-  @Test
-  func cancelledReclassificationKeepsPreviousCategoriesReadable() async throws {
-    let writer = try await fixture()
-    let reader = await DataWriterTestSupport.makeReader(sharing: writer)
-    let provider = FakeClassificationProvider()
-    let engine = ClassificationEngine(providerFactoryOverride: { provider })
-    await engine.classifyUnclassified(writer: writer)
-    let timeline = {
-      try await reader.fetchEntrySections(
-        scope: .category("tech"), showRead: false, cutoffDate: .distantPast,
-        window: .firstPage(limit: 100)
-      ).allEntryIDs
-    }
-    let before = try await timeline()
-    #expect(before.count == 3)
-
-    await provider.configureDelay(.seconds(5))
-    let reclassify = Task { await engine.reclassifyAll(writer: writer) }
-    await provider.waitForCalls(4)
-    reclassify.cancel()
-    await reclassify.value
-
-    for id in 1001...1003 {
-      let entry = try #require(await writer.fetchEntrySnapshot(feedbinEntryID: id))
-      #expect(!entry.isClassified)
-      #expect(entry.primaryCategory == "tech")
-    }
-    #expect(try await timeline() == before)
-
-    await provider.configureDelay(.zero)
-    await engine.classifyUnclassified(writer: writer)
-    for id in 1001...1003 { #expect(try await writer.fetchEntrySnapshot(feedbinEntryID: id)?.isClassified == true) }
-    #expect(try await timeline() == before)
   }
 
   @Test

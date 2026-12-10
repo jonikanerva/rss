@@ -462,7 +462,6 @@ struct ClassificationSetupHoldTests {
     engine.resumeInForeground(writer: writer)
     engine.applicationDidBecomeActive()
     await engine.classifyUnclassified(writer: writer)
-    await engine.reclassifyAll(writer: writer)
 
     #expect(engine.currentClassificationTaskID == nil)
     #expect(!engine.isContinuousLoopActive)

@@ -5,8 +5,8 @@ import SwiftUI
 /// model, and Retry after a stop. The iPhone keeps its own provider choice and
 /// its own key, in the Keychain of this device only (`STACK.md § 8`). The pane
 /// probes the key with attributes only, so it never reads the secret. The
-/// setup variant hides the stop, Retry, and the reclassification prompt, and
-/// notes an Apple Intelligence that is not available.
+/// setup variant hides the stop and Retry, and notes an Apple Intelligence
+/// that is not available.
 struct ClassificationSettingsPane: View {
   @Environment(ClassificationEngine.self)
   private var classificationEngine
@@ -87,19 +87,8 @@ struct ClassificationSettingsPane: View {
       guard variant == .setup, settings.provider == .appleFM else { return }
       isAppleIntelligenceAvailable = readAppleIntelligenceAvailability()
     }
-    .sheet(isPresented: $isEditingKey, onDismiss: { settings.keyEditorClosed() }) {
+    .sheet(isPresented: $isEditingKey) {
       APIKeySheet(settings: settings, provider: settings.provider, onCommit: configurationChanged)
-    }
-    // No classification runs before the start, so the setup variant drops
-    // the prompt.
-    .onChange(of: settings.reclassificationTarget) { _, target in
-      if variant == .setup, target != nil { settings.dismissReclassificationPrompt() }
-    }
-    .reclassificationAlert(target: variant == .settings ? settings.reclassificationTarget : nil) {
-      guard let writer = syncEngine.writer else { return }
-      Task { await classificationEngine.reclassifyAll(writer: writer) }
-    } onDismiss: {
-      settings.dismissReclassificationPrompt()
     }
   }
 

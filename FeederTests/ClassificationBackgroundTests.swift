@@ -35,13 +35,13 @@ struct ClassificationBackgroundTests {
   // MARK: - Background hold
 
   @Test
-  func backgroundStopsARunningReclassifyAllAndBlocksEveryStart() async throws {
+  func backgroundStopsARunningSyncDrainAndBlocksEveryStart() async throws {
     let writer = try await fixture()
     let provider = FakeClassificationProvider()
     await provider.configureHold(true)
     let clock = ClassificationSleepRecorder()
     let engine = ClassificationEngine(providerFactoryOverride: { provider }, sleep: { try await clock.sleep($0) })
-    let run = Task { await engine.reclassifyAll(writer: writer) }
+    let run = Task { await engine.classifyUnclassified(writer: writer) }
     await provider.waitForCalls(1)
 
     engine.suspendInBackground()
@@ -414,7 +414,6 @@ struct ClassificationBackgroundTests {
     let engine = ClassificationEngine(providerFactoryOverride: { unavailable() })
 
     await engine.classifyUnclassified(writer: writer)
-    await engine.reclassifyAll(writer: writer)
 
     #expect(engine.lastAbort == .appleIntelligenceUnavailable)
     #expect(await generated.count == 0)

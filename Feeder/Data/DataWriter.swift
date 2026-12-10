@@ -741,21 +741,6 @@ actor DataWriter: ModelActor {
     try commit()
   }
 
-  /// Mark every entry as pending a new result. Must keep `primaryCategory`
-  /// and `primaryFolder` until `applyClassification` replaces them
-  /// (`STACK.md § 2 → Cloud classification`).
-  func resetClassification() throws {
-    dispatchPrecondition(condition: .notOnQueue(.main))
-    let descriptor = FetchDescriptor<Entry>(predicate: #Predicate<Entry> { $0.isClassified })
-    let entries = try modelContext.fetch(descriptor)
-    // The reset is atomic with respect to cancellation once mutations start.
-    try Task.checkCancellation()
-    for entry in entries {
-      entry.isClassified = false
-    }
-    try commit()
-  }
-
   // MARK: - Entry folder backfill
 
   /// Update primaryFolder on all entries assigned to a category when that category's folder changes.

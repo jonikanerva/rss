@@ -4,8 +4,8 @@ import SwiftUI
 /// The folders and categories of this iPhone, as in the Categories pane of
 /// the Mac Settings. Edit mode reorders the folders, and the categories inside
 /// each folder. A tap opens the editor of a folder or a category. The system
-/// category has no editor and keeps its place. Reclassify All runs the
-/// classification again for every article; the setup variant hides it.
+/// category has no editor and keeps its place. The progress of a running
+/// classification shows at the end of the list; the setup variant hides it.
 struct TaxonomyScreen: View {
   /// The editor that shows in a sheet.
   enum Editor: Identifiable {
@@ -45,8 +45,6 @@ struct TaxonomyScreen: View {
   private var rootCategories: [Category]
   @State
   private var editor: Editor?
-  @State
-  private var isReclassifyConfirmationPresented = false
   /// Owns the one reorder or move write in flight. A move that starts while
   /// another runs is refused, because its order comes from a stale snapshot.
   @State
@@ -96,12 +94,6 @@ struct TaxonomyScreen: View {
     }
     .onDisappear { operation.cancel() }
     .taxonomyFailureAlert(operation)
-    .alert("Reclassify All Articles?", isPresented: $isReclassifyConfirmationPresented) {
-      Button("Reclassify", role: .destructive, action: reclassifyAll)
-      Button("Cancel", role: .cancel) {}
-    } message: {
-      Text("This replaces the category assignments of all articles with the current categories.")
-    }
   }
 
   // MARK: - List
@@ -138,31 +130,14 @@ struct TaxonomyScreen: View {
           if !folders.isEmpty { Text("No Folder") }
         }
       }
-      if variant == .settings {
-        reclassifySection
-      }
-    }
-  }
-
-  /// The progress of a running drain replaces the button, as on the Mac.
-  private var reclassifySection: some View {
-    Section {
-      if classificationEngine.isClassifying {
-        ProgressView {
-          Text(classificationEngine.progress)
+      if variant == .settings, classificationEngine.isClassifying {
+        Section {
+          ProgressView {
+            Text(classificationEngine.progress)
+          }
         }
-      } else {
-        Button("Reclassify All") { isReclassifyConfirmationPresented = true }
-          .disabled(allCategories.isEmpty)
       }
-    } footer: {
-      Text("Runs the classification again for every article with the current categories.")
     }
-  }
-
-  private func reclassifyAll() {
-    guard let writer = syncEngine.writer else { return }
-    Task { await classificationEngine.reclassifyAll(writer: writer) }
   }
 
   /// A folder with no category shows only in the Folders section.
@@ -307,7 +282,7 @@ private func seedTaxonomy(_ context: ModelContext) {
   taxonomyPreview(seed: { _ in })
 }
 
-#Preview("Categories - Reclassifying") {
+#Preview("Categories - Classifying") {
   let classification = ClassificationEngine()
   classification.applyPreviewState(
     isClassifying: true, progress: "Categorizing 12/200 (Apple FM)", classifiedCount: 12, totalToClassify: 200)

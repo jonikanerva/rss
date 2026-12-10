@@ -1,8 +1,8 @@
 import SwiftData
 import SwiftUI
 
-/// The setup variant hides the abort banner, Retry, and the reclassification
-/// prompt, and notes an Apple Intelligence that is not available.
+/// The setup variant hides the abort banner and Retry, and notes an Apple
+/// Intelligence that is not available.
 struct ClassificationSettingsView: View {
   @Environment(ClassificationEngine.self)
   private var classificationEngine
@@ -95,25 +95,13 @@ struct ClassificationSettingsView: View {
       }
     }
     .formStyle(.grouped)
-    .sheet(item: $keyEditor, onDismiss: { settings.keyEditorClosed() }) { provider in
+    .sheet(item: $keyEditor) { provider in
       APIKeyEditSheet(settings: settings, provider: provider) { configurationChanged() }
     }
     .task(id: "\(settings.provider.rawValue)|\(settings.keyRevision)") { await settings.refreshKey() }
     .task(id: settings.provider) {
       guard variant == .setup, settings.provider == .appleFM else { return }
       isAppleIntelligenceAvailable = readAppleIntelligenceAvailability()
-    }
-    // The setup variant drops the prompt, so it cannot show later when the
-    // Settings window changes to the settings variant.
-    .onChange(of: settings.reclassificationTarget) { _, target in
-      if variant == .setup, target != nil { settings.dismissReclassificationPrompt() }
-    }
-    .reclassificationAlert(target: variant == .settings ? settings.reclassificationTarget : nil) {
-      Task {
-        if let writer = syncEngine.writer { await classificationEngine.reclassifyAll(writer: writer) }
-      }
-    } onDismiss: {
-      settings.dismissReclassificationPrompt()
     }
   }
 

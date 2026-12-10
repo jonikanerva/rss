@@ -39,14 +39,6 @@ nonisolated enum VercelDecisionModel: String, Sendable, CaseIterable {
     }
   }
 
-  var shortName: String {
-    switch self {
-    case .jev: "JEV"
-    case .microsoftDecision: "Decision-1.1"
-    case .lunaDecisions: "GPT-6 Luna Decisions"
-    }
-  }
-
   /// The model provider that receives the article data through the gateway.
   var recipientName: String {
     switch self {
