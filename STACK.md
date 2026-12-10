@@ -328,6 +328,14 @@ Commit `c27208c3b1f588b9a6332110196a2458f8c4d139`, the base of the removal, hold
   - When edits during one read end at the taxonomy that the read took, the read can apply an older value of iCloud. The articles of a category that this value removes go to the `uncategorized` fallback, and a later read does not move them back.
   - When a received value removes the category or the folder that the iPhone shows, the article list of that category or folder is empty until the user goes back.
 
+### Category assignment sync
+
+- **Models:** `FeederSchemaV5` holds two models for the sync of the category of each article. No code reads or writes them yet, so each store keeps them empty.
+  - `CategoryAssignmentRecord`: one row for each record of the current zone generation. Fields: the Feedbin entry ID (`entryID`, unique), `publishedAt`, the category `label`, and the flags `needsUpload`, `labelPending`, and `needsDelete`.
+  - `CloudSyncState`: at most one row. Fields: the serialized engine state (`engineState`), the current zone generation (`zoneGeneration`), the generations whose zone delete waits for iCloud (`zonesToDelete`, an array of `Int`), and `currentZoneConfirmed`. The unique attribute `singletonKey` has the same value in every instance, so the schema keeps one row: the save of a second instance replaces the stored row. Two inserts in one save make SwiftData log a fatal logic error, so a writer fetches the row before it inserts one.
+- **Migration:** the V4→V5 stage is lightweight. It adds the two models and moves no data. Both models are new in V5, so the stage only adds their tables, whatever the attribute types and constraints are. `zonesToDelete` is an `[Int]` attribute with a default value: it needs no relationship, extra model, or custom transformer.
+- **Evidence:** in `FeederMigrationPlanTests`, the plan-shape test pins the kind and the two schemas of each stage. The on-disk tests pin that the user data of a V1, V2, V3, or V4 store survives and that the new models start empty. The reopen test pins every field of both models, also the `[Int]` value, and the one-row test pins the replace of a second saved `CloudSyncState`.
+
 ---
 
 ## 6. Approved dependencies
@@ -374,6 +382,7 @@ Hard rules for this stack; `/codereview` enforces every entry on every reviewed 
 - A comment that narrates history — "previously", "used to", "the old …", "before the fix", "replaces", "retired", "now supports" — or that describes a design the diff removes (§ 15 → Comments).
 - A comment whose meaning depends on an issue number, a PR number, or a commit reference. Delete the reference: the comment must still read correctly. A named `STACK.md` section is a valid reference; a bare `#170` is not.
 - A comment citing a line number, a file offset, or a count of things elsewhere in the tree — a later edit invalidates it silently.
+- A comment that repeats an explanation that another comment or a `STACK.md` section already gives, for example a migration description in a schema header, in the migration plan, and in its test. Keep the explanation in one place and name that place (`review only`: no tool checks it).
 - A comment over 5 lines. This one is a smell, not an automatic FAIL: the reviewer clears it by naming the constraint each line carries. A block that cannot be defended line by line is rationale and moves to the issue, the PR, or §14. Never cut a contract to reach the number.
 
   These four entries govern comments in **source files**. §14, the issue, and the PR are where the banned content belongs — measured numbers, rejected alternatives, and the history of a rule are the *purpose* of §14, never a violation in it.
