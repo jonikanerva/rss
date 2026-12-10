@@ -147,8 +147,7 @@ enum FeederSchemaV5: VersionedSchema {
     var needsUpload: Bool = false
     /// The local taxonomy holds no category with `label`.
     var labelPending: Bool = false
-    /// The record waits for its delete in iCloud. Such a row never applies to
-    /// an entry.
+    /// The record waits for its delete in iCloud.
     var needsDelete: Bool = false
 
     init(

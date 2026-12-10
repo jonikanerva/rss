@@ -27,8 +27,6 @@ struct FeederMigrationPlanTests {
     )
   }
 
-  /// No `.custom` stage is needed because no changed field is an input to a
-  /// denormalized display field — see `STACK.md` § 5.
   @Test
   func planHasOneLightweightStagePerAdjacentPair() {
     let stages: [[ObjectIdentifier]] = FeederMigrationPlan.stages.map { stage in
@@ -177,7 +175,7 @@ struct FeederMigrationPlanTests {
     context.insert(
       CategoryAssignmentRecord(
         entryID: 999, publishedAt: Date(timeIntervalSince1970: 1_700_000_000), label: "test_cat",
-        needsUpload: false, labelPending: true, needsDelete: false))
+        needsUpload: false, labelPending: true, needsDelete: true))
     context.insert(CloudSyncState(engineState: Data([1]), zoneGeneration: 2, zonesToDelete: [0, 1], currentZoneConfirmed: true))
     try context.save()
 
@@ -186,7 +184,7 @@ struct FeederMigrationPlanTests {
     #expect(record.label == "test_cat")
     #expect(!record.needsUpload)
     #expect(record.labelPending)
-    #expect(!record.needsDelete)
+    #expect(record.needsDelete)
     let state = try #require(try context.fetch(FetchDescriptor<CloudSyncState>()).first)
     #expect(state.engineState == Data([1]))
     #expect(state.zoneGeneration == 2)
@@ -276,8 +274,8 @@ struct FeederMigrationPlanTests {
       let context = ModelContext(container)
       context.insert(
         CategoryAssignmentRecord(
-          entryID: 12_345, publishedAt: publishedAt, label: "persisted_cat", needsUpload: true, labelPending: false,
-          needsDelete: true))
+          entryID: 12_345, publishedAt: publishedAt, label: "persisted_cat", needsUpload: true, labelPending: true,
+          needsDelete: false))
       context.insert(
         CloudSyncState(engineState: Data([7, 8]), zoneGeneration: 3, zonesToDelete: [1, 2], currentZoneConfirmed: true))
       try context.save()
@@ -292,8 +290,8 @@ struct FeederMigrationPlanTests {
     #expect(record.publishedAt == publishedAt)
     #expect(record.label == "persisted_cat")
     #expect(record.needsUpload)
-    #expect(!record.labelPending)
-    #expect(record.needsDelete)
+    #expect(record.labelPending)
+    #expect(!record.needsDelete)
     let state = try #require(try context.fetch(FetchDescriptor<CloudSyncState>()).first)
     #expect(state.engineState == Data([7, 8]))
     #expect(state.zoneGeneration == 3)
@@ -301,8 +299,8 @@ struct FeederMigrationPlanTests {
     #expect(state.currentZoneConfirmed)
   }
 
-  /// The store holds at most one `CloudSyncState` row: a save of a second
-  /// instance, also from another context, replaces the stored row.
+  /// Pins the one-row rule of `FeederSchemaV5.CloudSyncState` with a second
+  /// instance that another context saves.
   @Test
   @MainActor
   func cloudSyncStateKeepsOneRowOnDisk() throws {
