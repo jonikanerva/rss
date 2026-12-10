@@ -139,7 +139,7 @@ build: ## Build for testing: the Mac app, the iPhone app, and their unit tests
 # the end of the log, and stops before the installed app changes. The log path reaches the recipe through
 # the environment, so a space, a quote, or "$" in it stays one argument.
 # Only this build signs the iCloud key-value store entitlement and compiles the
-# taxonomy sync in (STACK.md § 16 → Taxonomy sync). The entitlement needs a Mac
+# taxonomy sync in (STACK.md § 15 → Taxonomy sync). The entitlement needs a Mac
 # development profile, so every other target builds without it.
 install: export FEEDER_INSTALL_LOG := $(value INSTALL_LOG)
 install: ## Build Release and install to /Applications
@@ -213,7 +213,7 @@ test: ios-device build ## Run unit tests; UNIT_TEST=FeederTests/<Suite> or Feede
 	@rm -rf $(UNIT_RESULT) $(IOS_UNIT_RESULT)
 	@# Keep the run serial: many SwiftData coordinators alive at once can abort
 	@# the test host, and `@Suite(.serialized)` orders tests only inside one suite
-	@# (STACK.md § 14).
+	@# (STACK.md § 13).
 	@# Keep the `TEST_RUNNER_` prefix: xcodebuild passes only prefixed variables
 	@# to the test host. xcodebuild strips the prefix: the host reads
 	@# `FEEDER_HEADLESS`. The headless host uses an in-memory store, reads no
@@ -247,7 +247,7 @@ ifneq ($(strip $(IOS_UNIT_TEST)),)
 endif
 
 # Thread Sanitizer run of the DataReader concurrency suite, the evidence for the
-# shared-container topology (STACK.md § 14). The suite's stress test runs only
+# shared-container topology (STACK.md § 13). The suite's stress test runs only
 # here; the unit run skips it.
 test-stress-tsan: ## Isolated Thread-Sanitizer run of the DataReader concurrency suite
 	@mkdir -p $(DERIVED_DATA)

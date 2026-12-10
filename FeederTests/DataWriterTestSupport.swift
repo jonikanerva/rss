@@ -19,7 +19,7 @@ enum DataWriterTestSupport {
   /// On-disk temporary container in the production journal mode, at a unique
   /// store URL. Only the isolated stress test needs it; the light reader suites
   /// use the fast in-memory container. The serial unit-target run caps
-  /// concurrent coordinators, not the per-suite traits (`STACK.md § 14`).
+  /// concurrent coordinators, not the per-suite traits (`STACK.md § 13`).
   static func makeOnDiskContainer() throws -> ModelContainer {
     let schema = Schema(versionedSchema: FeederSchemaV4.self)
     let url = URL(fileURLWithPath: NSTemporaryDirectory())
@@ -40,7 +40,7 @@ enum DataWriterTestSupport {
   /// canonical setup for the read/write split, and fast enough for the light
   /// reader suites. The serial unit-target run caps concurrent coordinators, not
   /// the per-suite traits, which only order tests within a suite
-  /// (`STACK.md § 14`).
+  /// (`STACK.md § 13`).
   static func makeWriterAndReader() async throws -> (DataWriter, DataReader) {
     let writer = try await makeWriter()
     let reader = await DataReader.makeDetached(modelContainer: writer.modelContainer)

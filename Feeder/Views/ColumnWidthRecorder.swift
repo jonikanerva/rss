@@ -26,7 +26,7 @@ nonisolated struct ColumnGeometry: Equatable, Sendable {
 /// cancel and spawn only when the width changed — a few microseconds,
 /// accepted against the 8.3 ms frame budget (`STACK.md § 4`). The
 /// `UserDefaults` write happens at human-event frequency, once per settled
-/// drag (`STACK.md § 14` envelope). No `Timer`, no GCD. No per-frame logging.
+/// drag (`STACK.md § 13` envelope). No `Timer`, no GCD. No per-frame logging.
 struct ColumnWidthRecorder: ViewModifier {
   static let defaultSettleDelay: Duration = .milliseconds(150)
 

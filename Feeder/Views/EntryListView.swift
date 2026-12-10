@@ -296,7 +296,7 @@ struct EntryListView: View {
       }
       guard !Task.isCancelled else { return }
       // No retry: the shared coordinator blocks rather than throws under
-      // contention (`STACK.md § 14`), so a fetch throw is almost certainly
+      // contention (`STACK.md § 13`), so a fetch throw is almost certainly
       // persistent. Healing is free — any refresh bump re-fetches, and the
       // gate deliberately lets `.failed` pass.
       fetchPhase = .failed
