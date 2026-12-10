@@ -328,6 +328,13 @@ Commit `c27208c3b1f588b9a6332110196a2458f8c4d139`, the base of the removal, hold
   - When edits during one read end at the taxonomy that the read took, the read can apply an older value of iCloud. The articles of a category that this value removes go to the `uncategorized` fallback, and a later read does not move them back.
   - When a received value removes the category or the folder that the iPhone shows, the article list of that category or folder is empty until the user goes back.
 
+### Category assignment sync
+
+- **Models:** `FeederSchemaV5` holds two models for the sync of the category of each article. No code reads or writes them yet, so each store keeps them empty.
+  - `CategoryAssignmentRecord`: one row for each record of the current zone generation. Fields: the Feedbin entry ID (`entryID`, unique), `publishedAt`, the category `label`, and the flags `needsUpload`, `labelPending`, and `needsDelete`.
+  - `CloudSyncState`: at most one row. Fields: the serialized engine state (`engineState`), the current zone generation (`zoneGeneration`), the generations whose zone delete waits for iCloud (`zonesToDelete`, an array of `Int`), and `currentZoneConfirmed`.
+- **Migration:** the V4→V5 stage is lightweight. It adds the two models and moves no data. Both models are new in V5, so the stage only adds their tables, whatever the attribute types are. `zonesToDelete` is an `[Int]` attribute with a default value: it needs no relationship, extra model, or custom transformer. `FeederMigrationPlanTests` pins the V4→V5 stage on disk, and that an `[Int]` value survives a reopen of the store.
+
 ---
 
 ## 6. Approved dependencies

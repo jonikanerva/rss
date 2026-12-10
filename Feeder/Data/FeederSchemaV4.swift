@@ -1,7 +1,7 @@
 import Foundation
 import SwiftData
 
-/// Fourth versioned schema for the Feeder persistent store, and the live one.
+/// Fourth versioned schema for the Feeder persistent store.
 ///
 /// V4 differs from V3 only by dropping `Category.keywords`.
 /// `FeederMigrationPlan.stages` states why the V3→V4 stage is lightweight.
@@ -9,9 +9,6 @@ import SwiftData
 /// `Feed`, `Entry`, and `Folder` are unchanged, yet declared here in full:
 /// the relationships must resolve to V4's types for the model graph to stay
 /// internally consistent.
-///
-/// Live code uses the unqualified `Entry`, `Feed`, `Folder`, and `Category`
-/// typealiases in `Feeder/Models/`, which point at the nested types here.
 enum FeederSchemaV4: VersionedSchema {
   static var versionIdentifier: Schema.Version { Schema.Version(4, 0, 0) }
 
