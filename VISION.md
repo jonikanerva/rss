@@ -18,7 +18,7 @@ Help the user read their feeds calmly every day: articles arrive already sorted 
 
 ## Audience and environment *(REQUIRED)*
 
-This section states the ordinary use of Feeder. `DOCTRINE.md` P9 uses it as the ordinary path.
+This section states the ordinary use of Feeder. The ordinary path of `DOCTRINE.md` P9 starts from it.
 
 - One person uses Feeder: the developer-owner.
 - The owner uses one Mac and one iPhone. The owner does not use the two devices at the same time.
