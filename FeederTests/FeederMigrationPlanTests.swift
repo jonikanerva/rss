@@ -176,7 +176,7 @@ struct FeederMigrationPlanTests {
       CategoryAssignmentRecord(
         entryID: 999, publishedAt: Date(timeIntervalSince1970: 1_700_000_000), label: "test_cat",
         needsUpload: false, labelPending: true, needsDelete: true))
-    context.insert(CloudSyncState(engineState: Data([1]), zoneGeneration: 2, zonesToDelete: [0, 1], currentZoneConfirmed: true))
+    context.insert(CloudSyncState(engineState: Data([1])))
     try context.save()
 
     let record = try #require(try context.fetch(FetchDescriptor<CategoryAssignmentRecord>()).first)
@@ -187,9 +187,6 @@ struct FeederMigrationPlanTests {
     #expect(record.needsDelete)
     let state = try #require(try context.fetch(FetchDescriptor<CloudSyncState>()).first)
     #expect(state.engineState == Data([1]))
-    #expect(state.zoneGeneration == 2)
-    #expect(state.zonesToDelete == [0, 1])
-    #expect(state.currentZoneConfirmed)
     #expect(try context.fetchCount(FetchDescriptor<Folder>()) == 1)
     #expect(try context.fetchCount(FetchDescriptor<Feeder.Category>()) == 1)
     #expect(try context.fetchCount(FetchDescriptor<Feed>()) == 1)
@@ -276,8 +273,7 @@ struct FeederMigrationPlanTests {
         CategoryAssignmentRecord(
           entryID: 12_345, publishedAt: publishedAt, label: "persisted_cat", needsUpload: true, labelPending: true,
           needsDelete: false))
-      context.insert(
-        CloudSyncState(engineState: Data([7, 8]), zoneGeneration: 3, zonesToDelete: [1, 2], currentZoneConfirmed: true))
+      context.insert(CloudSyncState(engineState: Data([7, 8])))
       try context.save()
     }
 
@@ -294,9 +290,6 @@ struct FeederMigrationPlanTests {
     #expect(!record.needsDelete)
     let state = try #require(try context.fetch(FetchDescriptor<CloudSyncState>()).first)
     #expect(state.engineState == Data([7, 8]))
-    #expect(state.zoneGeneration == 3)
-    #expect(state.zonesToDelete == [1, 2])
-    #expect(state.currentZoneConfirmed)
   }
 
   /// Pins the one-row rule of `FeederSchemaV5.CloudSyncState` with a second
@@ -313,10 +306,10 @@ struct FeederMigrationPlanTests {
       let container = try ModelContainer(
         for: schema, migrationPlan: FeederMigrationPlan.self, configurations: configuration)
       let first = ModelContext(container)
-      first.insert(CloudSyncState(zoneGeneration: 1, zonesToDelete: [0]))
+      first.insert(CloudSyncState(engineState: Data([1])))
       try first.save()
       let second = ModelContext(container)
-      second.insert(CloudSyncState(zoneGeneration: 2, zonesToDelete: [0, 1], currentZoneConfirmed: true))
+      second.insert(CloudSyncState(engineState: Data([2])))
       try second.save()
     }
 
@@ -324,9 +317,7 @@ struct FeederMigrationPlanTests {
       for: schema, migrationPlan: FeederMigrationPlan.self, configurations: configuration)
     let states = try ModelContext(reopened).fetch(FetchDescriptor<CloudSyncState>())
     #expect(states.count == 1)
-    #expect(states.first?.zoneGeneration == 2)
-    #expect(states.first?.zonesToDelete == [0, 1])
-    #expect(states.first?.currentZoneConfirmed == true)
+    #expect(states.first?.engineState == Data([2]))
   }
 
   /// Open the store at `storeURL` with the V5 schema and the migration plan,

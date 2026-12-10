@@ -135,8 +135,8 @@ enum FeederSchemaV5: VersionedSchema {
     }
   }
 
-  /// The local copy of one category assignment record of the current zone
-  /// generation. `entryID` is the Feedbin entry ID and the record name.
+  /// The local copy of one category assignment record of iCloud. `entryID`
+  /// is the Feedbin entry ID and the record name.
   @Model
   final class CategoryAssignmentRecord {
     @Attribute(.unique)
@@ -174,16 +174,9 @@ enum FeederSchemaV5: VersionedSchema {
     private(set) var singletonKey: Int = 0
     /// The serialized state of the cloud engine.
     var engineState: Data?
-    var zoneGeneration: Int = 0
-    /// The generations whose zone delete iCloud has not confirmed yet.
-    var zonesToDelete: [Int] = []
-    var currentZoneConfirmed: Bool = false
 
-    init(engineState: Data? = nil, zoneGeneration: Int = 0, zonesToDelete: [Int] = [], currentZoneConfirmed: Bool = false) {
+    init(engineState: Data? = nil) {
       self.engineState = engineState
-      self.zoneGeneration = zoneGeneration
-      self.zonesToDelete = zonesToDelete
-      self.currentZoneConfirmed = currentZoneConfirmed
     }
   }
 }
