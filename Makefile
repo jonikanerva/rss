@@ -60,8 +60,8 @@ XCODEBUILD_FLAGS = \
 IOS_SCHEME      ?= FeederiOS
 IOS_BUILD_DESTINATION ?= generic/platform=iOS Simulator
 IOS_DEVICE_TYPE ?= com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro
-IOS_RUNTIME     ?= com.apple.CoreSimulator.SimRuntime.iOS-27-2
-IOS_RUNTIME_VERSION ?= 27.2
+IOS_RUNTIME     ?= com.apple.CoreSimulator.SimRuntime.iOS-27-3
+IOS_RUNTIME_VERSION ?= 27.3
 IOS_TEMPLATE_NAME := feeder-unit-tests-template-$(IOS_RUNTIME_VERSION)
 IOS_BOOT_TIMEOUT_SECONDS ?= 300
 # Only the draft of the template waits until it is quiet.
