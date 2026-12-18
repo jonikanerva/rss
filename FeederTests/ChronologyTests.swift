@@ -137,14 +137,20 @@ struct ChronologyTests {
     let provider = FakeClassificationProvider()
     await provider.configureHold(true)
     let runner = ClassificationRunner(writer: writer, providerFactory: { provider }, reportProgress: { _ in })
-    let drain = Task { await runner.runOneBatch(cutoffDate: .distantPast) }
+    let ended = AtomicFlag()
+    let drain = Task {
+      defer { ended.set() }
+      return await runner.runOneBatch(cutoffDate: .distantPast)
+    }
+    defer { drain.cancel() }
 
-    await provider.waitForCalls(1)
+    try await waitUntil("the first request starts") { await provider.callCount == 1 }
     let newer = try Self.entry(id: 3004, title: "Newer", published: 0, created: 0)
     _ = try await writer.persistEntries([newer], unreadIDs: [newer.id])
     await provider.configureHold(false)
 
-    guard case .completed(4) = await drain.value else {
+    try await waitUntil("the drain ends") { ended.isSet }
+    guard ended.isSet, case .completed(4) = await drain.value else {
       Issue.record("The drain did not classify the four pending rows")
       return
     }
