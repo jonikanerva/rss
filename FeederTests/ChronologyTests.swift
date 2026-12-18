@@ -76,9 +76,10 @@ struct ChronologyTests {
     let drainOrder = try requestedTitles.map { title in
       try #require(Self.articles.first { $0.title == title }).id
     }
-    // The drain must not write the rows in their timeline order, or a reader
-    // that lists rows in write order would pass the checks of those rows.
-    try #require(drainOrder != [1006, 1005, 1004, 1003, 1007], "drain order \(drainOrder)")
+    // The drain sends the pending rows in timeline order. The two rows above
+    // are written in the reverse of their timeline order, so a reader that
+    // lists rows in write order fails the folder check below.
+    #expect(drainOrder == [1006, 1005, 1004, 1003, 1007], "drain order \(drainOrder)")
 
     let newsTimeline = [1001, 1002, 1005, 1004, 1003]
     #expect(try await timeline(reader, .folder("news")) == newsTimeline)
@@ -95,7 +96,70 @@ struct ChronologyTests {
     try await expectFixturePublishedAt(reader)
   }
 
+  /// The classification queue uses the timeline order. The expected order
+  /// differs from the newest-first `createdAt` order, both insertion orders,
+  /// and the descending `feedbinEntryID` order. Each of the two `publishedAt`
+  /// ties has the higher ID on another side of the insertion order.
+  @Test
+  func classificationQueueUsesTheTimelineOrder() async throws {
+    let writer = try await DataWriterTestSupport.makeWriter()
+    try await writer.syncFeeds([FeedbinFixtures.subscription()])
+    let entries = try [
+      Self.entry(id: 2003, title: "A", published: -100, created: -500),
+      Self.entry(id: 2001, title: "B", published: -200, created: 0),
+      Self.entry(id: 2005, title: "C", published: -200, created: -300),
+      Self.entry(id: 2004, title: "D", published: -300, created: -100),
+      Self.entry(id: 2002, title: "E", published: -300, created: -200),
+    ]
+    _ = try await writer.persistEntries(entries, unreadIDs: Set(entries.map(\.id)))
+
+    let queue = try await writer.fetchUnclassifiedInputs(cutoffDate: .distantPast, limit: 50)
+
+    #expect(queue.map(\.entryID) == [2003, 2005, 2001, 2004, 2002])
+  }
+
+  /// A sync stores a newer entry while the drain waits for the provider. The
+  /// drain sends the newer entry next, before the rest of its chunk, and sends
+  /// each entry once.
+  @Test
+  func drainSendsAnEntryThatASyncStoresDuringTheDrainNext() async throws {
+    let writer = try await DataWriterTestSupport.makeWriter()
+    try await writer.syncFeeds([FeedbinFixtures.subscription()])
+    try await writer.addCategory(label: "tech", displayName: "Tech", description: "Technology news", sortOrder: 0)
+    try await writer.addCategory(
+      label: uncategorizedLabel, displayName: "Uncategorized", description: "Fallback", sortOrder: 1)
+    let entries = try [
+      Self.entry(id: 3001, title: "First", published: -60, created: -60),
+      Self.entry(id: 3002, title: "Second", published: -120, created: -120),
+      Self.entry(id: 3003, title: "Third", published: -180, created: -180),
+    ]
+    _ = try await writer.persistEntries(entries, unreadIDs: Set(entries.map(\.id)))
+    let provider = FakeClassificationProvider()
+    await provider.configureHold(true)
+    let runner = ClassificationRunner(writer: writer, providerFactory: { provider }, reportProgress: { _ in })
+    let drain = Task { await runner.runOneBatch(cutoffDate: .distantPast) }
+
+    await provider.waitForCalls(1)
+    let newer = try Self.entry(id: 3004, title: "Newer", published: 0, created: 0)
+    _ = try await writer.persistEntries([newer], unreadIDs: [newer.id])
+    await provider.configureHold(false)
+
+    guard case .completed(4) = await drain.value else {
+      Issue.record("The drain did not classify the four pending rows")
+      return
+    }
+    #expect(await provider.requestedTitles == ["First", "Newer", "Second", "Third"])
+  }
+
   // MARK: - Helpers
+
+  /// One pending entry, with its timestamps in seconds from `base`.
+  private static func entry(id: Int, title: String, published: Int, created: Int) throws -> FeedbinEntry {
+    try FeedbinFixtures.entry(
+      id: id, title: title,
+      published: formatDateForFeedbin(base.addingTimeInterval(Double(published))),
+      createdAt: formatDateForFeedbin(base.addingTimeInterval(Double(created))))
+  }
 
   /// The rows of one timeline, flattened across its day sections, which depend
   /// on the local day boundaries.
