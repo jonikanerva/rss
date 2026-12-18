@@ -70,6 +70,10 @@ actor DataWriter: ModelActor {
   /// nothing, and an older value never overwrites a newer one in iCloud.
   private var taxonomyEditSequence = 0
   private var taxonomyEditWritesInFlight = 0
+  /// In memory only. `persistEntries` increments the value after it commits at
+  /// least one new entry. The classification drain reads it to fetch its queue
+  /// again when a sync stores new entries.
+  private(set) var storedEntriesGeneration = 0
 
   init(
     modelContainer: ModelContainer,
@@ -510,6 +514,7 @@ actor DataWriter: ModelActor {
     }
 
     try commit()
+    if newCount > 0 { storedEntriesGeneration += 1 }
     return newCount
   }
 
@@ -688,16 +693,19 @@ actor DataWriter: ModelActor {
     )
   }
 
-  /// Fetch up to `limit` pending-classification inputs, newest first. `limit`
-  /// is required: materialising the whole backlog hydrates every pending row's
+  /// Fetch up to `limit` pending-classification inputs in timeline order:
+  /// `publishedAt` descending, then `feedbinEntryID` descending. `limit` is
+  /// required: materialising the whole backlog hydrates every pending row's
   /// `plainText` at once, which risks the memory ceiling on a large first sync
-  /// (`STACK.md § 4`). The `createdAt`-descending sort classifies the most
-  /// recently ingested entries first.
+  /// (`STACK.md § 4`).
   func fetchUnclassifiedInputs(cutoffDate: Date, limit: Int) throws -> [ClassificationInput] {
     dispatchPrecondition(condition: .notOnQueue(.main))
     var descriptor = FetchDescriptor<Entry>(
       predicate: Self.unclassifiedPredicate(cutoffDate: cutoffDate),
-      sortBy: [SortDescriptor(\Entry.createdAt, order: .reverse)]
+      sortBy: [
+        SortDescriptor(\Entry.publishedAt, order: .reverse),
+        SortDescriptor(\Entry.feedbinEntryID, order: .reverse),
+      ]
     )
     descriptor.fetchLimit = limit
     return try modelContext.fetch(descriptor).map { entry in

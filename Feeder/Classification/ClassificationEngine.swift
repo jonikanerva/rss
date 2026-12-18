@@ -549,6 +549,9 @@ nonisolated struct ClassificationRunner: Sendable {
       return .completed(0)
     }
     let categoryLabels = Set(categories.map(\.label))
+    // Read before each fetch, so a store between the read and the fetch only
+    // causes one more fetch.
+    var storedGeneration = await writer.storedEntriesGeneration
     guard let firstChunk = try? await writer.fetchUnclassifiedInputs(cutoffDate: cutoffDate, limit: chunkSize),
       !firstChunk.isEmpty
     else {
@@ -603,6 +606,9 @@ nonisolated struct ClassificationRunner: Sendable {
       let ordered = pending.filter { !failures.sendsLast($0.entryID) } + pending.filter { failures.sendsLast($0.entryID) }
       for input in ordered {
         if Task.isCancelled { break }
+        // A sync stored new entries: fetch the queue again, so the newest
+        // pending entry goes next.
+        if await writer.storedEntriesGeneration != storedGeneration { break }
         attemptedIDs.insert(input.entryID)
         let result: ClassificationResult
         // A record label that the device does not hold is ignored.
@@ -690,6 +696,7 @@ nonisolated struct ClassificationRunner: Sendable {
         }
       }
       guard !Task.isCancelled else { break }
+      storedGeneration = await writer.storedEntriesGeneration
       chunk = (try? await writer.fetchUnclassifiedInputs(cutoffDate: cutoffDate, limit: chunkSize)) ?? []
       // Count pending entries only at a chunk boundary, never per entry: each
       // count is a SQLite query on the writer actor (STACK.md § 4).
