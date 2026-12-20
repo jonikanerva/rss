@@ -3,12 +3,20 @@ import SwiftData
 
 // MARK: - Sendable DTOs for crossing actor boundaries
 
+nonisolated struct ClassificationSource: Sendable, Equatable {
+  let feed: String
+  let feedDomain: String
+  let articleDomain: String
+
+  static let empty = Self(feed: "", feedDomain: "", articleDomain: "")
+}
+
 /// Classification input, extracted from an `Entry` on a background actor.
 nonisolated struct ClassificationInput: Sendable {
   let entryID: Int
   let title: String
   let body: String
-  let url: String
+  let source: ClassificationSource
   let publishedAt: Date
 }
 

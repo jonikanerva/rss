@@ -76,7 +76,7 @@ struct ClassificationSettingsPane: View {
           Text("Decision Model")
         } footer: {
           Text(
-            "Article titles, text, and category definitions are sent to Vercel AI Gateway and \(settings.vercelModel.recipientName) for classification."
+            "Feed names, feed site domains, article domains, titles, text, and category definitions are sent to Vercel AI Gateway and \(settings.vercelModel.recipientName) for classification."
           )
         }
       }

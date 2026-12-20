@@ -5,6 +5,7 @@ import Testing
 
 @Suite("Vercel decision model wire and limits")
 struct VercelClassificationTests {
+  private let source = ClassificationSource(feed: "Publisher", feedDomain: "publisher.example", articleDomain: "link.example")
   private let categories = [
     CategoryDefinition(label: "tech", description: "Technology news", folderLabel: "private-folder"),
     CategoryDefinition(label: uncategorizedLabel, description: "No matching category"),
@@ -32,7 +33,7 @@ struct VercelClassificationTests {
     let recorder = ClassificationTransportRecorder(data: success)
     let provider = VercelClassificationProvider(apiKey: "fake-vercel-key", send: { try await recorder.send($0) })
     let result = try await provider.classify(
-      title: "Title", body: "Article text", url: "https://private.invalid/read-history", categories: categories)
+      title: "Title", body: "Article text", source: source, categories: categories)
     #expect(result == .choice(category: "tech"))
     let request = try #require(await recorder.requests.first)
     #expect(request.url?.absoluteString == "https://ai-gateway.vercel.sh/v1/decisions")
@@ -45,7 +46,11 @@ struct VercelClassificationTests {
     let root = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
     #expect(Set(root.keys) == ["model", "input", "questions"])
     #expect(root["model"] as? String == "typesafe-ai/jev")
-    #expect(try article(in: root) == ["title": "Title", "content": "Article text"])
+    #expect(
+      try article(in: root) == [
+        "feed": "Publisher", "feed_domain": "publisher.example", "article_domain": "link.example", "title": "Title",
+        "content": "Article text",
+      ])
     let questions = try #require(root["questions"] as? [[String: Any]])
     try #require(questions.count == 1)
     #expect(Set(questions[0].keys) == ["type", "name", "instructions", "choices"])
@@ -60,7 +65,6 @@ struct VercelClassificationTests {
       ])
     let text = String(decoding: data, as: UTF8.self)
     #expect(!text.contains("private-folder"))
-    #expect(!text.contains("private.invalid"))
     #expect(!text.contains("fake-vercel-key"))
   }
 
@@ -69,7 +73,7 @@ struct VercelClassificationTests {
     let recorder = ClassificationTransportRecorder(data: success)
     let provider = VercelClassificationProvider(apiKey: "fake-vercel-key", model: model, send: { try await recorder.send($0) })
     let result = try await provider.classify(
-      title: "Title", body: "Article text", url: "https://private.invalid/read-history", categories: categories)
+      title: "Title", body: "Article text", source: source, categories: categories)
     #expect(result == .choice(category: "tech"))
     let request = try #require(await recorder.requests.first)
     #expect(request.url?.absoluteString == "https://ai-gateway.vercel.sh/v1/decisions")
@@ -77,10 +81,13 @@ struct VercelClassificationTests {
     let root = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
     #expect(Set(root.keys) == ["model", "input", "questions"])
     #expect(root["model"] as? String == model.rawValue)
-    #expect(try article(in: root) == ["title": "Title", "content": "Article text"])
+    #expect(
+      try article(in: root) == [
+        "feed": "Publisher", "feed_domain": "publisher.example", "article_domain": "link.example", "title": "Title",
+        "content": "Article text",
+      ])
     let text = String(decoding: data, as: UTF8.self)
     #expect(!text.contains("private-folder"))
-    #expect(!text.contains("private.invalid"))
     #expect(!text.contains("fake-vercel-key"))
   }
 
@@ -121,7 +128,7 @@ struct VercelClassificationTests {
   func byteLimitKeepsUnicodeAndCompleteMetadata(model: VercelDecisionModel) throws {
     let body = String(repeating: "🧑🏽‍💻Å漢字\n\"\\", count: 5000)
     let data = try VercelClassificationProvider.requestBody(
-      model: model, title: String(repeating: "界", count: 900), body: body, categories: categories)
+      model: model, title: String(repeating: "界", count: 900), body: body, source: source, categories: categories)
     #expect(data.count <= VercelClassificationProvider.maximumRequestBytes)
     #expect(data.count > 23_900)
     let root = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
@@ -135,7 +142,7 @@ struct VercelClassificationTests {
   func oversizedTaxonomyFailsWithoutTruncation() {
     let large = [CategoryDefinition(label: "large", description: String(repeating: "x", count: 24_000))]
     #expect(throws: VercelClassificationError.self) {
-      try VercelClassificationProvider.requestBody(model: .jev, title: "", body: "", categories: large)
+      try VercelClassificationProvider.requestBody(model: .jev, title: "", body: "", source: .empty, categories: large)
     }
   }
 
@@ -211,7 +218,7 @@ struct VercelClassificationTests {
     let recorder = ClassificationTransportRecorder(data: success)
     let provider = VercelClassificationProvider(apiKey: " \n", send: { try await recorder.send($0) })
     let error = await #expect(throws: VercelClassificationError.self) {
-      try await provider.classify(title: "Title", body: "Body", url: "", categories: categories)
+      try await provider.classify(title: "Title", body: "Body", source: .empty, categories: categories)
     }
     #expect(error?.batchAbort == .needsKey)
     #expect(error?.retryDisposition == .blocked)
@@ -222,7 +229,7 @@ struct VercelClassificationTests {
   func cancellationIsNotANetworkFailure() async {
     let provider = VercelClassificationProvider(apiKey: "fake", send: { _ in throw URLError(.cancelled) })
     await #expect(throws: CancellationError.self) {
-      try await provider.classify(title: "Title", body: "Body", url: "", categories: categories)
+      try await provider.classify(title: "Title", body: "Body", source: .empty, categories: categories)
     }
   }
 
@@ -233,7 +240,7 @@ struct VercelClassificationTests {
     let provider = VercelClassificationProvider(
       apiKey: "fake", send: { try await recorder.send($0) }, sleep: { try await clock.sleep($0) })
     do {
-      _ = try await provider.classify(title: "Title", body: "Body", url: "", categories: categories)
+      _ = try await provider.classify(title: "Title", body: "Body", source: .empty, categories: categories)
       Issue.record("Expected a rate limit")
     } catch let error as VercelClassificationError {
       #expect(error.batchAbort == .rateLimited)
@@ -250,7 +257,7 @@ struct VercelClassificationTests {
     let provider = VercelClassificationProvider(
       apiKey: "fake", send: { try await recorder.send($0) }, sleep: { try await clock.sleep($0) })
     let error = await #expect(throws: VercelClassificationError.self) {
-      try await provider.classify(title: "Title", body: "Body", url: "", categories: categories)
+      try await provider.classify(title: "Title", body: "Body", source: .empty, categories: categories)
     }
     #expect(error?.batchAbort == .quotaExhausted)
     #expect(error?.retryDisposition == .blocked)
@@ -266,7 +273,7 @@ struct VercelClassificationTests {
     let provider = VercelClassificationProvider(
       apiKey: "fake", send: { try await recorder.send($0) }, sleep: { try await clock.sleep($0) })
     let error = await #expect(throws: VercelClassificationError.self) {
-      try await provider.classify(title: "Title", body: "Body", url: "", categories: categories)
+      try await provider.classify(title: "Title", body: "Body", source: .empty, categories: categories)
     }
     #expect(error?.batchAbort == reason)
     #expect(error?.batchAbort?.offersSettings == true)
@@ -292,7 +299,7 @@ struct VercelClassificationTests {
     let provider = VercelClassificationProvider(
       apiKey: "fake", send: { try await recorder.send($0) }, sleep: { try await clock.sleep($0) })
     let error = await #expect(throws: VercelClassificationError.self) {
-      try await provider.classify(title: "Title", body: "Body", url: "", categories: categories)
+      try await provider.classify(title: "Title", body: "Body", source: .empty, categories: categories)
     }
     #expect(error?.batchAbort == .keyRejected)
     #expect(error?.retryDisposition == .blocked)
@@ -315,7 +322,7 @@ struct VercelClassificationTests {
     let clock = ClassificationSleepRecorder(immediateDelays: .max)
     let provider = VercelClassificationProvider(
       apiKey: "fake", send: { try await recorder.send($0) }, sleep: { try await clock.sleep($0) })
-    let result = try await provider.classify(title: "Title", body: "Body", url: "", categories: categories)
+    let result = try await provider.classify(title: "Title", body: "Body", source: .empty, categories: categories)
     #expect(result == .choice(category: "tech"))
     #expect(await recorder.requests.count == 3)
     #expect(await clock.delays == [.seconds(3), .seconds(7)])
@@ -330,7 +337,7 @@ struct VercelClassificationTests {
     let provider = VercelClassificationProvider(
       apiKey: "fake", send: { try await recorder.send($0) }, sleep: { try await clock.sleep($0) })
     let error = await #expect(throws: VercelClassificationError.self) {
-      try await provider.classify(title: "Title", body: "Body", url: "", categories: categories)
+      try await provider.classify(title: "Title", body: "Body", source: .empty, categories: categories)
     }
     #expect(error?.batchAbort == .providerUnavailable)
     #expect(error?.retryDisposition == .transient(retryAfter: 5))
@@ -345,7 +352,7 @@ struct VercelClassificationTests {
     let provider = VercelClassificationProvider(
       apiKey: "fake", send: { try await recorder.send($0) }, sleep: { try await clock.sleep($0) })
     let error = await #expect(throws: VercelClassificationError.self) {
-      try await provider.classify(title: "Title", body: "Body", url: "", categories: categories)
+      try await provider.classify(title: "Title", body: "Body", source: .empty, categories: categories)
     }
     #expect(error?.batchAbort == .invalidResponse)
     #expect(error?.retryDisposition == .blocked)
@@ -359,7 +366,7 @@ struct VercelClassificationTests {
     let provider = VercelClassificationProvider(
       apiKey: "fake", send: { _ in throw FakeProviderError() }, sleep: { try await clock.sleep($0) })
     let error = await #expect(throws: VercelClassificationError.self) {
-      try await provider.classify(title: "Title", body: "Body", url: "", categories: categories)
+      try await provider.classify(title: "Title", body: "Body", source: .empty, categories: categories)
     }
     #expect(error?.batchAbort == .offline)
     #expect(await clock.delays.isEmpty)
@@ -367,12 +374,12 @@ struct VercelClassificationTests {
 
   @Test
   func choiceBypassesGenerativeHeuristics() throws {
-    let input = ClassificationInput(entryID: 1, title: "Swift Apple", body: "Technology news", url: "", publishedAt: .now)
+    let input = ClassificationInput(entryID: 1, title: "Swift Apple", body: "Technology news", source: .empty, publishedAt: .now)
     let fallback = try resolveClassification(.choice(category: uncategorizedLabel), input: input, categories: categories)
     #expect(fallback.categoryLabel == uncategorizedLabel)
     let direct = try resolveClassification(.choice(category: "tech"), input: input, categories: categories)
     #expect(direct.categoryLabel == "tech")
-    let plain = ClassificationInput(entryID: 1, title: "Unrelated", body: "Unrelated", url: "", publishedAt: .now)
+    let plain = ClassificationInput(entryID: 1, title: "Unrelated", body: "Unrelated", source: .empty, publishedAt: .now)
     let generative = try resolveClassification(.generative(category: "tech", confidence: 0.1), input: plain, categories: categories)
     #expect(generative.categoryLabel == uncategorizedLabel)
   }

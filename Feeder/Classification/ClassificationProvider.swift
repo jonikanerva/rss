@@ -16,7 +16,7 @@ nonisolated protocol ClassificationProvider: Sendable {
   func classify(
     title: String,
     body: String,
-    url: String,
+    source: ClassificationSource,
     categories: [CategoryDefinition]
   ) async throws -> ProviderClassificationResult
 }
@@ -148,7 +148,7 @@ nonisolated struct AppleFMClassificationProvider: ClassificationProvider {
   private let availability: @Sendable () -> SystemLanguageModel.Availability
   private let languageCodes: @Sendable () -> Set<String>
   private let measureInstructions: @Sendable (String) async throws -> InstructionMeasure
-  private let generate: @Sendable (String, String, String, [CategoryDefinition]) async throws -> ProviderClassificationResult
+  private let generate: @Sendable (String, String, ClassificationSource, [CategoryDefinition]) async throws -> ProviderClassificationResult
   private let sleep: @Sendable (Duration) async throws -> Void
   private let now: @Sendable () -> Date
   private let guardrailStreak = GuardrailStreak()
@@ -159,7 +159,8 @@ nonisolated struct AppleFMClassificationProvider: ClassificationProvider {
       Set(SystemLanguageModel.default.supportedLanguages.compactMap { $0.languageCode?.identifier })
     },
     measureInstructions: @escaping @Sendable (String) async throws -> InstructionMeasure = Self.measureWithSystemModel,
-    generate: @escaping @Sendable (String, String, String, [CategoryDefinition]) async throws -> ProviderClassificationResult =
+    generate:
+      @escaping @Sendable (String, String, ClassificationSource, [CategoryDefinition]) async throws -> ProviderClassificationResult =
       Self.generateWithSystemModel,
     sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
     now: @escaping @Sendable () -> Date = { Date() }
@@ -202,7 +203,7 @@ nonisolated struct AppleFMClassificationProvider: ClassificationProvider {
   func validate(categories: [CategoryDefinition]) async throws {
     await guardrailStreak.reset()
     guard await isAvailable else { return }
-    let instructions = buildClassificationInstructions(from: categories) + Self.promptPrefix(title: "", url: "")
+    let instructions = buildClassificationInstructions(from: categories) + Self.promptPrefix(title: "", source: .empty)
     let measure: InstructionMeasure
     do {
       measure = try await measureInstructions(instructions)
@@ -222,7 +223,7 @@ nonisolated struct AppleFMClassificationProvider: ClassificationProvider {
   func classify(
     title: String,
     body: String,
-    url: String,
+    source: ClassificationSource,
     categories: [CategoryDefinition]
   ) async throws -> ProviderClassificationResult {
     var attempt = 1
@@ -230,7 +231,7 @@ nonisolated struct AppleFMClassificationProvider: ClassificationProvider {
       try Task.checkCancellation()
       let failure: AppleFMClassificationError
       do {
-        let result = try await generate(title, body, url, categories)
+        let result = try await generate(title, body, source, categories)
         await guardrailStreak.reset()
         return result
       } catch {
@@ -256,8 +257,14 @@ nonisolated struct AppleFMClassificationProvider: ClassificationProvider {
     return failure
   }
 
-  private static func promptPrefix(title: String, url: String) -> String {
-    "title: \(title)\nurl: \(url)\ncontent: "
+  static func promptPrefix(title: String, source: ClassificationSource) -> String {
+    """
+    feed: \(source.feed)
+    feed_domain: \(source.feedDomain)
+    article_domain: \(source.articleDomain)
+    title: \(title)
+    content:\u{20}
+    """
   }
 
   @Sendable
@@ -270,7 +277,7 @@ nonisolated struct AppleFMClassificationProvider: ClassificationProvider {
   private static func generateWithSystemModel(
     title: String,
     body: String,
-    url: String,
+    source: ClassificationSource,
     categories: [CategoryDefinition]
   ) async throws -> ProviderClassificationResult {
     let instructions = buildClassificationInstructions(from: categories)
@@ -278,7 +285,7 @@ nonisolated struct AppleFMClassificationProvider: ClassificationProvider {
     let session = LanguageModelSession(model: model, instructions: instructions)
 
     let maxInputTokens = model.contextSize - outputTokenReserve
-    let promptPrefix = promptPrefix(title: title, url: url)
+    let promptPrefix = promptPrefix(title: title, source: source)
     let truncatedBody = try await fitBody(
       body: body,
       prefix: promptPrefix,

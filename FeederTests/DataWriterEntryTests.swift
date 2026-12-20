@@ -253,6 +253,18 @@ struct DataWriterEntryTests {
     try await writer.applyClassification(entryID: 99999, result: result)
   }
 
+  @Test
+  func classificationUsesPublisherSiteAndLinkHostOnly() async throws {
+    let writer = try await makeWriter()
+    let feed = try FeedbinFixtures.subscription(
+      title: "Publisher", feedUrl: "https://relay.example/feed?key=private", siteUrl: "https://www.publisher.example/blog")
+    try await writer.syncFeeds([feed])
+    let entry = try FeedbinFixtures.entry(url: "https://link.example:8080/path?tracking=private#section")
+    _ = try await writer.persistEntries([entry], unreadIDs: [])
+    let inputs = try await writer.fetchUnclassifiedInputs(cutoffDate: .distantPast, limit: 1)
+    #expect(inputs.first?.source == ClassificationSource(feed: "Publisher", feedDomain: "publisher.example", articleDomain: "link.example"))
+  }
+
   // MARK: - countUnclassifiedEntries / fetchUnclassifiedInputs(limit:)
 
   /// The live classification denominator comes from `countUnclassifiedEntries`,

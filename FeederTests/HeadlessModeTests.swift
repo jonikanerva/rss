@@ -40,7 +40,7 @@ struct HeadlessModeTests {
     #expect(await provider.isAvailable)
 
     let result = try await provider.classify(
-      title: "Anything", body: "Anything", url: "https://example.com", categories: [])
+      title: "Anything", body: "Anything", source: .empty, categories: [])
     #expect(result == .generative(category: uncategorizedLabel, confidence: 0))
   }
 

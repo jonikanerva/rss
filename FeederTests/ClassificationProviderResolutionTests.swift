@@ -92,7 +92,7 @@ struct ClassificationProviderResolutionTests {
       try await provider.validate(categories: categories)
     }
     let classifyError = await #expect(throws: UnreadableKeyFailure.self) {
-      _ = try await provider.classify(title: "Title", body: "Body", url: "", categories: categories)
+      _ = try await provider.classify(title: "Title", body: "Body", source: .empty, categories: categories)
     }
     for error in [validateError, classifyError] {
       #expect(error?.batchAbort == .keyUnreadable)

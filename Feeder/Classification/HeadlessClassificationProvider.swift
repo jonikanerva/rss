@@ -15,7 +15,7 @@ nonisolated struct HeadlessClassificationProvider: ClassificationProvider {
   func classify(
     title: String,
     body: String,
-    url: String,
+    source: ClassificationSource,
     categories: [CategoryDefinition]
   ) async throws -> ProviderClassificationResult {
     ProviderClassificationResult.generative(category: uncategorizedLabel, confidence: 0)

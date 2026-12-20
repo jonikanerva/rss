@@ -15,7 +15,7 @@ nonisolated struct UnreadableKeyClassificationProvider: ClassificationProvider {
   func classify(
     title: String,
     body: String,
-    url: String,
+    source: ClassificationSource,
     categories: [CategoryDefinition]
   ) async throws -> ProviderClassificationResult {
     throw UnreadableKeyFailure()

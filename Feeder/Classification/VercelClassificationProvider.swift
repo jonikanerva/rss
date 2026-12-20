@@ -32,11 +32,11 @@ nonisolated struct VercelClassificationProvider: ClassificationProvider {
 
   func validate(categories: [CategoryDefinition]) async throws {
     guard await isAvailable else { throw VercelClassificationError.needsKey }
-    _ = try Self.requestBody(model: model, title: "", body: "", categories: categories)
+    _ = try Self.requestBody(model: model, title: "", body: "", source: .empty, categories: categories)
   }
 
   func classify(
-    title: String, body: String, url: String, categories: [CategoryDefinition]
+    title: String, body: String, source: ClassificationSource, categories: [CategoryDefinition]
   ) async throws -> ProviderClassificationResult {
     try await validate(categories: categories)
     try Task.checkCancellation()
@@ -47,7 +47,7 @@ nonisolated struct VercelClassificationProvider: ClassificationProvider {
     request.httpMethod = "POST"
     request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-    request.httpBody = try Self.requestBody(model: model, title: title, body: body, categories: categories)
+    request.httpBody = try Self.requestBody(model: model, title: title, body: body, source: source, categories: categories)
     let response = try await CloudSession.sendWithRetry(
       request, provider: name, logger: Self.logger, send: send, sleep: sleep, now: now,
       httpFailure: { Self.makeHTTPError(statusCode: $0.statusCode, retryAfter: $0.retryAfter, body: $0.data, now: $1) },
@@ -59,16 +59,19 @@ nonisolated struct VercelClassificationProvider: ClassificationProvider {
   }
 
   static func requestBody(
-    model: VercelDecisionModel, title: String, body: String, categories: [CategoryDefinition]
+    model: VercelDecisionModel, title: String, body: String, source: ClassificationSource, categories: [CategoryDefinition]
   ) throws -> Data {
     let question = Question(
       type: "choice",
       name: categoryQuestionName,
-      instructions: "Choose the single best category for this article. Choose uncategorized when no category matches.",
+      instructions:
+        "Choose the single best category for this article. For publisher rules, use feed and feed_domain. The article_domain may be an external link. Choose uncategorized when no category matches.",
       choices: try makeChoices(categories))
     let encoder = JSONEncoder()
     func encode(_ title: String, _ body: String) throws -> Data {
-      let article = Message.Part(type: "input_json", data: .init(title: title, content: body))
+      let article = Message.Part(
+        type: "input_json",
+        data: .init(feed: source.feed, feedDomain: source.feedDomain, articleDomain: source.articleDomain, title: title, content: body))
       return try encoder.encode(
         Request(model: model.rawValue, input: [Message(role: "user", content: [article])], questions: [question]))
     }
@@ -168,8 +171,17 @@ nonisolated struct VercelClassificationProvider: ClassificationProvider {
   private struct Message: Encodable {
     struct Part: Encodable {
       struct Article: Encodable {
+        let feed: String
+        let feedDomain: String
+        let articleDomain: String
         let title: String
         let content: String
+
+        enum CodingKeys: String, CodingKey {
+          case feed, title, content
+          case feedDomain = "feed_domain"
+          case articleDomain = "article_domain"
+        }
       }
 
       let type: String
