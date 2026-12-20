@@ -631,7 +631,7 @@ nonisolated struct ClassificationRunner: Sendable {
             result = ClassificationResult(entryID: input.entryID, categoryLabel: uncategorizedLabel)
           } else {
             do {
-              let response = try await provider.classify(title: input.title, body: input.body, url: input.url, categories: categories)
+              let response = try await provider.classify(title: input.title, body: input.body, source: input.source, categories: categories)
               try Task.checkCancellation()
               result = try resolveClassification(response, input: input, categories: categories)
               hasProviderSuccess = true

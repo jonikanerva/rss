@@ -60,8 +60,16 @@ struct AppleFMProviderPolicyTests {
       now: { Self.now })
   }
 
+  @Test
+  func promptSeparatesPublisherFromLinkedArticle() {
+    let source = ClassificationSource(feed: "Publisher", feedDomain: "publisher.example", articleDomain: "link.example")
+    #expect(
+      AppleFMClassificationProvider.promptPrefix(title: "Title", source: source)
+        == "feed: Publisher\nfeed_domain: publisher.example\narticle_domain: link.example\ntitle: Title\ncontent: ")
+  }
+
   private func classify(_ provider: AppleFMClassificationProvider) async throws -> ProviderClassificationResult {
-    try await provider.classify(title: "Title", body: "Body", url: "https://example.com", categories: [])
+    try await provider.classify(title: "Title", body: "Body", source: .empty, categories: [])
   }
 
   private func classifyFailure(_ provider: AppleFMClassificationProvider) async -> AppleFMClassificationError? {
@@ -168,7 +176,10 @@ struct AppleFMProviderPolicyTests {
     let provider = provider(AppleFMGenerateScript([.success(Self.success)]), measure: measure)
     let categories = [CategoryDefinition(label: "tech", description: "Technology")]
     try await provider.validate(categories: categories)
-    #expect(await measure.instructions == [buildClassificationInstructions(from: categories) + "title: \nurl: \ncontent: "])
+    #expect(
+      await measure.instructions == [
+        buildClassificationInstructions(from: categories) + "feed: \nfeed_domain: \narticle_domain: \ntitle: \ncontent: "
+      ])
   }
 
   @Test

@@ -12,7 +12,7 @@ Articles synced from [Feedbin](https://feedbin.com/) appear in strict newest-fir
 - Two classification providers:
   - **Apple Foundation Models** — zero-config and fully on-device.
   - **Vercel AI Gateway** — use Typesafe JEV, Microsoft Decision-1.1, or OpenAI GPT-6 Luna Decisions with your AI Gateway key.
-    Article titles, text, and category definitions go through Vercel to the provider of the selected model.
+    Feed names, feed site domains, article domains, titles, text, and category definitions go through Vercel to the provider of the selected model.
 - Full keyboard navigation
 - Native macOS look and feel
 

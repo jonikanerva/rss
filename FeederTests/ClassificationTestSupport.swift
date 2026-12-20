@@ -93,7 +93,7 @@ actor FakeClassificationProvider {
   func classify(
     title: String,
     body: String,
-    url: String,
+    source: ClassificationSource,
     categories: [CategoryDefinition]
   ) async throws -> ProviderClassificationResult {
     callCount += 1
