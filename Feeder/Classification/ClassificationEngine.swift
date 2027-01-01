@@ -467,7 +467,9 @@ final class ClassificationEngine {
     }
     switch kind {
     case .vercel:
-      return VercelClassificationProvider(apiKey: apiKey, model: VercelDecisionModel.current(in: defaults))
+      return VercelClassificationProvider(
+        apiKey: apiKey, model: VercelDecisionModel.current(in: defaults),
+        maximumConcurrentRequests: VercelClassificationProvider.storedConcurrency(in: defaults))
     case .appleFM:
       return appleFM()
     }
@@ -507,6 +509,10 @@ nonisolated struct ClassificationRunner: Sendable {
   var isBackgroundDrain = false
   /// Nil turns the category sync off (`STACK.md § 2 → Frameworks`).
   var categoryCloud: (any CategoryCloudStore)?
+  var now: @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
+  /// Receives the summary of a drain that sent a provider request. The text
+  /// must hold no user data: the default logs it with public privacy.
+  var logDrainSummary: @Sendable (String) -> Void = { logger.notice("\($0, privacy: .public)") }
 
   /// `initialWait` delays the first batch: the rest of a wait that a stop
   /// cancelled.
@@ -585,7 +591,17 @@ nonisolated struct ClassificationRunner: Sendable {
         failures.record(failedIDs: failedIDs, anotherEntrySucceeded: hasProviderSuccess)
       }
     }
-    var lastProgress = ContinuousClock.now
+    let drainStart = now()
+    var hasSentRequest = false
+    var providerClassified = 0
+    defer {
+      if hasSentRequest {
+        logDrainSummary(
+          drainSummary(
+            concurrency: provider.maximumConcurrentRequests, classified: providerClassified, duration: now() - drainStart))
+      }
+    }
+    var lastProgress = drainStart
     await reportProgress(progressSnapshot(completed: 0, remaining: remaining, provider: provider.name))
     var chunk = firstChunk
     while !chunk.isEmpty, !Task.isCancelled {
@@ -604,96 +620,87 @@ nonisolated struct ClassificationRunner: Sendable {
         return await abort(CategoryCloudFetchFailure(), completed: completed, reportedCompleted: reportedCompleted)
       }
       let ordered = pending.filter { !failures.sendsLast($0.entryID) } + pending.filter { failures.sendsLast($0.entryID) }
-      for input in ordered {
-        if Task.isCancelled { break }
-        // A sync stored new entries: fetch the queue again, so the newest
-        // pending entry goes next.
-        if await writer.storedEntriesGeneration != storedGeneration { break }
-        attemptedIDs.insert(input.entryID)
-        let result: ClassificationResult
-        // A record label that the device does not hold is ignored.
-        let recordLabel = recordLabels[input.entryID].flatMap { categoryLabels.contains($0) ? $0 : nil }
-        if let recordLabel {
-          result = ClassificationResult(entryID: input.entryID, categoryLabel: recordLabel)
-        } else if failures.requiresFallback(input.entryID) {
-          if isBackgroundDrain { continue }
-          let strikes = failures.strikes(for: input.entryID)
-          Self.logger.notice(
-            "Entry \(input.entryID, privacy: .private) takes the uncategorized fallback after \(strikes, privacy: .public) counted drains with a transient failure from provider '\(provider.name, privacy: .public)'"
-          )
-          result = ClassificationResult(entryID: input.entryID, categoryLabel: uncategorizedLabel)
-        } else if shouldSkipClassification(title: input.title, body: input.body) {
-          result = ClassificationResult(entryID: input.entryID, categoryLabel: uncategorizedLabel)
-        } else {
-          let language = detectLanguage("\(input.title) \(input.body.prefix(500))")
-          if let supportedLanguages, !supportedLanguages.contains(language) {
-            if isBackgroundDrain { continue }
-            result = ClassificationResult(entryID: input.entryID, categoryLabel: uncategorizedLabel)
-          } else {
-            do {
-              let response = try await provider.classify(title: input.title, body: input.body, source: input.source, categories: categories)
-              try Task.checkCancellation()
-              result = try resolveClassification(response, input: input, categories: categories)
-              hasProviderSuccess = true
-              skippedFailure = nil
-            } catch {
-              if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
-                return await cancelledBatch(completed: completed, reportedCompleted: reportedCompleted)
-              }
-              if let failure = error as? any ClassificationFailure, failure.batchAbort != nil {
-                if failure.isSkippable {
-                  failedIDs.append(input.entryID)
-                  if skippedFailure == nil {
-                    skippedFailure = error
-                    Self.logger.error(
-                      "Classification provider '\(provider.name, privacy: .public)' skipped entry \(input.entryID, privacy: .private): \(String(describing: error), privacy: .private)"
-                    )
-                    continue
-                  }
-                }
-                logBatchAbort(error, provider: provider.name, completed: completed)
-                return await abort(error, completed: completed, reportedCompleted: reportedCompleted)
-              }
-              let label = (error as? any ClassificationFailure)?.publicLogLabel ?? String(describing: type(of: error))
-              if isBackgroundDrain {
-                Self.logger.notice(
-                  "Entry \(input.entryID, privacy: .private) stays pending after a per-entry failure in a background drain: \(label, privacy: .public)"
+      let drainFailures = failures
+      var stopError: (any Error)?
+      // A nil outcome is the end of an iCloud save.
+      await withTaskGroup(of: EntryOutcome?.self) { group in
+        var unsent = ordered[...]
+        var inFlight = 0
+        while true {
+          // A sync that stores new entries stops the sends: the queue is
+          // fetched again, so the newest pending entry goes next.
+          while stopError == nil, !Task.isCancelled, inFlight < provider.maximumConcurrentRequests, let input = unsent.first,
+            await writer.storedEntriesGeneration == storedGeneration
+          {
+            unsent.removeFirst()
+            attemptedIDs.insert(input.entryID)
+            // A record label that the device does not hold is ignored.
+            let recordLabel = recordLabels[input.entryID].flatMap { categoryLabels.contains($0) ? $0 : nil }
+            group.addTask {
+              await category(
+                of: input, recordLabel: recordLabel, provider: provider, supportedLanguages: supportedLanguages,
+                categories: categories, failures: drainFailures)
+            }
+            inFlight += 1
+          }
+          guard let finished = await group.next() else { break }
+          guard let outcome = finished else {
+            inFlight -= 1
+            continue
+          }
+          inFlight -= 1
+          if outcome.hasSentRequest { hasSentRequest = true }
+          if outcome.hasProviderSuccess {
+            hasProviderSuccess = true
+            skippedFailure = nil
+          }
+          if let error = outcome.stoppingError, stopError == nil {
+            if (error as? any ClassificationFailure)?.isSkippable == true {
+              failedIDs.append(outcome.input.entryID)
+              if skippedFailure == nil {
+                skippedFailure = error
+                Self.logger.error(
+                  "Classification provider '\(provider.name, privacy: .public)' skipped entry \(outcome.input.entryID, privacy: .private): \(String(describing: error), privacy: .private)"
                 )
                 continue
               }
-              Self.logger.notice(
-                "Entry \(input.entryID, privacy: .private) takes the uncategorized fallback after a per-entry failure from provider '\(provider.name, privacy: .public)': \(label, privacy: .public)"
-              )
-              result = ClassificationResult(entryID: input.entryID, categoryLabel: uncategorizedLabel)
             }
+            stopError = error
+            // Keep reading the outcomes: a request that ended before the
+            // cancel has a result, which the drain still commits.
+            group.cancelAll()
+          }
+          guard let label = outcome.label else { continue }
+          let input = outcome.input
+          do {
+            try await writer.applyClassification(
+              entryID: input.entryID, result: ClassificationResult(entryID: input.entryID, categoryLabel: label))
+          } catch { continue }
+          // The save keeps the place of its entry in the window.
+          if !outcome.isFromCloud, let categoryCloud,
+            group.addTaskUnlessCancelled(operation: {
+              await save(CategoryRecord(entryID: input.entryID, publishedAt: input.publishedAt, label: label), to: categoryCloud)
+              return nil
+            })
+          {
+            inFlight += 1
+          }
+          completed += 1
+          remaining = max(0, remaining - 1)
+          if outcome.hasProviderSuccess { providerClassified += 1 }
+          let instant = now()
+          // Report at most once per 200 ms: every report hops to MainActor.
+          if !Task.isCancelled, instant - lastProgress >= .milliseconds(200) {
+            await reportProgress(progressSnapshot(completed: completed, remaining: remaining, provider: provider.name))
+            // The engine drops the report of a cancelled task.
+            if !Task.isCancelled { reportedCompleted = completed }
+            lastProgress = instant
           }
         }
-        do {
-          try Task.checkCancellation()
-          try await writer.applyClassification(entryID: result.entryID, result: result)
-        } catch {
-          if Task.isCancelled || error is CancellationError {
-            return await cancelledBatch(completed: completed, reportedCompleted: reportedCompleted)
-          }
-          continue
-        }
-        // Count the committed result before the cancellation check.
-        completed += 1
-        remaining = max(0, remaining - 1)
-        if Task.isCancelled {
-          return await cancelledBatch(completed: completed, reportedCompleted: reportedCompleted)
-        }
-        if recordLabel == nil, let categoryCloud {
-          await save(result, of: input, to: categoryCloud)
-        }
-        let now = ContinuousClock.now
-        // Report at most once per 200 ms: every report hops to MainActor.
-        if now - lastProgress >= .milliseconds(200) {
-          await reportProgress(progressSnapshot(completed: completed, remaining: remaining, provider: provider.name))
-          // The engine drops the report of a cancelled task.
-          if !Task.isCancelled { reportedCompleted = completed }
-          lastProgress = now
-        }
+      }
+      if let stopError {
+        if stopError is any ClassificationFailure { logBatchAbort(stopError, provider: provider.name, completed: completed) }
+        return await abort(stopError, completed: completed, reportedCompleted: reportedCompleted)
       }
       guard !Task.isCancelled else { break }
       storedGeneration = await writer.storedEntriesGeneration
@@ -717,15 +724,86 @@ nonisolated struct ClassificationRunner: Sendable {
     return .completed(completed)
   }
 
+  /// The category of one entry, before any write.
+  private struct EntryOutcome: Sendable {
+    let input: ClassificationInput
+    /// Nil leaves the entry pending.
+    var label: String?
+    var isFromCloud = false
+    var hasSentRequest = false
+    var hasProviderSuccess = false
+    /// A cancellation, or a failure with a batch abort. The entry stays pending.
+    var stoppingError: (any Error)?
+  }
+
+  /// Entries run in parallel, so this changes no state. It must return as soon
+  /// as the provider request ends: the skip rule counts the outcomes in the
+  /// order in which they return.
+  private func category(
+    of input: ClassificationInput, recordLabel: String?, provider: any ClassificationProvider, supportedLanguages: Set<String>?,
+    categories: [CategoryDefinition], failures: TransientEntryFailures
+  ) async -> EntryOutcome {
+    var outcome = EntryOutcome(input: input)
+    if let recordLabel {
+      outcome.label = recordLabel
+      outcome.isFromCloud = true
+    } else if failures.requiresFallback(input.entryID) {
+      if isBackgroundDrain { return outcome }
+      let strikes = failures.strikes(for: input.entryID)
+      Self.logger.notice(
+        "Entry \(input.entryID, privacy: .private) takes the uncategorized fallback after \(strikes, privacy: .public) counted drains with a transient failure from provider '\(provider.name, privacy: .public)'"
+      )
+      outcome.label = uncategorizedLabel
+    } else if shouldSkipClassification(title: input.title, body: input.body) {
+      outcome.label = uncategorizedLabel
+    } else if let supportedLanguages,
+      !supportedLanguages.contains(detectLanguage("\(input.title) \(input.body.prefix(500))"))
+    {
+      if isBackgroundDrain { return outcome }
+      outcome.label = uncategorizedLabel
+    } else {
+      outcome.hasSentRequest = true
+      do {
+        let response = try await provider.classify(
+          title: input.title, body: input.body, source: input.source, categories: categories)
+        try Task.checkCancellation()
+        outcome.label = try resolveClassification(response, input: input, categories: categories).categoryLabel
+        outcome.hasProviderSuccess = true
+      } catch {
+        if Task.isCancelled {
+          outcome.stoppingError = CancellationError()
+          return outcome
+        }
+        let failure = error as? any ClassificationFailure
+        if error is CancellationError || (error as? URLError)?.code == .cancelled || failure?.batchAbort != nil {
+          outcome.stoppingError = error
+          return outcome
+        }
+        let label = failure?.publicLogLabel ?? String(describing: type(of: error))
+        if isBackgroundDrain {
+          Self.logger.notice(
+            "Entry \(input.entryID, privacy: .private) stays pending after a per-entry failure in a background drain: \(label, privacy: .public)"
+          )
+          return outcome
+        }
+        Self.logger.notice(
+          "Entry \(input.entryID, privacy: .private) takes the uncategorized fallback after a per-entry failure from provider '\(provider.name, privacy: .public)': \(label, privacy: .public)"
+        )
+        outcome.label = uncategorizedLabel
+      }
+    }
+    return outcome
+  }
+
   /// One save; a failed save is logged and never retried.
-  private func save(_ result: ClassificationResult, of input: ClassificationInput, to cloud: any CategoryCloudStore) async {
+  private func save(_ record: CategoryRecord, to cloud: any CategoryCloudStore) async {
     do {
-      try await cloud.save(CategoryRecord(entryID: input.entryID, publishedAt: input.publishedAt, label: result.categoryLabel))
+      try await cloud.save(record)
     } catch {
       guard !Task.isCancelled else { return }
       let cause = error as NSError
       Self.logger.error(
-        "The save of the category of entry \(input.entryID, privacy: .private) to iCloud failed: \(cause.domain, privacy: .public) \(cause.code, privacy: .public) \(String(describing: error), privacy: .private)"
+        "The save of the category of entry \(record.entryID, privacy: .private) to iCloud failed: \(cause.domain, privacy: .public) \(cause.code, privacy: .public) \(String(describing: error), privacy: .private)"
       )
     }
   }
@@ -785,6 +863,14 @@ nonisolated func resolveClassification(
 }
 
 // MARK: - Pure classification helpers (nonisolated, testable)
+
+/// `classified` counts only the entries that the provider classified.
+nonisolated func drainSummary(concurrency: Int, classified: Int, duration: Duration) -> String {
+  let seconds = duration / .seconds(1)
+  let rate = String(format: "%.2f", Double(classified) / seconds)
+  return
+    "Drain ended: concurrency \(concurrency), classified \(classified), duration \(String(format: "%.1f", seconds)) s, \(rate) articles/s"
+}
 
 /// Build LLM system instructions from category definitions.
 nonisolated func buildClassificationInstructions(from categories: [CategoryDefinition]) -> String {
