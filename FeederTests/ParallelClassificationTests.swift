@@ -1,5 +1,6 @@
 import Foundation
 import FoundationModels
+import SwiftData
 import Synchronization
 import Testing
 
@@ -154,15 +155,11 @@ struct ParallelClassificationTests {
     #expect(!unsentStarted.isSet)
   }
 
-  /// The second skippable failure arrives while the iCloud save of the success
-  /// between the two failures is in flight.
-  @Test
-  func successCountsForTheSkipRuleBeforeItsSaveEnds() async throws {
-    let writer = try await makeWriter(["Stuck 1", "Healthy", "Stuck 2", "Last"])
+  /// Two stuck articles with a healthy article between them. The second stuck
+  /// article fails as soon as `isHealthyHeld` is set.
+  private func stuckHealthyStuckProvider(isHealthyHeld: AtomicFlag, onLast: @escaping @Sendable () -> Void) -> ScriptedProvider {
     let secondStuckStarted = AtomicFlag()
-    let saveStarted = AtomicFlag()
-    let lastStarted = AtomicFlag()
-    let provider = ScriptedProvider(maximumConcurrentRequests: 2) { title in
+    return ScriptedProvider(maximumConcurrentRequests: 2) { title in
       switch title {
       case "Stuck 1": throw VercelClassificationError.network(.timedOut)
       case "Healthy":
@@ -170,19 +167,19 @@ struct ParallelClassificationTests {
         try await waitUntil("the second stuck article starts") { secondStuckStarted.isSet }
       case "Stuck 2":
         secondStuckStarted.set()
-        try await waitUntil("the save starts") { saveStarted.isSet }
+        try await waitUntil("the healthy article is held") { isHealthyHeld.isSet }
         throw VercelClassificationError.network(.timedOut)
-      default: lastStarted.set()
+      default: onLast()
       }
       return .choice(category: "tech")
     }
+  }
+
+  private func expectOnlyTheStuckArticlesSkipped(
+    _ writer: DataWriter, provider: ScriptedProvider, cloud: ScriptedSaveStore? = nil
+  ) async throws {
     let runner = ClassificationRunner(
-      writer: writer, providerFactory: { provider }, reportProgress: { _ in },
-      categoryCloud: ScriptedSaveStore { entryID in
-        guard entryID == 1002 else { return }
-        saveStarted.set()
-        try await waitUntil("the last article starts") { lastStarted.isSet }
-      })
+      writer: writer, providerFactory: { provider }, reportProgress: { _ in }, categoryCloud: cloud)
     var failures = TransientEntryFailures()
 
     let outcome = await runner.runOneBatch(cutoffDate: .distantPast, failures: &failures)
@@ -193,6 +190,42 @@ struct ParallelClassificationTests {
       #expect(try await !isClassified(writer, id: id))
       #expect(failures.strikes(for: id) == 1)
     }
+  }
+
+  /// The second skippable failure arrives while the iCloud save of the success
+  /// between the two failures is in flight.
+  @Test
+  func successCountsForTheSkipRuleBeforeItsSaveEnds() async throws {
+    let writer = try await makeWriter(["Stuck 1", "Healthy", "Stuck 2", "Last"])
+    let saveStarted = AtomicFlag()
+    let lastStarted = AtomicFlag()
+    try await expectOnlyTheStuckArticlesSkipped(
+      writer, provider: stuckHealthyStuckProvider(isHealthyHeld: saveStarted, onLast: { lastStarted.set() }),
+      cloud: ScriptedSaveStore { entryID in
+        guard entryID == 1002 else { return }
+        saveStarted.set()
+        try await waitUntil("the last article starts") { lastStarted.isSet }
+      })
+  }
+
+  /// The second skippable failure arrives while the store write of the success
+  /// between the two failures is in flight.
+  @Test
+  func successCountsForTheSkipRuleBeforeItsStoreWriteEnds() async throws {
+    let writer = try await makeWriter(["Stuck 1", "Healthy", "Stuck 2", "Last"])
+    let writeStarted = AtomicFlag()
+    let container = writer.modelContainer
+    // The notification arrives on the thread of the write, so the sleep holds
+    // the write while the second failure reaches the drain.
+    let observer = NotificationCenter.default.addObserver(forName: ModelContext.willSave, object: nil, queue: nil) { note in
+      guard (note.object as? ModelContext)?.container === container, !writeStarted.isSet else { return }
+      writeStarted.set()
+      Thread.sleep(forTimeInterval: 0.1)
+    }
+    defer { NotificationCenter.default.removeObserver(observer) }
+    try await expectOnlyTheStuckArticlesSkipped(
+      writer, provider: stuckHealthyStuckProvider(isHealthyHeld: writeStarted, onLast: {}))
+    #expect(writeStarted.isSet)
   }
 
   // MARK: - Drain summary

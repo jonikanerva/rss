@@ -637,8 +637,8 @@ nonisolated struct ClassificationRunner: Sendable {
             // A record label that the device does not hold is ignored.
             let recordLabel = recordLabels[input.entryID].flatMap { categoryLabels.contains($0) ? $0 : nil }
             group.addTask {
-              await classifyEntry(
-                input, recordLabel: recordLabel, provider: provider, supportedLanguages: supportedLanguages,
+              await category(
+                of: input, recordLabel: recordLabel, provider: provider, supportedLanguages: supportedLanguages,
                 categories: categories, failures: drainFailures)
             }
             inFlight += 1
@@ -648,16 +648,7 @@ nonisolated struct ClassificationRunner: Sendable {
             inFlight -= 1
             continue
           }
-          // The save is a separate task, so a slow save does not delay the
-          // skip rule. It keeps the place of its entry in the window.
-          var isSaving = false
-          if let record = outcome.unsavedRecord, let categoryCloud {
-            isSaving = group.addTaskUnlessCancelled {
-              await save(record, to: categoryCloud)
-              return nil
-            }
-          }
-          if !isSaving { inFlight -= 1 }
+          inFlight -= 1
           if outcome.hasSentRequest { hasSentRequest = true }
           if outcome.hasProviderSuccess {
             hasProviderSuccess = true
@@ -665,21 +656,35 @@ nonisolated struct ClassificationRunner: Sendable {
           }
           if let error = outcome.stoppingError, stopError == nil {
             if (error as? any ClassificationFailure)?.isSkippable == true {
-              failedIDs.append(outcome.entryID)
+              failedIDs.append(outcome.input.entryID)
               if skippedFailure == nil {
                 skippedFailure = error
                 Self.logger.error(
-                  "Classification provider '\(provider.name, privacy: .public)' skipped entry \(outcome.entryID, privacy: .private): \(String(describing: error), privacy: .private)"
+                  "Classification provider '\(provider.name, privacy: .public)' skipped entry \(outcome.input.entryID, privacy: .private): \(String(describing: error), privacy: .private)"
                 )
                 continue
               }
             }
             stopError = error
-            // Keep reading the outcomes: an entry in flight can have a
-            // committed result, which must count.
+            // Keep reading the outcomes: a request that ended before the
+            // cancel has a result, which the drain still commits.
             group.cancelAll()
           }
-          guard outcome.isCommitted else { continue }
+          guard let label = outcome.label else { continue }
+          let input = outcome.input
+          do {
+            try await writer.applyClassification(
+              entryID: input.entryID, result: ClassificationResult(entryID: input.entryID, categoryLabel: label))
+          } catch { continue }
+          // The save keeps the place of its entry in the window.
+          if !outcome.isFromCloud, let categoryCloud,
+            group.addTaskUnlessCancelled(operation: {
+              await save(CategoryRecord(entryID: input.entryID, publishedAt: input.publishedAt, label: label), to: categoryCloud)
+              return nil
+            })
+          {
+            inFlight += 1
+          }
           completed += 1
           remaining = max(0, remaining - 1)
           if outcome.hasProviderSuccess { providerClassified += 1 }
@@ -719,50 +724,50 @@ nonisolated struct ClassificationRunner: Sendable {
     return .completed(completed)
   }
 
-  /// What one entry of the drain did.
+  /// The category of one entry, before any write.
   private struct EntryOutcome: Sendable {
-    let entryID: Int
+    let input: ClassificationInput
+    /// Nil leaves the entry pending.
+    var label: String?
+    var isFromCloud = false
     var hasSentRequest = false
-    /// The provider returned a category, also when its write then failed.
     var hasProviderSuccess = false
-    var isCommitted = false
-    /// The committed result, unless it came from iCloud.
-    var unsavedRecord: CategoryRecord?
     /// A cancellation, or a failure with a batch abort. The entry stays pending.
     var stoppingError: (any Error)?
   }
 
-  /// Classifies one entry and commits the result. Changes no state of the
-  /// drain, because entries run in parallel.
-  private func classifyEntry(
-    _ input: ClassificationInput, recordLabel: String?, provider: any ClassificationProvider, supportedLanguages: Set<String>?,
+  /// Entries run in parallel, so this changes no state. It must return as soon
+  /// as the provider request ends: the skip rule counts the outcomes in the
+  /// order in which they return.
+  private func category(
+    of input: ClassificationInput, recordLabel: String?, provider: any ClassificationProvider, supportedLanguages: Set<String>?,
     categories: [CategoryDefinition], failures: TransientEntryFailures
   ) async -> EntryOutcome {
-    var outcome = EntryOutcome(entryID: input.entryID)
-    let result: ClassificationResult
+    var outcome = EntryOutcome(input: input)
     if let recordLabel {
-      result = ClassificationResult(entryID: input.entryID, categoryLabel: recordLabel)
+      outcome.label = recordLabel
+      outcome.isFromCloud = true
     } else if failures.requiresFallback(input.entryID) {
       if isBackgroundDrain { return outcome }
       let strikes = failures.strikes(for: input.entryID)
       Self.logger.notice(
         "Entry \(input.entryID, privacy: .private) takes the uncategorized fallback after \(strikes, privacy: .public) counted drains with a transient failure from provider '\(provider.name, privacy: .public)'"
       )
-      result = ClassificationResult(entryID: input.entryID, categoryLabel: uncategorizedLabel)
+      outcome.label = uncategorizedLabel
     } else if shouldSkipClassification(title: input.title, body: input.body) {
-      result = ClassificationResult(entryID: input.entryID, categoryLabel: uncategorizedLabel)
+      outcome.label = uncategorizedLabel
     } else if let supportedLanguages,
       !supportedLanguages.contains(detectLanguage("\(input.title) \(input.body.prefix(500))"))
     {
       if isBackgroundDrain { return outcome }
-      result = ClassificationResult(entryID: input.entryID, categoryLabel: uncategorizedLabel)
+      outcome.label = uncategorizedLabel
     } else {
       outcome.hasSentRequest = true
       do {
         let response = try await provider.classify(
           title: input.title, body: input.body, source: input.source, categories: categories)
         try Task.checkCancellation()
-        result = try resolveClassification(response, input: input, categories: categories)
+        outcome.label = try resolveClassification(response, input: input, categories: categories).categoryLabel
         outcome.hasProviderSuccess = true
       } catch {
         if Task.isCancelled {
@@ -784,19 +789,8 @@ nonisolated struct ClassificationRunner: Sendable {
         Self.logger.notice(
           "Entry \(input.entryID, privacy: .private) takes the uncategorized fallback after a per-entry failure from provider '\(provider.name, privacy: .public)': \(label, privacy: .public)"
         )
-        result = ClassificationResult(entryID: input.entryID, categoryLabel: uncategorizedLabel)
+        outcome.label = uncategorizedLabel
       }
-    }
-    do {
-      try Task.checkCancellation()
-      try await writer.applyClassification(entryID: result.entryID, result: result)
-    } catch {
-      if Task.isCancelled || error is CancellationError { outcome.stoppingError = CancellationError() }
-      return outcome
-    }
-    outcome.isCommitted = true
-    if recordLabel == nil {
-      outcome.unsavedRecord = CategoryRecord(entryID: input.entryID, publishedAt: input.publishedAt, label: result.categoryLabel)
     }
     return outcome
   }
