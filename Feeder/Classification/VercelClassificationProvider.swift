@@ -6,9 +6,9 @@ nonisolated struct VercelClassificationProvider: ClassificationProvider {
   let name = "Vercel AI Gateway"
   static let maximumRequestBytes = 24_000
   private static let requestTimeout: TimeInterval = 30
-  /// Temporary, for the measurement of the best value: a constant then
-  /// replaces this key. No settings screen shows it.
   static let concurrencyUserDefaultsKey = "vercel_concurrency"
+  static let concurrencyRange = 1...32
+  static let defaultConcurrency = 4
   let model: VercelDecisionModel
   let maximumConcurrentRequests: Int
   private let apiKey: String
@@ -33,18 +33,18 @@ nonisolated struct VercelClassificationProvider: ClassificationProvider {
     self.now = now
   }
 
-  /// An absent value, or a value that is not a positive integer, gives 4. A
-  /// launch argument gives a string.
-  static func storedConcurrency(in defaults: UserDefaults) -> Int {
-    let value = defaults.object(forKey: concurrencyUserDefaultsKey)
-    var stored: Int?
-    if let text = value as? String {
-      stored = Int(text)
-    } else if let number = value as? NSNumber, CFGetTypeID(number) == CFNumberGetTypeID() {
-      // The type check rejects a Boolean, which `as? Int` reads as 0 or 1.
-      stored = number as? Int
-    }
-    return stored.flatMap { $0 > 0 ? $0 : nil } ?? 4
+  /// An absent value, or a value that is not an integer in
+  /// `concurrencyRange`, gives `defaultConcurrency`.
+  static func storedConcurrency(in defaults: UserDefaults = AppDefaults.current) -> Int {
+    // The type check rejects a Boolean, which `as? Int` reads as 0 or 1.
+    guard let number = defaults.object(forKey: concurrencyUserDefaultsKey) as? NSNumber,
+      CFGetTypeID(number) == CFNumberGetTypeID(), let stored = number as? Int, concurrencyRange.contains(stored)
+    else { return defaultConcurrency }
+    return stored
+  }
+
+  static func persistConcurrency(_ value: Int, in defaults: UserDefaults = AppDefaults.current) {
+    defaults.set(value, forKey: concurrencyUserDefaultsKey)
   }
 
   var isAvailable: Bool { get async { !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } }

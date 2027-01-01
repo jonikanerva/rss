@@ -98,6 +98,36 @@ struct ClassificationSettingsTests {
     #expect(settings.hasStoredKey)
   }
 
+  // MARK: - Parallel requests
+
+  private func makeLiveSettings() -> ClassificationSettingsModel {
+    ClassificationSettingsModel(provider: .vercel, store: MemoryClassificationKeyStore(), isInert: false, vercelModel: .default)
+  }
+
+  private func removeStoredConcurrency() {
+    AppDefaults.current.removeObject(forKey: VercelClassificationProvider.concurrencyUserDefaultsKey)
+  }
+
+  @Test
+  func changedParallelRequestsPersist() {
+    removeStoredConcurrency()
+    defer { removeStoredConcurrency() }
+    let settings = makeLiveSettings()
+    #expect(settings.vercelConcurrency == 4)
+    settings.setVercelConcurrency(12)
+    #expect(settings.vercelConcurrency == 12)
+    #expect(VercelClassificationProvider.storedConcurrency() == 12)
+    #expect(makeLiveSettings().vercelConcurrency == 12)
+  }
+
+  /// The Mac field passes each typed number on.
+  @Test(arguments: [(0, 1), (-3, 1), (33, 32), (1e27, 32), (2.7, 2), (.nan, 1)] as [(Double, Int)])
+  func typedParallelRequestsStayInTheRange(typed: Double, expected: Int) {
+    let settings = ClassificationSettingsModel(provider: .vercel, isInert: true)
+    settings.setVercelConcurrency(typed)
+    #expect(settings.vercelConcurrency == expected)
+  }
+
   // MARK: - Keychain probe and read
 
   @Test(arguments: [true, false])
