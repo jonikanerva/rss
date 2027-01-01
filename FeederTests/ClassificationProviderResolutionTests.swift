@@ -153,4 +153,27 @@ struct ClassificationProviderResolutionTests {
 
     #expect((provider as? VercelClassificationProvider)?.model == .jev)
   }
+
+  // MARK: - Vercel concurrency
+
+  /// A `defaults write` with no type, and a launch argument, give a string.
+  @Test(arguments: [(nil, 4), ("8", 8), ("0", 4), ("-2", 4), ("many", 4)] as [(String?, Int)])
+  func buildProviderReadsTheStoredConcurrency(stored: String?, expected: Int) {
+    ClassificationProviderKind.persist(.vercel, in: defaults)
+    defaults.set(stored, forKey: "vercel_concurrency")
+
+    let provider = ClassificationEngine.buildProvider(defaults: defaults) { _ in "vercel-test-not-real" }
+
+    #expect(provider.maximumConcurrentRequests == expected)
+  }
+
+  @Test
+  func storedConcurrencyDoesNotChangeAppleFM() {
+    ClassificationProviderKind.persist(.appleFM, in: defaults)
+    defaults.set(8, forKey: "vercel_concurrency")
+
+    let provider = ClassificationEngine.buildProvider(defaults: defaults) { _ in nil }
+
+    #expect(provider.maximumConcurrentRequests == 1)
+  }
 }

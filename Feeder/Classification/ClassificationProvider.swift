@@ -10,6 +10,8 @@ nonisolated protocol ClassificationProvider: Sendable {
   var unavailableAbort: ClassificationAbortReason { get }
   /// Nil means that the provider supports all languages.
   var supportedLanguageCodes: Set<String>? { get async }
+  /// The number of articles that a drain sends at the same time.
+  var maximumConcurrentRequests: Int { get }
 
   /// Validate local configuration only. This must not send a network request.
   func validate(categories: [CategoryDefinition]) async throws
@@ -23,6 +25,7 @@ nonisolated protocol ClassificationProvider: Sendable {
 
 extension ClassificationProvider {
   nonisolated var unavailableAbort: ClassificationAbortReason { .providerUnavailable }
+  nonisolated var maximumConcurrentRequests: Int { 1 }
   nonisolated func validate(categories: [CategoryDefinition]) async throws {}
 }
 

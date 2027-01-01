@@ -6,7 +6,11 @@ nonisolated struct VercelClassificationProvider: ClassificationProvider {
   let name = "Vercel AI Gateway"
   static let maximumRequestBytes = 24_000
   private static let requestTimeout: TimeInterval = 30
+  /// Temporary, for the measurement of the best value: a constant then
+  /// replaces this key. No settings screen shows it.
+  static let concurrencyUserDefaultsKey = "vercel_concurrency"
   let model: VercelDecisionModel
+  let maximumConcurrentRequests: Int
   private let apiKey: String
   private let send: @Sendable (URLRequest) async throws -> ClassificationHTTPResponse
   private let sleep: @Sendable (Duration) async throws -> Void
@@ -15,6 +19,7 @@ nonisolated struct VercelClassificationProvider: ClassificationProvider {
   init(
     apiKey: String,
     model: VercelDecisionModel = .default,
+    maximumConcurrentRequests: Int = 1,
     send: @escaping @Sendable (URLRequest) async throws -> ClassificationHTTPResponse =
       CloudSession(requestTimeout: Self.requestTimeout).send,
     sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
@@ -22,9 +27,16 @@ nonisolated struct VercelClassificationProvider: ClassificationProvider {
   ) {
     self.apiKey = apiKey
     self.model = model
+    self.maximumConcurrentRequests = maximumConcurrentRequests
     self.send = send
     self.sleep = sleep
     self.now = now
+  }
+
+  /// An absent value, or a value that is not a positive integer, gives 4.
+  static func storedConcurrency(in defaults: UserDefaults) -> Int {
+    let stored = defaults.integer(forKey: concurrencyUserDefaultsKey)
+    return stored > 0 ? stored : 4
   }
 
   var isAvailable: Bool { get async { !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } }
