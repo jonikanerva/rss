@@ -622,7 +622,8 @@ nonisolated struct ClassificationRunner: Sendable {
       let ordered = pending.filter { !failures.sendsLast($0.entryID) } + pending.filter { failures.sendsLast($0.entryID) }
       let drainFailures = failures
       var stopError: (any Error)?
-      await withTaskGroup(of: EntryOutcome.self) { group in
+      // A nil outcome is the end of an iCloud save.
+      await withTaskGroup(of: EntryOutcome?.self) { group in
         var unsent = ordered[...]
         var inFlight = 0
         while true {
@@ -642,8 +643,21 @@ nonisolated struct ClassificationRunner: Sendable {
             }
             inFlight += 1
           }
-          guard let outcome = await group.next() else { break }
-          inFlight -= 1
+          guard let finished = await group.next() else { break }
+          guard let outcome = finished else {
+            inFlight -= 1
+            continue
+          }
+          // The save is a separate task, so a slow save does not delay the
+          // skip rule. It keeps the place of its entry in the window.
+          var isSaving = false
+          if let record = outcome.unsavedRecord, let categoryCloud {
+            isSaving = group.addTaskUnlessCancelled {
+              await save(record, to: categoryCloud)
+              return nil
+            }
+          }
+          if !isSaving { inFlight -= 1 }
           if outcome.hasSentRequest { hasSentRequest = true }
           if outcome.hasProviderSuccess {
             hasProviderSuccess = true
@@ -712,12 +726,14 @@ nonisolated struct ClassificationRunner: Sendable {
     /// The provider returned a category, also when its write then failed.
     var hasProviderSuccess = false
     var isCommitted = false
+    /// The committed result, unless it came from iCloud.
+    var unsavedRecord: CategoryRecord?
     /// A cancellation, or a failure with a batch abort. The entry stays pending.
     var stoppingError: (any Error)?
   }
 
-  /// Classifies one entry, commits the result, and saves it to iCloud. Changes
-  /// no state of the drain, because entries run in parallel.
+  /// Classifies one entry and commits the result. Changes no state of the
+  /// drain, because entries run in parallel.
   private func classifyEntry(
     _ input: ClassificationInput, recordLabel: String?, provider: any ClassificationProvider, supportedLanguages: Set<String>?,
     categories: [CategoryDefinition], failures: TransientEntryFailures
@@ -779,21 +795,21 @@ nonisolated struct ClassificationRunner: Sendable {
       return outcome
     }
     outcome.isCommitted = true
-    if recordLabel == nil, let categoryCloud, !Task.isCancelled {
-      await save(result, of: input, to: categoryCloud)
+    if recordLabel == nil {
+      outcome.unsavedRecord = CategoryRecord(entryID: input.entryID, publishedAt: input.publishedAt, label: result.categoryLabel)
     }
     return outcome
   }
 
   /// One save; a failed save is logged and never retried.
-  private func save(_ result: ClassificationResult, of input: ClassificationInput, to cloud: any CategoryCloudStore) async {
+  private func save(_ record: CategoryRecord, to cloud: any CategoryCloudStore) async {
     do {
-      try await cloud.save(CategoryRecord(entryID: input.entryID, publishedAt: input.publishedAt, label: result.categoryLabel))
+      try await cloud.save(record)
     } catch {
       guard !Task.isCancelled else { return }
       let cause = error as NSError
       Self.logger.error(
-        "The save of the category of entry \(input.entryID, privacy: .private) to iCloud failed: \(cause.domain, privacy: .public) \(cause.code, privacy: .public) \(String(describing: error), privacy: .private)"
+        "The save of the category of entry \(record.entryID, privacy: .private) to iCloud failed: \(cause.domain, privacy: .public) \(cause.code, privacy: .public) \(String(describing: error), privacy: .private)"
       )
     }
   }

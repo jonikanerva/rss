@@ -35,16 +35,13 @@ private actor InFlightRecorder {
   func end() { current -= 1 }
 }
 
-/// Holds each save in flight until the calling task is cancelled.
-private struct HeldSaveStore: CategoryCloudStore {
-  let saveStarted: AtomicFlag
+/// Has no record, and runs `onSave` for each save.
+private struct ScriptedSaveStore: CategoryCloudStore {
+  let onSave: @Sendable (Int) async throws -> Void
 
   func labels(for entryIDs: [Int]) async throws -> [Int: String] { [:] }
 
-  func save(_ record: CategoryRecord) async throws {
-    saveStarted.set()
-    try await ClassificationSleepRecorder().sleep(.zero)
-  }
+  func save(_ record: CategoryRecord) async throws { try await onSave(record.entryID) }
 }
 
 @MainActor
@@ -140,7 +137,10 @@ struct ParallelClassificationTests {
     let recorder = SnapshotRecorder()
     let runner = ClassificationRunner(
       writer: writer, providerFactory: { provider }, reportProgress: { await recorder.record($0) },
-      categoryCloud: HeldSaveStore(saveStarted: saveStarted))
+      categoryCloud: ScriptedSaveStore { _ in
+        saveStarted.set()
+        try await ClassificationSleepRecorder().sleep(.zero)
+      })
 
     let outcome = await runner.runOneBatch(cutoffDate: .distantPast)
 
@@ -152,6 +152,47 @@ struct ParallelClassificationTests {
     #expect(try await isClassified(writer, id: 1001))
     for id in 1002...1004 { #expect(try await !isClassified(writer, id: id)) }
     #expect(!unsentStarted.isSet)
+  }
+
+  /// The second skippable failure arrives while the iCloud save of the success
+  /// between the two failures is in flight.
+  @Test
+  func successCountsForTheSkipRuleBeforeItsSaveEnds() async throws {
+    let writer = try await makeWriter(["Stuck 1", "Healthy", "Stuck 2", "Last"])
+    let secondStuckStarted = AtomicFlag()
+    let saveStarted = AtomicFlag()
+    let lastStarted = AtomicFlag()
+    let provider = ScriptedProvider(maximumConcurrentRequests: 2) { title in
+      switch title {
+      case "Stuck 1": throw VercelClassificationError.network(.timedOut)
+      case "Healthy":
+        // The second stuck article starts only after the drain skipped the first.
+        try await waitUntil("the second stuck article starts") { secondStuckStarted.isSet }
+      case "Stuck 2":
+        secondStuckStarted.set()
+        try await waitUntil("the save starts") { saveStarted.isSet }
+        throw VercelClassificationError.network(.timedOut)
+      default: lastStarted.set()
+      }
+      return .choice(category: "tech")
+    }
+    let runner = ClassificationRunner(
+      writer: writer, providerFactory: { provider }, reportProgress: { _ in },
+      categoryCloud: ScriptedSaveStore { entryID in
+        guard entryID == 1002 else { return }
+        saveStarted.set()
+        try await waitUntil("the last article starts") { lastStarted.isSet }
+      })
+    var failures = TransientEntryFailures()
+
+    let outcome = await runner.runOneBatch(cutoffDate: .distantPast, failures: &failures)
+
+    #expect(outcome.completedCount == 2)
+    for id in [1002, 1004] { #expect(try await isClassified(writer, id: id)) }
+    for id in [1001, 1003] {
+      #expect(try await !isClassified(writer, id: id))
+      #expect(failures.strikes(for: id) == 1)
+    }
   }
 
   // MARK: - Drain summary

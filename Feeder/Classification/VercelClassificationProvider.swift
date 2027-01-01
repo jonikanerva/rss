@@ -33,10 +33,18 @@ nonisolated struct VercelClassificationProvider: ClassificationProvider {
     self.now = now
   }
 
-  /// An absent value, or a value that is not a positive integer, gives 4.
+  /// An absent value, or a value that is not a positive integer, gives 4. A
+  /// launch argument gives a string.
   static func storedConcurrency(in defaults: UserDefaults) -> Int {
-    let stored = defaults.integer(forKey: concurrencyUserDefaultsKey)
-    return stored > 0 ? stored : 4
+    let value = defaults.object(forKey: concurrencyUserDefaultsKey)
+    var stored: Int?
+    if let text = value as? String {
+      stored = Int(text)
+    } else if let number = value as? NSNumber, CFGetTypeID(number) == CFNumberGetTypeID() {
+      // The type check rejects a Boolean, which `as? Int` reads as 0 or 1.
+      stored = number as? Int
+    }
+    return stored.flatMap { $0 > 0 ? $0 : nil } ?? 4
   }
 
   var isAvailable: Bool { get async { !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } }
