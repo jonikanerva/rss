@@ -72,8 +72,15 @@ final class ClassificationSettingsModel {
   private(set) var keyState: KeyState
   private(set) var keyRevision = 0
   private(set) var vercelModel: VercelDecisionModel
+  private(set) var vercelConcurrency: Int
   let isInert: Bool
   private let store: any ClassificationKeyStore
+
+  /// The range as `Double`: the Mac stepper with a field takes no integer.
+  static let vercelConcurrencyBounds =
+    Double(VercelClassificationProvider.concurrencyRange.lowerBound)...Double(VercelClassificationProvider.concurrencyRange.upperBound)
+  static let vercelConcurrencyNote =
+    "The number of articles that Feeder sends at the same time. A change applies the next time categorizing starts."
 
   var hasStoredKey: Bool { keyState == .saved }
   var isLoadingKey: Bool { keyState == .loading }
@@ -89,6 +96,7 @@ final class ClassificationSettingsModel {
     self.provider = selected
     self.store = store ?? (isInert ? MemoryClassificationKeyStore() : KeychainClassificationKeyStore())
     self.vercelModel = vercelModel ?? (isInert ? .default : .current())
+    vercelConcurrency = isInert ? VercelClassificationProvider.defaultConcurrency : VercelClassificationProvider.storedConcurrency()
     keyState = selected == .appleFM ? .missing : .loading
   }
 
@@ -108,6 +116,15 @@ final class ClassificationSettingsModel {
     vercelModel = model
     if !isInert { VercelDecisionModel.persist(model) }
     return true
+  }
+
+  /// Clamps to the allowed range, because the Mac field accepts any typed
+  /// number, also NaN. The next drain reads the stored value, so the caller
+  /// does not restart classification.
+  func setVercelConcurrency(_ value: Double) {
+    let bounds = Self.vercelConcurrencyBounds
+    vercelConcurrency = Int(Double.minimum(Double.maximum(value, bounds.lowerBound), bounds.upperBound))
+    if !isInert { VercelClassificationProvider.persistConcurrency(vercelConcurrency) }
   }
 
   func refreshKey() async {

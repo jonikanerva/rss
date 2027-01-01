@@ -1,12 +1,12 @@
 import SwiftUI
 
 /// The classification settings of this iPhone, as in the Classification pane
-/// of the Mac Settings: the provider, the Vercel AI Gateway key and decision
-/// model, and Retry after a stop. The iPhone keeps its own provider choice and
-/// its own key, in the Keychain of this device only (`STACK.md § 8`). The pane
-/// probes the key with attributes only, so it never reads the secret. The
-/// setup variant hides the stop and Retry, and notes an Apple Intelligence
-/// that is not available.
+/// of the Mac Settings: the provider, the Vercel AI Gateway key, decision
+/// model, and parallel requests, and Retry after a stop. The iPhone keeps its
+/// own provider choice and its own key, in the Keychain of this device only
+/// (`STACK.md § 8`). The pane probes the key with attributes only, so it never
+/// reads the secret. The setup variant hides the stop and Retry, and notes an
+/// Apple Intelligence that is not available.
 struct ClassificationSettingsPane: View {
   @Environment(ClassificationEngine.self)
   private var classificationEngine
@@ -78,6 +78,14 @@ struct ClassificationSettingsPane: View {
           Text(
             "Feed names, feed site domains, article domains, titles, text, and category definitions are sent to Vercel AI Gateway and \(settings.vercelModel.recipientName) for classification."
           )
+        }
+        Section {
+          Stepper(
+            "Parallel requests: \(settings.vercelConcurrency)",
+            value: Binding(get: { Double(settings.vercelConcurrency) }, set: settings.setVercelConcurrency),
+            in: ClassificationSettingsModel.vercelConcurrencyBounds)
+        } footer: {
+          Text(ClassificationSettingsModel.vercelConcurrencyNote)
         }
       }
     }

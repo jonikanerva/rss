@@ -92,6 +92,19 @@ struct ClassificationSettingsView: View {
           .font(fontSettings.caption)
           .foregroundStyle(.secondary)
         }
+        Section {
+          // Keep `format`: it adds a text field. When the keyboard navigation
+          // of macOS is off, Tab reaches a text field but not a stepper.
+          Stepper(
+            "Parallel requests",
+            value: Binding(get: { Double(settings.vercelConcurrency) }, set: settings.setVercelConcurrency),
+            in: ClassificationSettingsModel.vercelConcurrencyBounds, step: 1, format: .number.precision(.fractionLength(0))
+          )
+          .accessibilityIdentifier("classification.vercel.concurrency")
+          Text(ClassificationSettingsModel.vercelConcurrencyNote)
+            .font(fontSettings.caption)
+            .foregroundStyle(.secondary)
+        }
       }
     }
     .formStyle(.grouped)
